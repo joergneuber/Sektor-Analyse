@@ -2885,3 +2885,449 @@ Relative Stärke.
     assert "Unter Konsens / Wert unter 50.0" in normalized
     assert "Entsprechend Konsens / Moderat über 50.0" in normalized
     assert "Über Konsens / Starker Anstieg" in normalized
+
+
+def test_bls_jolts_event_is_verified_against_exact_official_release_row():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr>"
+            "<tr><td>November 2026</td><td>Jan. 05, 2027</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Letzter Wert: 7523.0000
+  - Konsens: NICHT VERFÜGBAR
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response()
+    )
+
+    assert not findings, findings
+    assert "Quelle: BLS official JOLTS release schedule (https://www.bls.gov/schedule/news_release/jolts.htm)" in normalized
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" in normalized
+    assert "Uhrzeit: 10:00" in normalized
+    assert "Zeitzone: America/New_York" in normalized
+    assert "Berichtszeitraum: October 2026" in normalized
+    assert "Datenquelle: ForexFactory (LIVE) / FRED (bestehende Wertquellenangabe; Werte nicht durch BLS-Terminprüfung verifiziert)" in normalized
+    assert "Letzter Wert: 7523.0000" in normalized
+    assert "Konsens: NICHT VERFÜGBAR" in normalized
+
+
+def test_bls_jolts_verifier_rejects_wrong_period_or_date_and_duplicate_rows():
+    from trading_radar_market_first import _verify_bls_jolts_event
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    evidence, detail = _verify_bls_jolts_event(
+        "JOLTS Job Openings", "2026-12-01", reporting_period="October 2026",
+        event_time="10:00", timezone_value="UTC-5 (EST)",
+        requester=lambda *a, **k: Response(),
+    )
+    assert evidence is None
+    assert "2 exakt passende Tabellenzeilen" in detail
+
+    Response.text = (
+        "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+        "<tr><td>November 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+    )
+    evidence, detail = _verify_bls_jolts_event(
+        "JOLTS Job Openings", "2026-12-01", reporting_period="October 2026",
+        event_time="10:00", timezone_value="UTC-5 (EST)",
+        requester=lambda *a, **k: Response(),
+    )
+    assert evidence is None
+    assert "0 exakt passende Tabellenzeilen" in detail
+
+    Response.text = (
+        "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+        "<tr><td>October 2026</td><td>Dec. 02, 2026</td><td>10:00 AM</td></tr></table>"
+    )
+    evidence, detail = _verify_bls_jolts_event(
+        "JOLTS Job Openings", "2026-12-01", reporting_period="October 2026",
+        event_time="10:00", timezone_value="UTC-5 (EST)",
+        requester=lambda *a, **k: Response(),
+    )
+    assert evidence is None
+    assert "0 exakt passende Tabellenzeilen" in detail
+
+
+
+def test_bls_jolts_verifier_requires_official_table_headers_and_valid_period_time_zone():
+    from trading_radar_market_first import _verify_bls_jolts_event
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Other</th><th>Date</th><th>Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    def verify(period="October 2026", clock="10:00", zone="UTC-05:00"):
+        return _verify_bls_jolts_event(
+            "JOLTS Job Openings", "2026-12-01", reporting_period=period,
+            event_time=clock, timezone_value=zone,
+            requester=lambda *a, **k: Response(),
+        )
+
+    evidence, detail = verify()
+    assert evidence is not None, detail
+    assert evidence.reporting_period == "October 2026"
+
+    evidence, detail = verify(period="10/2026")
+    assert evidence is not None, detail
+
+    evidence, detail = verify(period="unknown period")
+    assert evidence is None
+    assert "Berichtszeitraum nicht eindeutig parsebar" in detail
+
+    evidence, detail = verify(clock="ten o'clock")
+    assert evidence is None
+    assert "Uhrzeit nicht eindeutig parsebar" in detail
+
+    evidence, detail = verify(zone="EDT")
+    assert evidence is None
+    assert "EST/EDT-Zeitzone widerspricht" in detail
+
+    evidence, detail = verify(zone="UTC-04:00")
+    assert evidence is None
+    assert "UTC-Offset widerspricht" in detail
+
+
+def test_bls_jolts_schedule_parser_ignores_tables_without_canonical_headers():
+    from trading_radar_market_first import _bls_jolts_schedule_rows
+
+    raw = (
+        "<table><tr><th>Month</th><th>Date</th><th>Time</th></tr>"
+        "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+    )
+    assert _bls_jolts_schedule_rows(raw) == []
+
+
+
+def test_jolts_event_ignores_orphaned_unverified_stub_after_horizontal_rule():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Letzter Wert: 7523.0000
+  - Konsens: NICHT VERFÜGBAR
+  - Quelle: ForexFactory (LIVE) / FRED
+
+---
+- Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt, ist nicht vertrauenswürdig oder nicht live verifiziert)
+Datum: 2026-12-01
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+
+---
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert not findings, findings
+    assert "Quelle: BLS official JOLTS release schedule" in normalized
+    assert "Uhrzeit: 10:00" in normalized
+    assert "Datenquelle: ForexFactory (LIVE) / FRED (bestehende Wertquellenangabe; Werte nicht durch BLS-Terminprüfung verifiziert)" in normalized
+    assert "NICHT VERIFIZIERT (Quelle fehlt" not in normalized
+    assert "Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" not in normalized
+
+
+
+def test_jolts_normalizer_does_not_drop_a_distinct_unverified_event_stub():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+---
+- Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt)
+Datum: 2026-12-02
+Uhrzeit: NICHT VERFÜGBAR
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert "Datum: 2026-12-02" in normalized
+    assert "Uhrzeit: NICHT VERFÜGBAR" in normalized
+    assert "Ereignis ohne verifizierte Quelle" in findings
+
+
+def test_bls_jolts_verification_checks_clock_from_event_header_not_only_date():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 11:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert any("Ereignis ohne verifizierte Quelle" in finding for finding in findings)
+    assert "NICHT VERIFIZIERT" in normalized
+    assert "BLS official JOLTS release schedule" not in normalized
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" not in normalized
+
+
+def test_bls_jolts_verification_rejects_conflicting_header_and_clock_field():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 11:00 (EST) / 2026-12-01
+  - Uhrzeit: 10:00
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert any("Ereignis ohne verifizierte Quelle" in finding for finding in findings)
+    assert "BLS official JOLTS release schedule" not in normalized
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" not in normalized
+
+
+def test_bls_jolts_verification_rejects_conflicting_header_and_field_timezones():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-4 (EDT)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert any("Ereignis ohne verifizierte Quelle" in finding for finding in findings)
+    assert "BLS official JOLTS release schedule" not in normalized
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" not in normalized
+
+
+def test_bls_jolts_verification_rejects_utc_offset_in_event_header_without_separate_timezone_field():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (UTC-4) / 2026-12-01
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "NICHT VERIFIZIERT" in normalized
+    assert "Quelle: ForexFactory (LIVE) / FRED" in normalized
+    assert "LIVE_VERIFIZIERT" not in normalized
+
+
+def test_orphaned_stub_matches_nearest_prior_event_date_not_first_event_date():
+    from trading_radar_market_first import normalize_event_section
+
+    class ForexFactoryResponse:
+        status_code = 200
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        text = '[{"country":"USD","title":"ISM Manufacturing PMI","date":"2026-11-30T10:00:00-05:00","time":"10:00","timezone":"UTC-5"}]'
+
+        def json(self):
+            return [{
+                "country": "USD",
+                "title": "ISM Manufacturing PMI",
+                "date": "2026-11-30T10:00:00-05:00",
+                "time": "10:00",
+                "timezone": "UTC-5",
+            }]
+
+    class BLSResponse:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-11-30
+  - Zeitzone: UTC-5
+  - Kennzahl: ISM Manufacturing PMI
+  - Quelle: ForexFactory LIVE adapter
+- Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01
+  - Zeitzone: UTC-5 (EST)
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+---
+- Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt)
+Datum: 2026-12-01
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+
+---
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report,
+        forexfactory_requester=lambda *a, **k: ForexFactoryResponse(),
+        bls_jolts_requester=lambda *a, **k: BLSResponse(),
+        today="2026-11-29",
+    )
+    assert not findings, findings
+    assert "NICHT VERIFIZIERT (Quelle fehlt" not in normalized
+    assert "Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" not in normalized
+    assert "Quelle: BLS official JOLTS release schedule" in normalized
+
+
+def test_bls_jolts_verification_rejects_conflicting_zone_tokens_in_event_header():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (EST/EDT) / 2026-12-01
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "NICHT VERIFIZIERT" in normalized
+    assert "LIVE_VERIFIZIERT" not in normalized
+
+
+def test_bls_jolts_verification_accepts_matching_utc_offset_in_event_header_alone():
+    from trading_radar_market_first import normalize_event_section
+
+    class Response:
+        status_code = 200
+        url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+        text = (
+            "<table><tr><th>Reference Month</th><th>Release Date</th><th>Release Time</th></tr>"
+            "<tr><td>October 2026</td><td>Dec. 01, 2026</td><td>10:00 AM</td></tr></table>"
+        )
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: 10:00 (UTC-5) / 2026-12-01
+  - Kennzahl: JOLTS Job Openings
+  - Zeitraum: Monat Oktober 2026
+  - Quelle: ForexFactory (LIVE) / FRED
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(
+        report, bls_jolts_requester=lambda *a, **k: Response(), today="2026-11-29"
+    )
+    assert not findings, findings
+    assert "Quelle: BLS official JOLTS release schedule" in normalized
+    assert "Datenquelle: ForexFactory (LIVE) / FRED" in normalized

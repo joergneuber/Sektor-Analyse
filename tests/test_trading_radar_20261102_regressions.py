@@ -621,3 +621,121 @@ def test_v4_duplicate_json_thesis_ids_are_rejected():
     report = "### 2. Thesen-Update\nAI_ENERGY_2026 – BESTÄTIGT\n### 3. Ereignisradar\nKeine Ereignisse."
     findings = validate_thesis_ids_match_report(report, payload)
     assert findings and "doppelte thesis_id" in findings[0]
+
+
+def test_name_normalizer_preserves_event_verification_provenance_fields(tmp_path):
+    names = tmp_path / "names.csv"
+    names.write_text("Ticker;Name\nHTTP;HTTP Holdings\nUTC;UTC Holdings\n", encoding="utf-8")
+    report = (
+        "3. Ereignisradar\n"
+        "- Quellenprüfung: LIVE_VERIFIZIERT — HTTP 200; Event=JOLTS Job Openings; "
+        "Zeitzone=UTC-05:00; Abrufzeit=2026-11-29T18:00:00+00:00; "
+        "Abruf=https://www.bls.gov/schedule/news_release/jolts.htm\n"
+        "Ereignis-/Freigabeprüfung: NICHT_FINAL – Ereignis ohne verifizierte Quelle\n"
+        "4. Assetklassenvergleich\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(report, {"names": str(names)})
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" in result
+    assert "HTTP 200" in result
+    assert "Zeitzone=UTC-05:00" in result
+    assert "Ereignis-/Freigabeprüfung: NICHT_FINAL – Ereignis ohne verifizierte Quelle" in result
+    assert "Name nicht aufgelöst (NICHT_FINAL)" not in result
+    assert "Name nicht aufgelöst (LIVE_VERIFIZIERT)" not in result
+    assert "Name nicht aufgelöst (HTTP)" not in result
+    assert "Name nicht aufgelöst (UTC)" not in result
+
+
+
+def test_name_normalizer_preserves_boolean_operators_macro_acronyms_and_sector_etf_tickers(tmp_path):
+    names = tmp_path / "names.csv"
+    names.write_text(
+        "Ticker;Name\nODER;Oder Holdings\nUND;Und Holdings\nSOWIE;Sowie Holdings\n"
+        "OAS;OAS Holdings\nXLK;Example Technology Holdings\n",
+        encoding="utf-8",
+    )
+    report = (
+        "1. Trading-Radar\n"
+        "Eintrittsbedingung: ISM PMI > 50.0 UND US 10Y Treasury >= 4.50%.\n"
+        "Alternativ: M2-Wachstum > 0% ODER Chicago Fed NFCI < -0.4 SOWIE XLK 3M > 0%.\n"
+        "Kreditrisiko: US High Yield OAS > 4.50%.\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(
+        report, {"names": str(names)}
+    )
+    for token in ("UND", "ODER", "SOWIE", "OAS", "XLK"):
+        assert f"Name nicht aufgelöst ({token})" not in result
+    assert "UND US 10Y" in result
+    assert "ODER Chicago Fed" in result
+    assert "SOWIE XLK 3M" in result
+    assert "US High Yield OAS > 4.50%" in result
+
+
+
+def test_name_normalizer_repairs_previously_wrapped_macro_and_sector_tokens():
+    report = (
+        "1. Trading-Radar\n"
+        "Bedingung: Name nicht aufgelöst (UND) Name nicht aufgelöst (ODER) "
+        "Name nicht aufgelöst (SOWIE) Name nicht aufgelöst (XLK).\n"
+        "Kredit: US High Yield Name nicht aufgelöst (OAS) 3.72%.\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(report, {})
+    for token in ("UND", "ODER", "SOWIE", "XLK", "OAS"):
+        assert f"Name nicht aufgelöst ({token})" not in result
+        assert token in result
+
+
+
+def test_name_normalizer_preserves_thesis_audit_fields_and_financial_indicators():
+    report = (
+        "3. Ereignisradar\n"
+        "- Ereignis-Uhrzeit: JOLTS Job Openings (2026-12-01)\n"
+        "Datenstand UTC: 2026-11-29T18:13:56+00:00\n"
+        "THESENREGISTER-VERGLEICH-ID: eecc3b007b20dca075a2213c71b1b74347e065c4079eaf751cd81a1cf2f99342\n"
+        "VORHER-SHA256: 526fe177a24c96aa39b3549e59e5bbf2d811a18fb98816d20dbe9546f6e3dcf3\n"
+        "NACHHER-SHA256: 383dd3d07f014b54123fee0fa9fb440e9dd65816b4285f790973126907a408b6\n"
+        "VORHER-THESIS-ID: THESIS_MACRO_01\n"
+        "THESIS_ACTIVE: YES\n"
+        "THESIS_STATUS: ARCHIVIERT\n"
+        "THESIS_REPLACED_BY: KEINE\n"
+        "Trigger: EMA-Breakout; Bärischer MACD-Trend; Sektor-RS nicht verfügbar.\n"
+        "Region: USA (SPY).\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(report, {})
+    assert "Name nicht aufgelöst" not in result
+    for token in ("JOLTS", "UTC", "THESENREGISTER-VERGLEICH-ID",
+                  "VORHER-SHA256", "NACHHER-SHA256", "THESIS_MACRO_01",
+                  "THESIS_ACTIVE", "THESIS_STATUS", "THESIS_REPLACED_BY",
+                  "EMA-Breakout", "MACD-Trend", "Sektor-RS", "USA (SPY)"):
+        assert token in result
+
+
+
+def test_name_normalizer_does_not_learn_3m_as_ticker_from_starkste_sektoren_heading():
+    report = (
+        "1. Trading-Radar\n"
+        "Stärkste Sektoren (3M): XLP, XLV, XLU.\n"
+        "Eintrittsbedingung: Marktbreite mindestens 7/11 und Gesundheit-ETF (XLV) "
+        "sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf.\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(report, {})
+    assert "Stärkste Sektoren (3M):" in result
+    assert "positive 3M-Relative-Stärke auf" in result
+    assert "Stärkste Sektoren (3M)-Relative-Stärke" not in result
+
+
+
+def test_name_normalizer_repairs_legacy_wrappers_inside_structured_provenance_fields():
+    report = (
+        "3. Ereignisradar\n"
+        "- Quellenprüfung: Name nicht aufgelöst (LIVE_VERIFIZIERT) — "
+        "ForexFactory LIVE-Adapter: Name nicht aufgelöst (HTTP) 200; "
+        "Zeitzone=Name nicht aufgelöst (UTC)-05:00\n"
+        "Ereignis-/Freigabeprüfung: Name nicht aufgelöst (NICHT_FINAL) – "
+        "Ereignis ohne verifizierte Quelle\n"
+    )
+    result = production._trading_radar_name_ticker_normalisieren(report, {})
+    assert "Name nicht aufgelöst" not in result
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" in result
+    assert "HTTP 200" in result
+    assert "Zeitzone=UTC-05:00" in result
+    assert "Ereignis-/Freigabeprüfung: NICHT_FINAL" in result

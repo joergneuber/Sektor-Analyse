@@ -2085,3 +2085,13 @@ def test_m07_allows_placeholder_provenance_only_for_explicit_thesis_and_example_
 
     errors = gate.validate_report(report)
     assert not any(item.startswith("M-07:") for item in errors), errors
+
+
+def test_m08_treats_separate_data_source_line_as_event_continuation():
+    report = report_fixture().replace(
+        "letzter Wert: 2.8 | Konsens: 2.9.",
+        "letzter Wert: 2.8 | Konsens: 2.9.\n- Datenquelle: FRED / ForexFactory (nur Werte; Termin separat verifiziert)",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert not any(error.startswith("M-08:") for error in errors), errors
