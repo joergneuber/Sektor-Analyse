@@ -15,7 +15,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
@@ -60,19 +60,80 @@ def _date_key(value):
     try:
         return datetime.fromisoformat(raw.replace("Z", "+00:00")).date().isoformat()
     except ValueError:
+        # Google Sheets UNFORMATTED_VALUE exports date cells as serial numbers.
+        # Accept only a plausible calendar range; ordinary prices must not be
+        # reinterpreted as dates. Google Sheets/Excel share the 1899-12-30 epoch.
+        try:
+            serial = float(raw)
+            if math.isfinite(serial) and 30000 <= serial <= 60000:
+                return (datetime(1899, 12, 30) + timedelta(days=serial)).date().isoformat()
+        except (TypeError, ValueError, OverflowError):
+            pass
         return None
+
+
+def _csv_delimiter(handle) -> str:
+    sample = handle.read(8192)
+    handle.seek(0)
+    first = next((line for line in sample.splitlines() if line.strip()), "")
+    return max((";", ",", "\t", "|"), key=lambda d: first.count(d))
 
 
 def _read_rows(path: Path):
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        sample = handle.read(8192)
-        handle.seek(0)
-        first = next((line for line in sample.splitlines() if line.strip()), "")
-        delimiter = max((";", ",", "\t", "|"), key=lambda d: first.count(d))
-        return list(csv.DictReader(handle, delimiter=delimiter))
+        return list(csv.DictReader(handle, delimiter=_csv_delimiter(handle)))
 
 
-def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
+def _read_headers(path: Path) -> list[str]:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        return next(csv.reader(handle, delimiter=_csv_delimiter(handle)), [])
+
+
+def select_master_sheet_performance_sources(
+    input_files: dict | None = None, *, working_directory: str | Path = ".",
+) -> list[str]:
+    """Select Tab 1 for open trades and only the exported master Tab 2 for closed trades.
+
+    The local recovery/initialbestand CSVs are intentionally never returned.
+    If Tab 2 is absent, its expected path is still returned so calculation fails closed.
+    """
+    workdir = Path(working_directory)
+    open_candidates = {"check": set(), "raw": set()}
+    for source_value in (input_files or {}).values():
+        if not isinstance(source_value, (str, Path)):
+            continue
+        source_path = str(source_value)
+        base_name = Path(source_path).name.casefold()
+        if base_name == "offene positionen+check.csv":
+            open_candidates["check"].add(source_path)
+        elif base_name == "offene_positionen.csv":
+            open_candidates["raw"].add(source_path)
+    local_check = workdir / "Offene Positionen+Check.csv"
+    local_raw = workdir / "Offene_Positionen.csv"
+    if local_check.is_file():
+        open_candidates["check"].add(str(local_check))
+    if local_raw.is_file():
+        open_candidates["raw"].add(str(local_raw))
+    if local_check.is_file():
+        selected = [str(local_check)]
+    elif open_candidates["check"]:
+        selected = [sorted(open_candidates["check"], key=str.casefold)[0]]
+    elif local_raw.is_file():
+        selected = [str(local_raw)]
+    elif open_candidates["raw"]:
+        selected = [sorted(open_candidates["raw"], key=str.casefold)[0]]
+    else:
+        # An expected open-source path keeps the overall result fail-closed
+        # instead of silently reporting a closed-only portfolio as complete.
+        selected = [str(local_check)]
+    selected.append(str(workdir / "Geschlossene Positionen_Tab2.csv"))
+    return selected
+
+
+def calculate_portfolio_performance(
+    source_paths: Iterable[str | Path], *,
+    authoritative_closed_source: str | Path | None = None,
+) -> dict:
     """Average individual percentage returns for all unique open and closed one-unit trades."""
     chosen: dict[tuple[str, ...], dict] = {}
     source_names: list[str] = []
@@ -83,18 +144,72 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
     benchmark_excluded_ids: set[tuple[str, ...]] = set()
     rows_seen = 0
     open_source_identities: set[tuple[str, str, str]] = set()
+    authoritative_path = (
+        Path(authoritative_closed_source).expanduser().resolve()
+        if authoritative_closed_source is not None else None
+    )
+    authoritative_source_seen = False
+    authoritative_source_rows = 0
+    authoritative_source_issues: list[str] = []
+    authoritative_source_conflicts: list[str] = []
+    ignored_non_authoritative_closed_rows = 0
+
+    def add_issue(message: str, *, authoritative_closed: bool = False) -> None:
+        issues.append(message)
+        if authoritative_closed:
+            authoritative_source_issues.append(message)
+
+    def add_conflict(message: str, *, authoritative_closed: bool = False) -> None:
+        duplicate_conflicts.append(message)
+        if authoritative_closed:
+            authoritative_source_conflicts.append(message)
 
     for raw_path in source_paths:
         path = Path(raw_path)
+        is_authoritative_source = bool(
+            authoritative_path is not None and path.expanduser().resolve() == authoritative_path
+        )
         if not path.is_file():
-            issues.append(f"Quelle fehlt: {path.name}")
+            add_issue(
+                f"Quelle fehlt: {path.name}",
+                authoritative_closed=is_authoritative_source,
+            )
             continue
         if path.suffix.lower() not in {".csv", ".tsv"}:
             continue
         try:
+            if is_authoritative_source or (
+                authoritative_path is not None
+                and path.name.casefold() in {"offene positionen+check.csv", "offene_positionen.csv"}
+            ):
+                headers = {str(value or "").strip().casefold() for value in _read_headers(path)}
+                if is_authoritative_source:
+                    authoritative_source_seen = True
+                    required_headers = {
+                        "ticker", "einstiegsdatum", "einstieg", "ausstiegsdatum",
+                        "ausstiegskurs", "status", "richtung",
+                    }
+                    missing_headers = sorted(required_headers - headers)
+                    if missing_headers:
+                        add_issue(
+                            "Autoritativer Google-Drive-Tab-2-Export: Pflichtspalten fehlen: "
+                            + ", ".join(missing_headers),
+                            authoritative_closed=True,
+                        )
+                else:
+                    required_open_headers = {"ticker", "einstiegsdatum", "einstieg", "status", "richtung"}
+                    missing_open_headers = sorted(required_open_headers - headers)
+                    if missing_open_headers:
+                        add_issue(
+                            f"{path.name}: Pflichtspalten für offene Positionen fehlen: "
+                            + ", ".join(missing_open_headers),
+                        )
             rows = _read_rows(path)
         except (OSError, csv.Error, UnicodeError) as exc:
-            issues.append(f"{path.name}: Lesefehler {type(exc).__name__}")
+            add_issue(
+                f"{path.name}: Lesefehler {type(exc).__name__}",
+                authoritative_closed=is_authoritative_source,
+            )
             continue
         source_names.append(path.name)
         source_row_counts[path.name] = 0
@@ -104,6 +219,8 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
                 continue
             rows_seen += 1
             source_row_counts[path.name] += 1
+            if is_authoritative_source:
+                authoritative_source_rows += 1
             norm = {str(k or "").strip().casefold(): v for k, v in row.items()}
 
             def get(*names):
@@ -123,6 +240,20 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             status_raw = get("Status").casefold()
             direction_raw = get("Richtung", "Side").casefold()
             trade_id = get("Trade_ID", "Trade ID", "TradeID", "Position_ID", "Position ID").strip()
+            is_closed = status_raw in CLOSED
+            if authoritative_path is not None:
+                if is_closed and not is_authoritative_source:
+                    # A closed row from any other file is never a fallback or
+                    # supplement to the authoritative Google Drive Tab 2.
+                    ignored_non_authoritative_closed_rows += 1
+                    continue
+                if is_authoritative_source and not is_closed:
+                    add_issue(
+                        f"{path.name}:{row_no} {ticker or '[ohne Ticker]'}: Tab 2 enthält einen "
+                        f"nicht geschlossenen Status ({status_raw or 'leer'}).",
+                        authoritative_closed=True,
+                    )
+                    continue
             if explicitly_benchmark or ticker in EXTERNAL_BENCHMARK_TICKERS:
                 benchmark_excluded.add(ticker or "[ohne Ticker]")
                 benchmark_identity = trade_id.casefold() if trade_id else (
@@ -143,9 +274,10 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             if status_raw in OPEN and ticker:
                 open_source_identities.add(key)
             if key in seen_in_source:
-                duplicate_conflicts.append(
+                add_conflict(
                     f"{ticker}/{entry_date}: mehrfacher Eintrag derselben Trade-Identität innerhalb "
-                    f"der Quelle {path.name}; ohne eindeutige Trade-ID nicht deduplizierbar"
+                    f"der Quelle {path.name}; ohne eindeutige Trade-ID nicht deduplizierbar",
+                    authoritative_closed=is_authoritative_source,
                 )
                 continue
             if ticker and entry_date:
@@ -155,7 +287,11 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             if not ticker: missing.append("Ticker")
             if not entry_date: missing.append("gültiges Einstiegsdatum")
             product_type = get("Produkt_Typ", "Produkt Typ", "Instrumententyp", "Product Type").casefold()
-            is_option = any(token in product_type for token in ("optionsschein", "option", "warrant", "hebelprodukt"))
+            option_wkn = get("OS_WKN", "Optionsschein_WKN", "WKN")
+            is_option = (
+                any(token in product_type for token in ("optionsschein", "option", "warrant", "hebelprodukt"))
+                or (bool(option_wkn) and not product_type)
+            )
             if is_option:
                 option_entry = _num(get("OS_Einstiegskurs", "OS Einstiegskurs", "Optionsschein_Einstieg"))
                 if option_entry is None or option_entry <= 0:
@@ -167,15 +303,16 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             # A lower-priority export may contain a stale/incomplete duplicate
             # of a row already supplied with better fields by the preferred
             # source (e.g. raw open positions vs. the enriched Check export).
-            if missing and ticker and entry_date and key in chosen and chosen[key]["source"] != path.name:
+            if (missing and not is_authoritative_source and ticker and entry_date
+                    and key in chosen and chosen[key]["source"] != path.name):
                 continue
             if missing:
-                issues.append(f"{path.name}:{row_no} {ticker or '[ohne Ticker]'}: fehlend/ungültig: {', '.join(missing)}")
+                add_issue(
+                    f"{path.name}:{row_no} {ticker or '[ohne Ticker]'}: fehlend/ungültig: {', '.join(missing)}",
+                    authoritative_closed=is_authoritative_source,
+                )
                 continue
 
-            is_closed = status_raw in CLOSED
-            product_type = get("Produkt_Typ", "Produkt Typ", "Instrumententyp", "Product Type").casefold()
-            is_option = any(token in product_type for token in ("optionsschein", "option", "warrant", "hebelprodukt"))
             # For an option/warrant, the underlying share price is not the
             # traded instrument's return. Use the option's own percentage
             # return, which is already expressed per one unit of that trade.
@@ -193,14 +330,21 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             if is_option and option_entry and option_entry > 0 and mark and mark > 0:
                 option_return = (mark - option_entry) / option_entry * 100.0
             if is_option and option_return is None:
-                issues.append(f"{path.name}:{row_no} {ticker}: Optionsschein-Einstiegs- oder Optionsschein-Ausstiegskurs fehlt/ungültig; Underlying-Rendite wird nicht ersatzweise verwendet")
+                add_issue(
+                    f"{path.name}:{row_no} {ticker}: Optionsschein-Einstiegs- oder Optionsschein-Ausstiegskurs fehlt/ungültig; Underlying-Rendite wird nicht ersatzweise verwendet",
+                    authoritative_closed=is_authoritative_source,
+                )
                 continue
-            if not is_option and (mark is None or mark <= 0) and key in chosen and chosen[key]["source"] != path.name:
+            if (not is_authoritative_source and not is_option and (mark is None or mark <= 0)
+                    and key in chosen and chosen[key]["source"] != path.name):
                 # A lower-priority duplicate export may omit the current mark;
                 # retain the already validated enriched record.
                 continue
             if not is_option and (mark is None or mark <= 0):
-                issues.append(f"{path.name}:{row_no} {ticker}: {'Ausstiegskurs' if is_closed else 'aktueller Kurs'} fehlt/ungültig")
+                add_issue(
+                    f"{path.name}:{row_no} {ticker}: {'Ausstiegskurs' if is_closed else 'aktueller Kurs'} fehlt/ungültig",
+                    authoritative_closed=is_authoritative_source,
+                )
                 continue
 
             sign = -1.0 if direction_raw in SHORT else 1.0
@@ -215,10 +359,11 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
             if stored_return is not None and not math.isclose(
                 stored_return, return_pct, rel_tol=0.0, abs_tol=0.15
             ):
-                issues.append(
+                add_issue(
                     f"{path.name}:{row_no} {ticker}: gespeicherte Einzelrendite {stored_return:+.2f}% "
                     f"widerspricht der aus Einstieg und {'Optionsschein-' if is_option else ''}Kurs "
-                    f"reproduzierten Rendite {return_pct:+.2f}% (Toleranz 0,15 Prozentpunkte)."
+                    f"reproduzierten Rendite {return_pct:+.2f}% (Toleranz 0,15 Prozentpunkte).",
+                    authoritative_closed=is_authoritative_source,
                 )
             record = {
                 "ticker": ticker, "entry_date": entry_date,
@@ -238,9 +383,10 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
 
             if (not math.isclose(previous.get("identity_entry", previous["entry"]), entry, rel_tol=1e-9, abs_tol=1e-9)
                     or previous["direction"] != record["direction"]):
-                duplicate_conflicts.append(
+                add_conflict(
                     f"{ticker}/{entry_date}: widersprüchlicher Einstieg oder Richtung "
-                    f"({previous['source']}:{previous['row']} vs {path.name}:{row_no})"
+                    f"({previous['source']}:{previous['row']} vs {path.name}:{row_no})",
+                    authoritative_closed=is_authoritative_source,
                 )
                 continue
 
@@ -250,10 +396,17 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
                     chosen[key] = record
                 continue
             if not math.isclose(previous["mark"], mark, rel_tol=1e-9, abs_tol=1e-9):
-                duplicate_conflicts.append(
+                add_conflict(
                     f"{ticker}/{entry_date}: widersprüchliche Kursstände in mehreren Quellen "
-                    f"({previous['source']}:{previous['row']} vs {path.name}:{row_no})"
+                    f"({previous['source']}:{previous['row']} vs {path.name}:{row_no})",
+                    authoritative_closed=is_authoritative_source,
                 )
+
+    if authoritative_path is not None and not authoritative_source_seen:
+        add_issue(
+            f"Autoritativer Google-Drive-Tab-2-Export fehlt oder wurde nicht eingelesen: {authoritative_path.name}",
+            authoritative_closed=True,
+        )
 
     records = list(chosen.values())
     closed = [r for r in records if r["status"] == "CLOSED"]
@@ -271,6 +424,15 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
         sum(r["return_pct"] for r in records) / len(records)
         if complete and records else None
     )
+    closed_source_records = [
+        record for record in closed
+        if authoritative_path is None or record["source"] == authoritative_path.name
+    ]
+    closed_source_complete = bool(closed_source_records) and not authoritative_source_issues and not authoritative_source_conflicts
+    closed_average_pct = (
+        sum(record["return_pct"] for record in closed_source_records) / len(closed_source_records)
+        if closed_source_complete else None
+    )
     # Auch der offene Positionsdurchschnitt ist nur bei vollständiger
     # Abdeckung aller offenen Datensätze ausweisbar. Keine Teilmengenmittel.
     average_open_pct = (
@@ -282,6 +444,11 @@ def calculate_portfolio_performance(source_paths: Iterable[str | Path]) -> dict:
         "portfolio_total_pct": portfolio_pct,
         "average_trade_return_pct": portfolio_pct,
         "average_position_pct": average_open_pct,
+        "closed_average_pct": closed_average_pct,
+        "closed_performance_status": "AVAILABLE" if closed_average_pct is not None else "NOT_AVAILABLE",
+        "authoritative_closed_source": authoritative_path.name if authoritative_path is not None else None,
+        "authoritative_closed_source_rows": authoritative_source_rows,
+        "ignored_non_authoritative_closed_rows": ignored_non_authoritative_closed_rows,
         "trade_count": len(records), "closed_count": len(closed), "open_count": len(opened),
         "unusable_open_count": len(unusable_open_identities),
         "unusable_open_tickers": unusable_open_tickers,
@@ -302,6 +469,7 @@ def format_performance_block(result: dict) -> str:
         return f"{value:+.2f}".replace(".", ",") + " %"
     portfolio = fmt(result["portfolio_total_pct"]) if result["portfolio_total_pct"] is not None else "NICHT VERFÜGBAR"
     average = fmt(result["average_position_pct"]) if result["average_position_pct"] is not None else "NICHT VERFÜGBAR"
+    closed_average = fmt(result.get("closed_average_pct")) if result.get("closed_average_pct") is not None else "NICHT VERFÜGBAR"
     detail_payload = ""
     detail_digest = "NICHT VERFÜGBAR"
     if result["status"] == "AVAILABLE":
@@ -323,6 +491,11 @@ def format_performance_block(result: dict) -> str:
         "Portfolio-Performance (Python-Berechnung):",
         f"Portfolio-Gesamtperformance: {portfolio}",
         f"Ø Positionsperformance: {average}",
+        f"Ø Performance geschlossener Positionen: {closed_average} "
+        f"(Status={result.get('closed_performance_status', 'NICHT VERFÜGBAR')}; "
+        f"Quelle: {result.get('authoritative_closed_source') or 'geschlossene Trade-Datensätze'}; "
+        f"Quellzeilen={result.get('authoritative_closed_source_rows', result.get('closed_count', 0))}; "
+        f"fremde geschlossene Quellzeilen ignoriert={result.get('ignored_non_authoritative_closed_rows', 0)})",
         f"Performance-Datenbasis: {result['trade_count']} eindeutige Trades; abgeschlossen={result['closed_count']}; offen={result['open_count']}; "
         f"zusätzlich nicht aggregierbare offene Quellpositionen={result.get('unusable_open_count', 0)} "
         f"({', '.join(result.get('unusable_open_tickers', [])) or 'keine'}); Quellzeilen={result.get('rows_seen', 0)}",

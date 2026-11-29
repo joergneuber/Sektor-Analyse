@@ -21168,63 +21168,28 @@ def speichere_ergebnis(text, eingabedateien=None):
         try:
             from trading_radar_portfolio_performance import (
                 calculate_portfolio_performance, format_performance_block,
+                select_master_sheet_performance_sources,
             )
-            performance_sources = []
-            for source_name, source_value in (eingabedateien or {}).items():
-                if not isinstance(source_value, (str, os.PathLike)):
-                    continue
-                source_path = os.fspath(source_value)
-                base_name = os.path.basename(source_path).casefold()
-                if ("position" in base_name or "tab2" in base_name) and base_name.endswith((".csv", ".tsv")):
-                    performance_sources.append(source_path)
+            # Performance-Datenvertrag:
+            # - offene Positionen: bevorzugt Tab 1 des Master-Exports
+            #   "Offene Positionen+Check.csv", nur ersatzweise Rohbestand.
+            # - geschlossene Positionen: ausschließlich Tab 2 des Master-Sheets,
+            #   exportiert als "Geschlossene Positionen_Tab2.csv".
+            # Lokale Recovery-/Initialbestandsdateien sind keine Performancequellen.
             tab2_export_path = os.path.join(os.getcwd(), "Geschlossene Positionen_Tab2.csv")
-            for candidate_name in (
-                "Offene Positionen+Check.csv", "Offene_Positionen.csv",
-                "Geschlossene Positionen_Tab2.csv", "Geschlossene Positionen.csv",
-            ):
-                candidate_path = os.path.join(os.getcwd(), candidate_name)
-                if os.path.isfile(candidate_path):
-                    performance_sources.append(candidate_path)
-            # Deterministische Priorität: laufender Check-Export, aktueller
-            # Positionsbestand, geschlossener Export, danach Initialbestand.
-            # Deduplizierung erfolgt anschließend über Ticker + Einstiegsdatum.
-            priority = {
-                "offene positionen+check.csv": 0,
-                "offene_positionen.csv": 1,
-                "geschlossene positionen_tab2.csv": 0,
-                "geschlossene positionen.csv": 2,
-                "geschlossene positionen_initialbestand.csv": 3,
-            }
-            if os.path.isfile(tab2_export_path):
-                performance_sources = [
-                    item for item in performance_sources
-                    if os.path.basename(item).casefold() != "geschlossene positionen_initialbestand.csv"
-                ]
-            performance_sources = sorted(
-                set(performance_sources),
-                key=lambda item: (priority.get(os.path.basename(item).casefold(), 4), item.casefold()),
+            performance_sources = select_master_sheet_performance_sources(
+                eingabedateien, working_directory=os.getcwd(),
             )
-            performance_result = calculate_portfolio_performance(performance_sources)
+            performance_result = calculate_portfolio_performance(
+                performance_sources,
+                authoritative_closed_source=tab2_export_path,
+            )
             if performance_result.get("status") == "AVAILABLE":
                 text = _trading_radar_performance_aussagen_vereinheitlichen(
                     text, performance_result
                 )
-            # Die lokal erzeugte Initialhistorie kann kleiner sein als der
-            # append-only Google-Sheets-Tab 2. Ohne vollständigen Tab-2-Export
-            # darf deshalb keine scheinbar vollständige Gesamtperformance
-            # aus einem Teilbestand berechnet werden.
-            tab2_sources_available = any(
-                os.path.isfile(source_path)
-                and os.path.basename(source_path).casefold() == "geschlossene positionen_tab2.csv"
-                for source_path in performance_sources
-            ) or os.path.isfile(tab2_export_path)
-            if not tab2_sources_available:
-                performance_result["status"] = "NOT_AVAILABLE"
-                performance_result["portfolio_total_pct"] = None
-                performance_result["average_position_pct"] = None
-                performance_result.setdefault("issues", []).append(
-                    "Vollständiger produktiver Tab-2-Export fehlt; lokale Initialhistorie ist kein Ersatz."
-                )
+            # Ein fehlender Tab-2-Export wird bereits in der Engine als
+            # Datenlücke markiert. Es gibt ausdrücklich keinen Fallback.
             performance_block = format_performance_block(performance_result)
             if performance_result.get("status") != "AVAILABLE":
                 # Remove every model-written aggregate comparison outside the
@@ -21232,7 +21197,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 # visible, but no portfolio/open-position aggregate may survive.
                 text = _trading_radar_performance_aussagen_sperren(text)
             text = re.sub(
-                r"(?im)^\s*(?:[-*•]\s*)?(?:Portfolio-Gesamtperformance|Ø Positionsperformance|"
+                r"(?im)^\s*(?:[-*•]\s*)?(?:Portfolio-Gesamtperformance|Ø Positionsperformance|Ø Performance geschlossener Positionen|"
                 r"durchschnittliche Positionsperformance|Performance-Datenbasis|Berechnungsmethode|"
                 r"Datenquellen|Performance-Datenlücken)\s*[:=].*(?:\r?\n|$)", "", text,
             )

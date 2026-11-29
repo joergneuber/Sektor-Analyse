@@ -1963,7 +1963,7 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
         current = []
         field_only = re.compile(
             r"(?i)^\s*(?:[-*•]\s+|\d+[.)]\s+)?(?:\*\*)?"
-            r"(?:Datum|Date|Uhrzeit/Zeitzone|Ereignis-Uhrzeit|Ereignis Uhrzeit|Uhrzeit|Zeit|Zeitzone|Kennzahl|Indikator|Berichtszeitraum|Zeitraum|"
+            r"(?:Datum|Date|Event-ID|Event-Name|Uhrzeit/Zeitzone|Ereignis-Uhrzeit|Ereignis Uhrzeit|Uhrzeit|Zeit|Zeitzone|Kennzahl|Indikator|Berichtszeitraum|Zeitraum|"
             r"letzter Wert|Vorwert|Konsens|Istwert|Quelle|Source|"
             r"Szenarien(?:\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\s+Konsens)?|"
             r"(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?(?:\s*\([^:\r\n]*\))?|"

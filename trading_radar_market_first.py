@@ -1857,6 +1857,58 @@ def _verify_fomc_official_source(
     )
 
 
+def _fomc_cutoff_date(report_text: str, event_kind: str, *, today=None) -> date:
+    """Return the first local calendar date on which this FOMC event can still occur."""
+    from datetime import time as datetime_time, timezone
+    from zoneinfo import ZoneInfo
+
+    new_york = ZoneInfo("America/New_York")
+    if isinstance(today, datetime):
+        fallback = today.astimezone(new_york).date() if today.tzinfo else today.date()
+    elif isinstance(today, date):
+        fallback = today
+    elif today:
+        raw_today = str(today).strip()
+        try:
+            if "T" in raw_today or " " in raw_today:
+                parsed_today = datetime.fromisoformat(raw_today.replace("Z", "+00:00"))
+                fallback = (
+                    parsed_today.astimezone(new_york).date()
+                    if parsed_today.tzinfo else parsed_today.date()
+                )
+            else:
+                fallback = date.fromisoformat(raw_today[:10])
+        except ValueError:
+            fallback = datetime.now(new_york).date()
+    else:
+        fallback = datetime.now(new_york).date()
+    cutoff_match = re.search(
+        r"(?i)(?:Datenstand|Cutoff)[^\n]*?(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)",
+        str(report_text or ""),
+    )
+    if not cutoff_match:
+        return fallback
+    cutoff_value = cutoff_match.group(1)
+    try:
+        if "T" in cutoff_value:
+            cutoff_dt = datetime.fromisoformat(cutoff_value.replace("Z", "+00:00"))
+            if cutoff_dt.tzinfo is None:
+                cutoff_dt = cutoff_dt.replace(tzinfo=timezone.utc)
+            cutoff_local = cutoff_dt.astimezone(ZoneInfo("America/New_York"))
+            cutoff = cutoff_local.date()
+            scheduled_time = (
+                datetime_time(14, 30)
+                if str(event_kind).upper() == "PRESS_CONFERENCE"
+                else datetime_time(14, 0)
+            )
+            if cutoff_local.time().replace(tzinfo=None) >= scheduled_time:
+                cutoff = date.fromordinal(cutoff.toordinal() + 1)
+            return cutoff
+        return date.fromisoformat(cutoff_value)
+    except (ValueError, OverflowError):
+        return fallback
+
+
 def _enrich_fomc_event(
     body: str,
     report_text: str,
@@ -1864,6 +1916,7 @@ def _enrich_fomc_event(
     *,
     source_requester=None,
     verification_results: dict | None = None,
+    today=None,
 ) -> str:
     """Enrich FOMC record, marking it verified only after a live official-source check."""
     event_kind = _fomc_event_kind(body)
@@ -1877,33 +1930,9 @@ def _enrich_fomc_event(
         dates = sorted(date.fromisoformat(str(value)) for value in payload.get("termine", []))
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return body + "\nQuellenprüfung: NICHT VERIFIZIERT (Projektkalender fehlt oder ist ungültig)\n"
-    cutoff_match = re.search(
-        r"(?i)(?:Datenstand|Cutoff)[^\n]*?(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)",
-        report_text,
-    )
-    try:
-        cutoff_value = cutoff_match.group(1) if cutoff_match else ""
-        if "T" in cutoff_value:
-            from datetime import time as datetime_time, timezone
-            from zoneinfo import ZoneInfo
-            cutoff_dt = datetime.fromisoformat(cutoff_value.replace("Z", "+00:00"))
-            if cutoff_dt.tzinfo is None:
-                cutoff_dt = cutoff_dt.replace(tzinfo=timezone.utc)
-            cutoff_local = cutoff_dt.astimezone(ZoneInfo("America/New_York"))
-            cutoff = cutoff_local.date()
-            # Each event has its own scheduled release time. The decision
-            # is at 14:00 ET; the press conference is at 14:30 ET.
-            scheduled_time = (
-                datetime_time(14, 30)
-                if event_kind == "PRESS_CONFERENCE"
-                else datetime_time(14, 0)
-            )
-            if cutoff_local.time().replace(tzinfo=None) >= scheduled_time:
-                cutoff = date.fromordinal(cutoff.toordinal() + 1)
-        else:
-            cutoff = date.fromisoformat(cutoff_value) if cutoff_value else date.today()
-    except (ValueError, OverflowError):
-        cutoff = date.today()
+    # Respect the report's local cutoff and the scheduled FOMC release time.
+    # A past explicit date is not preserved as an upcoming event.
+    cutoff = _fomc_cutoff_date(report_text, event_kind, today=today)
     event_date = next((value for value in dates if value >= cutoff), None)
     if event_date is None:
         return body + "\nQuellenprüfung: NICHT VERIFIZIERT (kein passender zukünftiger Termin im Projektkalender)\n"
@@ -1925,7 +1954,7 @@ def _enrich_fomc_event(
     )
     clean = []
     for line in body.splitlines():
-        if re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Ereignis-Uhrzeit|Uhrzeit|Zeit|Zeitzone|Datum|Quelle|Kennzahl|Quellenprüfung)\s*[:=]", re.sub(r"\*\*", "", line)):
+        if re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Ereignis-Uhrzeit|Uhrzeit|Zeit|Zeitzone|Datum|Quelle|Kennzahl|Quellenprüfung|Event-ID|Event-Name(?:\s+nicht\s+aufgelöst\s*\(ID\))?)\s*[:=]", re.sub(r"\*\*", "", line)):
             continue
         if re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Ereignis(?:\s*\d*)?)\s*[:=]", re.sub(r"\*\*", "", line)):
             continue
@@ -1966,6 +1995,28 @@ def _enrich_fomc_event(
 
 
 
+def _canonicalize_fomc_identity_fields(body: str) -> str:
+    """Remove unresolved name placeholders and attach the canonical FOMC event ID."""
+    event_kind = _fomc_event_kind(body)
+    if event_kind not in {"DECISION", "PRESS_CONFERENCE"}:
+        return body
+    event_id = "FOMC_DECISION" if event_kind == "DECISION" else "FOMC_PRESS_CONFERENCE"
+    body = re.sub(
+        r"(?im)^\s*(?:[-*•]\s*)?Event-Name\s+nicht\s+aufgelöst\s*\(ID\)\s*[:=].*(?:\r?\n|$)",
+        "", body,
+    )
+    event_id_line = re.compile(r"(?im)^\s*(?:[-*•]\s*)?Event-ID\s*[:=].*$")
+    if event_id_line.search(body):
+        body = event_id_line.sub("Event-ID: " + event_id, body, count=1)
+    else:
+        event_header = re.search(
+            r"(?im)^(\s*(?:[-*•]\s*)?Ereignis\s*[:=][^\r\n]*)(?:\r?\n|$)", body
+        )
+        if event_header:
+            body = body[:event_header.end()] + "Event-ID: " + event_id + "\n" + body[event_header.end():]
+    return body
+
+
 def normalize_event_section(report_text: str, *, forexfactory_requester=None, fomc_requester=None, fed_speaker_requester=None, ecb_requester=None, today=None) -> tuple[str, list[str]]:
     """Canonicalize event records in report section 3 and remove duplicates.
 
@@ -2003,25 +2054,89 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             return report_text[:start] + clean_body + report_text[end:], []
     if re.fullmatch(r"(?is)\s*(?:keine\s+(?:relevanten\s+)?(?:anstehenden\s+)?ereignisse[^\n]*\s*)?", body):
         return report_text, []
-    # Enrich only an undated FOMC mention. If the report already contains an
-    # explicit event date, preserve that record and its verification state:
-    # enrichment must not silently replace a dated, unverified event with the
-    # next calendar entry and thereby erase the original unknowns.
-    fomc_has_explicit_date = bool(
-        re.search(r"(?is)\bFOMC\b.{0,1200}?^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*\d{4}-\d{2}-\d{2}", body, re.MULTILINE)
-    )
+    # A single FOMC event can be enriched as one block. When both the rate
+    # decision and press conference are present, their event clocks differ;
+    # date cutoffs must therefore be evaluated per record after segmentation.
     fomc_verification_results = {}
-    if not fomc_has_explicit_date:
-        body = _enrich_fomc_event(
-            body, report_text, source_requester=fomc_requester,
-            verification_results=fomc_verification_results,
+    fomc_header_kinds = set()
+    for line in body.splitlines():
+        normalized_header = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+        if re.match(
+            r"(?i)^\s*(?:(?:[-*•]\s+)|(?:\d+[.)]\s*))?"
+            r"(?:Ereignis\s*\d*|Termin|Event)\s*[:=].*\bFOMC\b",
+            normalized_header,
+        ):
+            event_kind = _fomc_event_kind(normalized_header)
+            if event_kind in {"DECISION", "PRESS_CONFERENCE"}:
+                fomc_header_kinds.add(event_kind)
+    mixed_fomc_records = len(fomc_header_kinds) > 1
+    if not mixed_fomc_records:
+        body = _canonicalize_fomc_identity_fields(body)
+        fomc_date_match = re.search(
+            r"(?is)\bFOMC\b.{0,1200}?^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
+            body, re.MULTILINE,
         )
+        body_fomc_kind = _fomc_event_kind(body)
+        fomc_kind = body_fomc_kind
+        if fomc_kind is None:
+            first_fomc_header = re.search(
+                r"(?im)^\s*(?:[-*•]\s*)?Ereignis\s*[:=]\s*([^\r\n]*FOMC[^\r\n]*)",
+                body,
+            )
+            if first_fomc_header:
+                fomc_kind = _fomc_event_kind(first_fomc_header.group(1))
+        fomc_explicit_date_is_current = False
+        if fomc_date_match and fomc_kind in {"DECISION", "PRESS_CONFERENCE"}:
+            try:
+                explicit_date = date.fromisoformat(fomc_date_match.group(1))
+                fomc_explicit_date_is_current = explicit_date >= _fomc_cutoff_date(
+                    report_text, fomc_kind, today=today,
+                )
+            except ValueError:
+                fomc_explicit_date_is_current = False
+        if not fomc_explicit_date_is_current:
+            stale_fomc_date = fomc_date_match.group(1) if fomc_date_match else None
+            if body_fomc_kind is None and stale_fomc_date:
+                body = re.sub(
+                    r"(?im)^(\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*)" + re.escape(stale_fomc_date) + r"[^\r\n]*$",
+                    r"\1NICHT VERFÜGBAR (kein verifizierbarer zukünftiger FOMC-Termin)",
+                    body,
+                )
+                body = re.sub(
+                    r"(?im)^\s*(?:[-*•]\s*)?(?:Zeitraum|Berichtszeitraum)\s*[:=][^\r\n]*\b"
+                    + re.escape(stale_fomc_date) + r"\b[^\r\n]*(?:\r?\n|$)",
+                    "",
+                    body,
+                )
+            else:
+                body = _enrich_fomc_event(
+                    body, report_text, source_requester=fomc_requester,
+                    verification_results=fomc_verification_results, today=today,
+                )
+                if stale_fomc_date:
+                    current_date_match = re.search(
+                        r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
+                        body,
+                    )
+                    if current_date_match and current_date_match.group(1) == stale_fomc_date:
+                        body = re.sub(
+                            r"(?im)^(\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*)" + re.escape(stale_fomc_date) + r"[^\r\n]*$",
+                            r"\1NICHT VERFÜGBAR (kein verifizierbarer zukünftiger FOMC-Termin)",
+                            body,
+                            count=1,
+                        )
+                    body = re.sub(
+                        r"(?im)^\s*(?:Zeitraum|Berichtszeitraum)\s*[:=][^\r\n]*\b"
+                        + re.escape(stale_fomc_date) + r"\b[^\r\n]*(?:\r?\n|$)",
+                        "",
+                        body,
+                    )
     # A record starts at a bullet or numbered line that is not a field label.
     lines = body.splitlines()
     # Markdown labels (including "- **Quelle:**") are continuation fields,
     # not new event records. Strip formatting before classifying each line.
     field_labels = (
-        "Ereignis-Uhrzeit|Ereignis Uhrzeit|Datum|Date|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
+        "Ereignis-Uhrzeit|Ereignis Uhrzeit|Datum|Date|Event-ID|Event-Name|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
         "Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Vorwert|Letzter Wert|"
         "Konsens|Istwert|Quelle|Source|Betroffene These/Assetklasse/konkrete offene Positionen|"
         "Szenarien(?:\\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\\s+Konsens)?|"
@@ -2104,6 +2219,52 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             records.append(lines[idx:stop])
     else:
         intro, records = [], []
+    if mixed_fomc_records:
+        normalized_records = []
+        for rec_lines in records:
+            record_text = _canonicalize_fomc_identity_fields("\n".join(rec_lines).strip())
+            record_kind = _fomc_event_kind(record_text)
+            if record_kind in {"DECISION", "PRESS_CONFERENCE"}:
+                date_match = re.search(
+                    r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
+                    record_text,
+                )
+                old_date = date_match.group(1) if date_match else None
+                date_is_current = False
+                if old_date:
+                    try:
+                        date_is_current = date.fromisoformat(old_date) >= _fomc_cutoff_date(
+                            report_text, record_kind, today=today,
+                        )
+                    except ValueError:
+                        date_is_current = False
+                if not date_is_current:
+                    record_text = _enrich_fomc_event(
+                        record_text, report_text, source_requester=fomc_requester,
+                        verification_results=fomc_verification_results, today=today,
+                    )
+                    if old_date:
+                        current_date_match = re.search(
+                            r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
+                            record_text,
+                        )
+                        if current_date_match and current_date_match.group(1) == old_date:
+                            record_text = re.sub(
+                                r"(?im)^(\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*)" + re.escape(old_date) + r"[^\r\n]*$",
+                                r"\1NICHT VERFÜGBAR (kein verifizierbarer zukünftiger FOMC-Termin)",
+                                record_text,
+                                count=1,
+                            )
+                            record_text = re.sub(
+                                r"(?im)^\s*(?:[-*•]\s*)?(?:Zeitraum|Berichtszeitraum)\s*[:=][^\r\n]*\b"
+                                + re.escape(old_date) + r"\b[^\r\n]*(?:\r?\n|$)",
+                                "",
+                                record_text,
+                            )
+                    record_text = _canonicalize_fomc_identity_fields(record_text)
+            normalized_records.append(record_text.splitlines())
+        records = normalized_records
+
     seen = set(); unique = []; findings = []
     for rec_lines in records:
         rec = "\n".join(rec_lines).strip()
@@ -2538,6 +2699,10 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 reason.append("Datum nicht belegt")
             if not source_present:
                 reason.append("Quelle fehlt, ist nicht vertrauenswürdig oder nicht live verifiziert")
+                if event_fomc_kind and evidence is not None and not evidence.verified:
+                    verifier_detail = str(getattr(evidence, "detail", "") or "").strip()
+                    if verifier_detail:
+                        reason.append("Fed-Verifikationsdiagnose: " + verifier_detail)
             status_pattern = re.compile(
                 r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*(?:Quellenprüfung|Quellenpruefung):\*\*|\*\*(?:Quellenprüfung|Quellenpruefung)\*\*|(?:Quellenprüfung|Quellenpruefung))\s*[:=]?\s*)[^\r\n]*$"
             )
