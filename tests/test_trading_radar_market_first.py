@@ -1354,18 +1354,20 @@ def test_m02_uses_explicit_uup_proxy_when_spot_dxy_missing_on_core_cutoff():
     assert "DXY: NICHT VERFÜGBAR" not in risk
 
 
-def test_event_date_is_promoted_from_one_explicit_valid_period_date():
+def test_event_date_is_never_promoted_from_period_even_when_period_contains_full_date():
     row = normalize_event({
         "name": "ADP Weekly Employment Change",
         "period": "Wöchentlich / In 2 Tagen (2026-11-17)",
         "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
     })
-    assert row["date"] == "2026-11-17"
-    assert row["status"] == "READY"
+    assert row["date"] is None
+    assert row["date_valid"] is False
+    assert row["status"] == "INCOMPLETE"
+    assert "date" in row["missing_required"]
     assert row["period"] == "Wöchentlich / In 2 Tagen (2026-11-17)"
 
 
-def test_event_section_promotes_only_one_explicit_period_date():
+def test_event_section_never_promotes_a_date_from_period_fields():
     from trading_radar_market_first import normalize_event_section
 
     report = (
@@ -1379,19 +1381,19 @@ def test_event_section_promotes_only_one_explicit_period_date():
         "\n4. Assetklassenvergleich\nAktien und Anleihen werden verglichen.\n"
     )
     normalized, findings = normalize_event_section(report)
-    assert "Datum: 2026-11-17" in normalized
-    assert "DATUM AUS ZEITRAUM ÜBERNOMMEN" not in normalized
-    assert "Ereignis ohne Datum" not in findings
+    assert "Datum: NICHT VERFÜGBAR" in normalized
+    assert "Ereignis ohne Datum" in findings
     assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "Zeitraum: Wöchentlich / In 2 Tagen (2026-11-17)" in normalized
 
     relative = normalize_event({"name": "CPI", "period": "In 2 Tagen", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"})
     ambiguous = normalize_event({"name": "CPI", "period": "2026-11-17 bis 2026-11-18", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"})
     invalid = normalize_event({"name": "CPI", "period": "2026-02-30", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"})
+    german = normalize_event({"name": "CPI", "period": "17.11.2026", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"})
     assert relative["date"] is None
     assert ambiguous["date"] is None
     assert invalid["date"] is None
-    german = normalize_event({"name": "CPI", "period": "17.11.2026", "source": "https://www.bls.gov/schedule/news_release/cpi.htm"})
-    assert german["date"] == "2026-11-17"
+    assert german["date"] is None
 
 
 def test_explicit_event_date_is_not_relabelled_as_inferred_from_period():
@@ -1528,6 +1530,107 @@ def test_unresolved_event_clock_headers_use_metric_for_live_forexfactory_verific
     assert normalized.count("Zeitzone: UTC-05:00") == 2
     assert normalized.count("Abrufzeit=") == 2
     assert "ForexFactory (CACHE)" not in normalized
+
+
+def test_generic_numbered_event_resolves_unique_upcoming_forexfactory_event_without_date():
+    import json
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    class FFResponse:
+        status_code = 200
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        text = json.dumps([{
+            "id": "ff-ism-20261201", "country": "USD",
+            "date": "2026-12-01T10:00:00-05:00",
+            "title": "ISM Manufacturing PMI", "period": "November 2026",
+            "previous": "55.5", "forecast": "55.2",
+        }])
+        def json(self):
+            return json.loads(self.text)
+
+    report = (
+        "3. Ereignisradar\n"
+        "- **Ereignis 1**:\n"
+        "  - Ereignis-Uhrzeit: NICHT VERFÜGBAR\n"
+        "  - Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)\n"
+        "  - Kennzahl: ISM Manufacturing PMI\n"
+        "  - Zeitraum: Datenmonat 2026-10\n"
+        "  - Letzter Wert: 55.5\n"
+        "  - Konsens: NICHT VERFÜGBAR\n"
+        "  - Quelle: ForexFactory (LIVE) / ISM\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+    normalized, findings = normalize_event_section(
+        report,
+        forexfactory_requester=lambda *a, **k: FFResponse(),
+        today=date(2026, 11, 29),
+    )
+
+    assert findings == []
+    assert "Kennzahl: ISM Manufacturing PMI" in normalized
+    assert "Datum: 2026-12-01" in normalized
+    assert "Uhrzeit: 10:00" in normalized
+    assert "Zeitzone: UTC-05:00" in normalized
+    assert "Berichtszeitraum: November 2026" in normalized
+    assert "Vorwert-Datenmonat: Datenmonat 2026-10" in normalized
+    assert "Letzter Wert: 55.5" in normalized
+    assert "Konsens: 55.2" in normalized
+    assert "ForexFactory LIVE adapter" in normalized
+    assert "Ereignis-Uhrzeit:" not in normalized
+    assert "- Ereignis: ISM Manufacturing PMI" in normalized
+    assert "Ereignis 1" not in normalized
+    assert "Ereignis ohne Datum" not in findings
+    assert "Ereignis ohne verifizierte Quelle" not in findings
+    import trading_radar_report_gate as report_gate
+    gate_errors = report_gate.validate_report(normalized)
+    assert not any(error.startswith("M-08:") for error in gate_errors), gate_errors
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"country": "USD", "date": "2026-12-01T10:00:00-05:00", "title": "ISM Manufacturing PMI"},
+         {"country": "USD", "date": "2026-12-02T10:00:00-05:00", "title": "ISM Manufacturing PMI"}],
+        [{"country": "USD", "date": "2026-11-28T10:00:00-05:00", "title": "ISM Manufacturing PMI"}],
+        [{"country": "EUR", "date": "2026-12-01T10:00:00-05:00", "title": "ISM Manufacturing PMI"}],
+        [{"country": "USD", "date": "2026-12-01T10:00:00-05:00", "title": "ISM Manufacturing Prices"}],
+        [{"country": "USD", "date": "2026-12-14T10:00:00-05:00", "title": "ISM Manufacturing PMI"}],
+    ],
+)
+def test_forexfactory_name_only_resolution_fails_closed_without_one_unique_upcoming_usd_match(rows):
+    import json
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    class FFResponse:
+        status_code = 200
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        text = json.dumps(rows)
+        def json(self):
+            return json.loads(self.text)
+
+    report = (
+        "3. Ereignisradar\n- **Ereignis 1**:\n"
+        "  - Ereignis-Uhrzeit: NICHT VERFÜGBAR\n"
+        "  - Kennzahl: ISM Manufacturing PMI\n"
+        "  - Zeitraum: Datenmonat 2026-10\n"
+        "  - Letzter Wert: 55.5\n"
+        "  - Quelle: ForexFactory (LIVE)\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+    normalized, findings = normalize_event_section(
+        report,
+        forexfactory_requester=lambda *a, **k: FFResponse(),
+        today=date(2026, 11, 29),
+    )
+
+    assert "Ereignis ohne Datum" in findings
+    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "Datum: NICHT VERFÜGBAR" in normalized
+    assert "LIVE_VERIFIZIERT" not in normalized
+    assert "ForexFactory LIVE adapter" not in normalized
 
 
 def test_forexfactory_http_200_wrong_event_or_date_is_not_evidence():
@@ -2477,6 +2580,88 @@ def test_ecb_non_monetary_council_meeting_is_verified_without_inventing_a_clock(
     assert "Payload-SHA256=" in normalized
 
 
+def test_ecb_non_monetary_event_without_date_resolves_earliest_unique_upcoming_official_entry():
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    class ECBResponse:
+        status_code = 200
+        url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+        text = (
+            "<html><body>"
+            "<li><span>24/02/2027</span> Governing Council of the ECB: non-monetary policy meeting (virtual)</li>"
+            "<li><span>19/05/2027</span> Governing Council of the ECB: non-monetary policy meeting (virtual)</li>"
+            "</body></html>"
+        )
+
+    report = (
+        "3. Ereignisradar\n"
+        "- Ereignis: EZB-Rat Nicht-geldpolitische Sitzung\n"
+        "- Datum: NICHT VERFÜGBAR\n"
+        "- Uhrzeit: NICHT VERFÜGBAR\n"
+        "- Zeitzone: NICHT VERFÜGBAR\n"
+        "- Kennzahl: EZB-Rat Sitzung\n"
+        "- Berichtszeitraum: NICHT VERFÜGBAR\n"
+        "- Quelle: EZB offizieller Kalender\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+    normalized, findings = normalize_event_section(
+        report, ecb_requester=lambda *_a, **_k: ECBResponse(), today=date(2026, 11, 29)
+    )
+
+    assert findings == []
+    assert "Datum: 2027-02-24" in normalized
+    assert "Zeitzone: Europe/Berlin" in normalized
+    assert "ECB official calendar" in normalized
+    assert "LIVE_VERIFIZIERT" in normalized
+    assert "Ereignis ohne Datum" not in findings
+    assert "Payload-SHA256=" in normalized
+
+
+def test_ecb_name_only_resolution_fails_closed_on_duplicate_earliest_date():
+    from datetime import date
+    from trading_radar_market_first import _verify_ecb_governing_council_event
+
+    class ECBResponse:
+        status_code = 200
+        url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+        text = (
+            "<html><body>"
+            "<li><span>24/02/2027</span> Governing Council of the ECB: non-monetary policy meeting (virtual)</li>"
+            "<li><span>24/02/2027</span> Governing Council of the ECB: non-monetary policy meeting (virtual)</li>"
+            "</body></html>"
+        )
+
+    evidence, detail = _verify_ecb_governing_council_event(
+        "EZB-Rat Nicht-geldpolitische Sitzung",
+        requester=lambda *_a, **_k: ECBResponse(),
+        today=date(2026, 11, 29),
+    )
+    assert evidence is None
+    assert "2 exakt datums- und ereignisgebundene Treffer" in detail
+
+
+def test_ecb_name_only_resolution_fails_closed_when_no_upcoming_calendar_entry_exists():
+    from datetime import date
+    from trading_radar_market_first import _verify_ecb_governing_council_event
+
+    class ECBResponse:
+        status_code = 200
+        url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+        text = (
+            "<html><body><li><span>25/11/2026</span> Governing Council of the ECB: "
+            "non-monetary policy meeting (virtual)</li></body></html>"
+        )
+
+    evidence, detail = _verify_ecb_governing_council_event(
+        "EZB-Rat Nicht-geldpolitische Sitzung",
+        requester=lambda *_a, **_k: ECBResponse(),
+        today=date(2026, 11, 29),
+    )
+    assert evidence is None
+    assert "0 exakt datums- und ereignisgebundene Treffer" in detail
+
+
 def test_ecb_event_is_not_verified_when_date_and_event_are_not_in_same_calendar_context():
     from trading_radar_market_first import _verify_ecb_governing_council_event
 
@@ -2585,3 +2770,74 @@ def test_live_market_snapshot_uses_common_vix_dxy_close_after_nyse_early_close()
         line for line in result.splitlines()
         if line.startswith("Dollar/Liquidität/Volatilität:")
     )
+
+
+
+@pytest.mark.parametrize("event_date", ["2027-02-24", "24.02.2027", "2027-02-24T00:00:00+01:00"])
+def test_ecb_explicit_iso_and_german_dates_are_all_verifiable(event_date):
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    class ECBResponse:
+        status_code = 200
+        url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+        text = (
+            "<html><body>"
+            "<li><span>24/02/2027</span> Governing Council of the ECB: "
+            "non-monetary policy meeting (virtual)</li>"
+            "</body></html>"
+        )
+
+    report = (
+        "3. Ereignisradar\n"
+        "- Ereignis: EZB-Rat Nicht-geldpolitische Sitzung\n"
+        f"- Datum: {event_date}\n"
+        "- Uhrzeit: NICHT VERFÜGBAR\n"
+        "- Zeitzone: NICHT VERFÜGBAR\n"
+        "- Kennzahl: EZB-Rat Sitzung\n"
+        "- Berichtszeitraum: NICHT VERFÜGBAR\n"
+        "- Quelle: EZB offizieller Kalender\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+    normalized, findings = normalize_event_section(
+        report,
+        ecb_requester=lambda *_a, **_k: ECBResponse(),
+        today=date(2026, 11, 29),
+    )
+
+    assert findings == []
+    assert "LIVE_VERIFIZIERT" in normalized
+    assert "Datum: NICHT VERFÜGBAR" not in normalized
+    assert "Ort=virtual" in normalized
+
+def test_ecb_datumlose_aufloesung_verwendet_berliner_kalendertag(monkeypatch):
+    from datetime import datetime, timezone
+    import trading_radar_market_first as radar
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = cls(2027, 2, 23, 23, 30, tzinfo=timezone.utc)
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    class ECBResponse:
+        status_code = 200
+        url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+        text = (
+            "<html><body>"
+            "<li><span>23/02/2027</span> Governing Council of the ECB: "
+            "non-monetary policy meeting (Frankfurt)</li>"
+            "<li><span>24/02/2027</span> Governing Council of the ECB: "
+            "non-monetary policy meeting (virtual)</li>"
+            "</body></html>"
+        )
+
+    monkeypatch.setattr(radar, "datetime", FrozenDateTime)
+    evidence, detail = radar._verify_ecb_governing_council_event(
+        "EZB-Rat Nicht-geldpolitische Sitzung",
+        requester=lambda *_a, **_k: ECBResponse(),
+    )
+
+    assert evidence is not None, detail
+    assert evidence.event_date == "2027-02-24"
+    assert "Ort=virtual" in detail

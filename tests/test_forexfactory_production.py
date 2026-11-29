@@ -172,6 +172,22 @@ def test_fomc_schedule_is_resolved_relative_to_module_not_cwd():
         os.chdir(original_cwd)
 
 
+def test_fomc_schedule_contains_revised_official_2027_decision_dates_only():
+    expected = [
+        dt.date(2027, 1, 27), dt.date(2027, 3, 17), dt.date(2027, 4, 28),
+        dt.date(2027, 6, 9), dt.date(2027, 7, 28), dt.date(2027, 9, 15),
+        dt.date(2027, 11, 17),
+    ]
+    actual = m._fomc_meeting_dates(2027)
+    _assert(actual == expected, f"2027 FOMC decision dates differ from the revised Fed schedule: {actual}")
+    _assert(dt.date(2027, 10, 27) not in actual,
+            "October 2027 strategy-only meeting must not be treated as a rate decision")
+    _assert(m._fomc_meeting_dates(2028) == [dt.date(2028, 1, 26)],
+            "published January 2028 FOMC decision date must be retained")
+    _assert(m._next_fomc_date(dt.date(2026, 12, 10)) == dt.date(2027, 1, 27),
+            "next FOMC decision lookup must cross the year boundary")
+
+
 def test_fomc_snapshot_does_not_claim_live_verification_for_repository_schedule():
     today = dt.date(2026, 10, 27)
     with patch.object(m, "_forexfactory_events", return_value=([], "UNAVAILABLE")), \
