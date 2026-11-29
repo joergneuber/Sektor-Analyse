@@ -5,7 +5,7 @@ canonical record and aggregate explicit source statuses without conflating them.
 """
 from __future__ import annotations
 from collections.abc import Iterable, Mapping
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timezone, timedelta
 from dataclasses import dataclass
 import hashlib
 import html
@@ -224,8 +224,15 @@ def _is_trusted_event_evidence(
     return False
 
 
-def _verify_forexfactory_event(event_name: str, event_date: str, *, requester=None):
-    """Perform a fresh ForexFactory weekly JSON adapter request and bind one event."""
+def _verify_forexfactory_event(
+    event_name: str, event_date: str | None = None, *, requester=None, today: date | None = None
+):
+    """Bind one exact USD event from a fresh ForexFactory feed.
+
+    An explicit event date is matched exactly. Without one, only one exact
+    upcoming match in the next 14 calendar days may establish the date. Zero
+    or multiple matches fail closed; reporting periods are never date proxies.
+    """
     requested_url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     if requester is None:
         import requests
@@ -251,7 +258,25 @@ def _verify_forexfactory_event(event_name: str, event_date: str, *, requester=No
         if not isinstance(raw_text, str) or not raw_text:
             raw_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         response_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-        expected_date = date.fromisoformat(str(event_date)[:10]).isoformat()
+        expected_date = None
+        if event_date and _is_valid_calendar_event_date(event_date):
+            normalized_date = re.sub(
+                r"\s+(?:UTC|GMT)$", "+00:00", str(event_date).strip(), flags=re.I
+            ).replace("Z", "+00:00")
+            if re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", normalized_date):
+                expected_date = date.fromisoformat(
+                    f"{normalized_date[6:10]}-{normalized_date[3:5]}-{normalized_date[0:2]}"
+                )
+            else:
+                expected_date = datetime.fromisoformat(normalized_date).date()
+        from zoneinfo import ZoneInfo
+        calendar_timezone = ZoneInfo("America/New_York")
+        if isinstance(today, datetime):
+            today = today.astimezone(calendar_timezone).date() if today.tzinfo else today.date()
+        elif isinstance(today, str):
+            today = date.fromisoformat(today[:10])
+        today = today or datetime.now(calendar_timezone).date()
+        latest_allowed_date = today + timedelta(days=14)
         matches = []
         for item in payload:
             if not isinstance(item, Mapping):
@@ -270,12 +295,22 @@ def _verify_forexfactory_event(event_name: str, event_date: str, *, requester=No
                     actual_date = date.fromisoformat(raw_date[:10]).isoformat()
                 except ValueError:
                     continue
-            if title and actual_date == expected_date and _event_identity_matches(event_name, title):
+            candidate_date = date.fromisoformat(actual_date)
+            date_matches = (
+                candidate_date == expected_date
+                if expected_date is not None
+                else today <= candidate_date <= latest_allowed_date
+            )
+            if title and date_matches and _event_identity_matches(event_name, title):
                 matches.append((item, title, actual_date, event_datetime))
         if len(matches) != 1:
+            date_scope = (
+                f"am {expected_date.isoformat()}" if expected_date is not None
+                else f"im Zukunftsfenster {today.isoformat()} bis {latest_allowed_date.isoformat()}"
+            )
             return None, (
-                f"ForexFactory-Adapter: {len(matches)} exakt passende Events für "
-                f"{event_name!r} am {expected_date}; Event nicht verifiziert"
+                f"ForexFactory-Adapter: {len(matches)} exakt passende USD-Events "
+                f"für {event_name!r} {date_scope}; Event nicht verifiziert"
             )
         item, title, actual_date, event_datetime = matches[0]
         event_id = str(item.get("id") or _normalized_event_identity(title))
@@ -324,8 +359,15 @@ def _verify_forexfactory_event(event_name: str, event_date: str, *, requester=No
 
 
 
-def _verify_ecb_governing_council_event(event_name: str, event_date: str, *, requester=None):
-    """Verify an ECB non-monetary Governing Council meeting against its official calendar."""
+def _verify_ecb_governing_council_event(
+    event_name: str, event_date: str | None = None, *, requester=None, today: date | None = None
+):
+    """Verify an ECB non-monetary Governing Council meeting against its official calendar.
+
+    With an explicit date, the exact date/event pair must match. Without a date,
+    the earliest upcoming event of this exact type is resolved from the live
+    calendar; duplicate entries for that date fail closed.
+    """
     if not _is_ecb_council_event(event_name):
         return None, "ECB-Kalender: Ereignisidentität ist keine nicht-geldpolitische Ratssitzung"
     requested_url = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
@@ -354,46 +396,79 @@ def _verify_ecb_governing_council_event(event_name: str, event_date: str, *, req
             return None, "ECB-Kalender: leere HTML-Antwort"
         plain_text = html.unescape(re.sub(r"<[^>]+>", " ", raw_text))
         plain_text = re.sub(r"\s+", " ", plain_text).strip()
-        expected_date = date.fromisoformat(str(event_date)[:10])
-        month_name = expected_date.strftime("%B")
-        date_variants = (
-            expected_date.isoformat(),
-            expected_date.strftime("%d/%m/%Y"),
-            expected_date.strftime("%d.%m.%Y"),
-            f"{expected_date.day} {month_name} {expected_date.year}",
-            f"{month_name} {expected_date.day}, {expected_date.year}",
+        from zoneinfo import ZoneInfo
+        calendar_timezone = ZoneInfo("Europe/Berlin")
+        if today is None:
+            today_date = datetime.now(calendar_timezone).date()
+        elif isinstance(today, datetime):
+            today_date = (
+                today.astimezone(calendar_timezone).date()
+                if today.tzinfo is not None else today.date()
+            )
+        elif isinstance(today, date):
+            today_date = today
+        else:
+            today_date = date.fromisoformat(str(today)[:10])
+
+        date_token = re.compile(
+            r"(?i)\b(?:\d{1,2}/\d{1,2}/20\d{2}|"
+            r"\d{1,2}\.\d{1,2}\.20\d{2}|"
+            r"20\d{2}-\d{2}-\d{2}|"
+            r"\d{1,2}\s+[A-Za-z]+\s+20\d{2}|"
+            r"[A-Za-z]+\s+\d{1,2},\s*20\d{2})\b"
         )
-        matching_snippets = []
+
+        def parse_calendar_date(value):
+            candidate = str(value or "").strip()
+            if not candidate:
+                return None
+            try:
+                parsed_datetime = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+                if parsed_datetime.tzinfo is not None:
+                    return parsed_datetime.astimezone(calendar_timezone).date()
+                return parsed_datetime.date()
+            except ValueError:
+                pass
+            for date_format in (
+                "%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d", "%d %B %Y",
+                "%d %b %Y", "%B %d, %Y", "%b %d, %Y",
+            ):
+                try:
+                    return datetime.strptime(candidate, date_format).date()
+                except ValueError:
+                    continue
+            return None
+
+        expected_date = parse_calendar_date(event_date) if event_date else None
+        if event_date and expected_date is None:
+            return None, "ECB-Kalender: Ereignisdatum hat ein nicht unterstütztes Format"
+
+        candidates = []
         structured_blocks = re.findall(
-            r"(?is)<(?:tr|li|article)\b[^>]*>.*?</(?:tr|li|article)>",
-            raw_text,
+            r"(?is)<(?:tr|li|article)\b[^>]*>.*?</(?:tr|li|article)>", raw_text
         )
         for block in structured_blocks:
             block_text = html.unescape(re.sub(r"<[^>]+>", " ", block))
             block_text = re.sub(r"\s+", " ", block_text).strip()
             normalized = _normalized_event_identity(block_text)
-            date_matches = any(
-                re.search(re.escape(variant), block_text, flags=re.IGNORECASE)
-                for variant in date_variants
-            )
             if (
-                date_matches
-                and "governing council" in normalized
-                and "non monetary policy meeting" in normalized
-                and "frankfurt" in normalized
+                "governing council" not in normalized
+                or "non monetary policy meeting" not in normalized
+                or not re.search(r"\b(?:frankfurt|virtual)\b", normalized)
             ):
-                matching_snippets.append(block_text)
-        if not matching_snippets:
-            # The live ECB page may render the date and event title as adjacent
-            # text blocks instead of one table row. Bind the title to the nearest
-            # preceding date token; a nearby different date must not be borrowed.
-            date_token = re.compile(
-                r"(?i)\b(?:\d{1,2}/\d{1,2}/20\d{2}|"
-                r"\d{1,2}\.\d{1,2}\.20\d{2}|"
-                r"20\d{2}-\d{2}-\d{2}|"
-                r"\d{1,2}\s+[A-Za-z]+\s+20\d{2}|"
-                r"[A-Za-z]+\s+\d{1,2},\s*20\d{2})\b"
-            )
+                continue
+            date_match = date_token.search(block_text)
+            parsed_date = parse_calendar_date(date_match.group(0)) if date_match else None
+            if parsed_date is None:
+                continue
+            if expected_date is not None and parsed_date != expected_date:
+                continue
+            if expected_date is None and parsed_date < today_date:
+                continue
+            candidates.append((parsed_date, block_text))
+
+        if not candidates:
+            # Some page versions render dates and titles as adjacent text nodes.
             title_pattern = re.compile(
                 r"(?i)Governing Council of the ECB\s*:\s*"
                 r"non[- ]monetary policy meeting"
@@ -403,30 +478,35 @@ def _verify_ecb_governing_council_event(event_name: str, event_date: str, *, req
                 tokens = list(date_token.finditer(before))
                 if not tokens:
                     continue
-                nearest = tokens[-1].group(0)
-                parsed_nearest = None
-                for date_format in ("%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d", "%d %B %Y", "%B %d, %Y"):
-                    try:
-                        parsed_nearest = datetime.strptime(nearest, date_format).date()
-                        break
-                    except ValueError:
-                        continue
+                parsed_date = parse_calendar_date(tokens[-1].group(0))
                 after = plain_text[title_match.end():title_match.end() + 180]
-                if parsed_nearest == expected_date and re.search(r"(?i)\bFrankfurt\b", after):
-                    matching_snippets.append(
-                        before[-80:] + " " + plain_text[title_match.start():title_match.end()] + " " + after[:100]
-                    )
+                if parsed_date is None or not re.search(r"(?i)\b(?:Frankfurt|virtual)\b", after):
+                    continue
+                if expected_date is not None and parsed_date != expected_date:
+                    continue
+                if expected_date is None and parsed_date < today_date:
+                    continue
+                candidates.append((
+                    parsed_date,
+                    before[-80:] + " " + plain_text[title_match.start():title_match.end()] + " " + after[:100],
+                ))
 
-        if len(matching_snippets) != 1:
+        if expected_date is None and candidates:
+            earliest = min(item[0] for item in candidates)
+            candidates = [item for item in candidates if item[0] == earliest]
+            expected_date = earliest
+        if len(candidates) != 1 or expected_date is None:
+            scope = expected_date.isoformat() if expected_date else f"ab {today_date.isoformat()}"
             return None, (
                 "ECB-Kalender: "
-                f"{len(matching_snippets)} exakt datums- und ereignisgebundene Treffer "
-                f"für {expected_date.isoformat()}; Ereignis nicht verifiziert"
+                f"{len(candidates)} exakt datums- und ereignisgebundene Treffer für {scope}; "
+                "Ereignis nicht verifiziert"
             )
 
-        snippet = matching_snippets[0]
+        snippet = candidates[0][1]
         time_match = re.search(r"\b(?:[01]?\d|2[0-3]):[0-5]\d\b", snippet)
         event_time = time_match.group(0) if time_match else None
+        location = "virtual" if re.search(r"(?i)\bvirtual\b", snippet) else "Frankfurt"
         event_timezone = "Europe/Berlin"
         retrieved_at = datetime.now(timezone.utc).isoformat()
         response_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
@@ -434,11 +514,11 @@ def _verify_ecb_governing_council_event(event_name: str, event_date: str, *, req
         reporting_period = "NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)"
         detail = (
             f"ECB LIVE-Kalender: HTTP 200; Event={canonical_name}; "
-            f"Datum={expected_date.isoformat()}; "
+            f"Datum={expected_date.isoformat()}; Ort={location}; "
             f"Uhrzeit={event_time or 'im offiziellen Kalender nicht veröffentlicht'}; "
-            f"Ort=Frankfurt; Zeitzone={event_timezone}; "
-            f"Berichtszeitraum={reporting_period}; Payload-SHA256={response_hash}; "
-            f"Abrufzeit={retrieved_at}; Abruf={requested_url}; Final={final_url}"
+            f"Zeitzone={event_timezone}; Berichtszeitraum={reporting_period}; "
+            f"Payload-SHA256={response_hash}; Abrufzeit={retrieved_at}; "
+            f"Abruf={requested_url}; Final={final_url}"
         )
         evidence = _EventVerificationEvidence(
             kind="ECB_COUNCIL",
@@ -595,37 +675,6 @@ def _is_valid_calendar_event_date(value: str) -> bool:
         except ValueError:
             return False
     return False
-
-
-def _explicit_date_from_period(value: Any) -> str | None:
-    """Return one unambiguous valid date explicitly stated in a period field.
-
-    Relative wording is never interpreted. Multiple dates/ranges and invalid
-    date tokens are rejected rather than guessed.
-    """
-    if value is None:
-        return None
-    text = str(value)
-    candidates = re.findall(
-        r"(?<!\d)(?:20\d{2}-\d{2}-\d{2}|\d{2}\.\d{2}\.20\d{2})(?!\d)",
-        text,
-    )
-    if len(candidates) == 0:
-        return None
-    normalized = []
-    for candidate in candidates:
-        try:
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate):
-                parsed = date.fromisoformat(candidate)
-            else:
-                parsed = date.fromisoformat(
-                    f"{candidate[6:10]}-{candidate[3:5]}-{candidate[0:2]}"
-                )
-        except ValueError:
-            return None
-        normalized.append(parsed.isoformat())
-    unique = list(dict.fromkeys(normalized))
-    return unique[0] if len(unique) == 1 else None
 
 
 def _clean(value: Any) -> str | None:
@@ -797,10 +846,7 @@ def normalize_event(event: Mapping[str, Any], *, verification_evidence=None) -> 
     out = {
         "event_id": _clean(event.get("event_id") or event.get("id")),
         "name": _clean(event.get("name") or event.get("event") or event.get("kennzahl")),
-        "date": (
-            _clean(event.get("date") or event.get("datum"))
-            or _explicit_date_from_period(event.get("period") or event.get("berichtszeitraum"))
-        ),
+        "date": _clean(event.get("date") or event.get("datum")),
         "time": _clean(event.get("time") or event.get("uhrzeit")),
         "timezone": _clean(event.get("timezone") or event.get("zeitzone")),
         "period": _clean(event.get("period") or event.get("berichtszeitraum")),
@@ -2332,13 +2378,17 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         event_clock_header = bool(re.match(
             r"(?i)^\s*(?:[-*•]\s*)?Ereignis-Uhrzeit\s*[:=]", rec_lines[0]
         ))
-        if date_led_record or event_clock_header:
+        generic_numbered_heading = bool(re.match(
+            r"(?i)^\s*(?:[-*•]\s*)?(?:Ereignis|Termin|Event)\s+\d+\s*[:：]?\s*$",
+            re.sub(r"\*\*([^*]+)\*\*", r"\1", rec_lines[0]).strip(),
+        ))
+        if date_led_record or event_clock_header or generic_numbered_heading:
             metric_identity = re.search(
                 r"(?im)(?:^|[|;\n])\s*(?:[-*•]\s*)?(?:Kennzahl|Indikator)\s*[:=]\s*([^\r\n|;]+)",
                 plain_rec,
             )
             if metric_identity:
-                name = metric_identity.group(1).strip().casefold()
+                name = metric_identity.group(1).strip()
         date_m = re.search(
             r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)",
             plain_rec,
@@ -2356,32 +2406,6 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             )
             if event_time_date:
                 date_m = event_time_date
-        period_m = re.search(
-            r"(?im)^\s*(?:[-*•]\s*)?(?:Zeitraum|Berichtszeitraum)\s*[:=]\s*([^\r\n|;]+)",
-            plain_rec,
-        )
-        period_date = _explicit_date_from_period(period_m.group(1)) if period_m else None
-        date_placeholder = bool(date_m and re.match(
-            r"(?i)^\s*(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|NICHT BEKANNT|UNBEKANNT|FEHLT|UNKLAR|TBD|TBA|N/?A|NA)(?:\b|\s*\()",
-            date_m.group(1).strip(),
-        ))
-        date_inferred_from_period = False
-        if period_date and (date_m is None or date_placeholder):
-            date_inferred_from_period = True
-            datum_line = re.compile(
-                r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?(?:Datum|Date)(?:\*\*)?\s*[:=]\s*)"
-                r"(?:NICHT VERFÜGBAR(?:\s*\([^\r\n]*?\))?|NICHT VERFUEGBAR(?:\s*\([^\r\n]*?\))?|"
-                r"NICHT BEKANNT|UNBEKANNT|FEHLT|UNKLAR|TBD|TBA|N/?A|NA)\s*$"
-            )
-            if datum_line.search(rec):
-                rec = datum_line.sub(lambda match: match.group(1) + period_date, rec, count=1)
-            else:
-                rec = rec.rstrip() + f"\n- Datum: {period_date}"
-            plain_rec = re.sub(r"\*\*([^*]+)\*\*", r"\1", rec)
-            date_m = re.search(
-                r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)",
-                plain_rec,
-            )
         source_m = re.search(
             r"(?im)(?:^|[|;\n])\s*(?:[-*•]\s*)?(?:Quelle|Source)\s*[:=]\s*([^\r\n|;]+)",
             plain_rec,
@@ -2438,9 +2462,12 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         date_value = date_m.group(1).strip() if date_m else ""
         evidence = None
         event_fomc_kind = _fomc_event_kind(plain_rec)
-        if _is_ecb_council_event(name) and date_value and _is_valid_calendar_event_date(date_value):
+        if _is_ecb_council_event(name):
             evidence, adapter_detail = _verify_ecb_governing_council_event(
-                name, date_value, requester=ecb_requester
+                name,
+                date_value if date_value and _is_valid_calendar_event_date(date_value) else None,
+                requester=ecb_requester,
+                today=today,
             )
             source_live_verified = bool(evidence is not None)
             if evidence is None:
@@ -2471,8 +2498,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             source_live_verified = False
         elif _is_forexfactory_source(source_value):
             evidence, adapter_detail = _verify_forexfactory_event(
-                name, date_value, requester=forexfactory_requester
-            ) if date_value and _is_valid_calendar_event_date(date_value) else (None, "Eventdatum fehlt")
+                name,
+                date_value if date_value and _is_valid_calendar_event_date(date_value) else None,
+                requester=forexfactory_requester,
+                today=today,
+            )
             source_live_verified = _has_live_verification(
                 verification_value, source_value, event_name=name,
                 event_date=date_value, evidence=evidence,
@@ -2483,7 +2513,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             source_live_verified = _has_live_verification(
                 verification_value, source_value, event_name=name, event_date=date_value
             )
-        if evidence is not None and evidence.kind == "FED_SPEAKER":
+        if evidence is not None and evidence.kind == "FOREXFACTORY":
+            # Bind the date established by the fresh, unique live calendar match
+            # before validating the opaque evidence object against this record.
+            date_value = evidence.event_date
+        if evidence is not None and evidence.kind in {"FED_SPEAKER", "ECB_COUNCIL"}:
             date_value = evidence.event_date
             date_m = re.search(
                 r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)",
@@ -2573,11 +2607,34 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             event_header_pattern = re.compile(
                 r"(?im)^(\s*(?:[-*•]\s*)?Ereignis-Uhrzeit\s*[:=]\s*)([^|\r\n]*)(.*)$"
             )
+            generic_heading = re.compile(
+                r"(?im)^(\s*(?:[-*•]\s*)?)(?:\*\*)?(?:Ereignis|Termin|Event)\s+\d+(?:\*\*)?\s*[:：]\s*$"
+            ) if evidence.kind == "FOREXFACTORY" else None
             if event_header_pattern.search(rec):
-                rec = event_header_pattern.sub(
-                    lambda match: (
-                        match.group(1) + f"{evidence.event_name} ({evidence.event_date})" + match.group(3)
-                    ),
+                if generic_heading and generic_heading.search(rec):
+                    # The generic numbered heading already identifies the record.
+                    # Keep the nested field as a time field, not a second event
+                    # header (the report gate splits on Ereignis-Uhrzeit).
+                    rec = event_header_pattern.sub(
+                        lambda match: (
+                            re.sub(r"(?i)Ereignis-Uhrzeit", "Uhrzeit", match.group(1))
+                            + (evidence.event_time or "NICHT VERFÜGBAR (Kalenderfeed ohne Uhrzeit)")
+                            + match.group(3)
+                        ),
+                        rec,
+                        count=1,
+                    )
+                else:
+                    rec = event_header_pattern.sub(
+                        lambda match: (
+                            match.group(1) + f"{evidence.event_name} ({evidence.event_date})" + match.group(3)
+                        ),
+                        rec,
+                        count=1,
+                    )
+            if generic_heading:
+                rec = generic_heading.sub(
+                    lambda match: match.group(1) + "Ereignis: " + evidence.event_name,
                     rec,
                     count=1,
                 )
@@ -2599,6 +2656,25 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                     )
                 return record.rstrip() + f"\n- {label}: {value}"
 
+            if evidence.kind == "FOREXFACTORY":
+                rec = upsert_verified_event_field(rec, "Datum", evidence.event_date)
+                date_value = evidence.event_date
+                date_m = re.search(
+                    r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)",
+                    re.sub(r"\*\*([^*]+)\*\*", r"\1", rec),
+                )
+                # A data-month label describes the previous observation, not
+                # the upcoming release. Keep it, but never let it stand in for
+                # the independently verified release/reporting period.
+                previous_month_pattern = re.compile(
+                    r"(?im)^(\s*(?:[-*•]\s*)?)(?:Zeitraum)\s*[:=](\s*Datenmonat\b[^\r\n]*)$"
+                )
+                rec = previous_month_pattern.sub(
+                    lambda match: re.sub(r"[-*•]\s*$", "", match.group(1))
+                    + "Vorwert-Datenmonat:" + match.group(2),
+                    rec,
+                    count=1,
+                )
             rec = upsert_verified_event_field(rec, "Uhrzeit", evidence.event_time)
             rec = upsert_verified_event_field(rec, "Zeitzone", evidence.timezone)
             if evidence.kind == "ECB_COUNCIL":
@@ -2673,13 +2749,6 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                         f"URL={evidence.final_url}; Payload-SHA256={evidence.response_sha256}"
                     ),
                 )
-        if date_inferred_from_period and date_m and _is_valid_calendar_event_date(date_m.group(1).strip()):
-            rec = re.sub(
-                r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?(?:Quellenprüfung|Quellenpruefung)(?:\*\*)?\s*[:=]\s*)"
-                r"NICHT VERIFIZIERT\s*\(\s*Datum nicht belegt\s*\)\s*$",
-                lambda match: match.group(1) + "DATUM AUS ZEITRAUM ÜBERNOMMEN (Quelle nicht separat live verifiziert)",
-                rec,
-            )
         date_is_placeholder = bool(re.match(
             r"(?i)^(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|NICHT BEKANNT|UNBEKANNT|FEHLT|UNKLAR|TBD|TBA|N/?A|NA)(?:\b|\s*\()",
             date_value,

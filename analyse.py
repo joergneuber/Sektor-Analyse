@@ -1111,27 +1111,46 @@ def ist_nicht_aktien_instrument(ticker):
     return str(ticker or "").strip().upper() in NON_EQUITY_TICKERS
 
 def get_earnings_warnung(ticker, warn_tage=7):
-    """Prüft per yfinance, ob der nächste Earnings-Termin innerhalb der
-    nächsten warn_tage liegt. Gibt einen Warntext zurück (z.B.
-    '⚠ Earnings in 3 Tagen (21.07.2026)') oder None. Earnings-Gaps sind
-    das größte Über-Nacht-Risiko für Swing-Positionen - ein Stop schützt
-    nicht vor einem Gap unter den Stop-Kurs. Defensiv: jeder Fehler
-    (kein Termin verfügbar, API-Aussetzer) führt still zu None.
-    Futures/Commodities werden bewusst übersprungen."""
+    """Warn when the nearest valid future earnings date is inside the window.
+
+    Provider date arrays are not guaranteed to be sorted. Select the earliest
+    valid date on/after today instead of trusting element zero; malformed,
+    duplicate, past and null values cannot hide a later upcoming report.
+    """
     if ist_nicht_aktien_instrument(ticker):
         return None
     try:
         kalender = yf.Ticker(ticker).calendar
-        termine = None
-        if isinstance(kalender, dict):
-            termine = kalender.get('Earnings Date')
-        if not termine:
+        termine = kalender.get('Earnings Date') if isinstance(kalender, dict) else None
+        if termine is None:
             print(f"DEBUG-EARNINGS: {ticker} -> kein Termin im Kalender hinterlegt")
             return None
-        naechster = termine[0] if isinstance(termine, (list, tuple)) else termine
+        if isinstance(termine, (str, bytes)) or not hasattr(termine, '__iter__'):
+            termine = [termine]
+
         heute = datetime.date.today()
-        if hasattr(naechster, 'date'):
-            naechster = naechster.date()
+        zukunft = set()
+        for raw_termin in termine:
+            if raw_termin is None:
+                continue
+            try:
+                if isinstance(raw_termin, datetime.datetime):
+                    termin = raw_termin.date()
+                elif isinstance(raw_termin, datetime.date):
+                    termin = raw_termin
+                else:
+                    # yfinance may return numpy/pandas date scalars or ISO text.
+                    parsed = datetime.datetime.fromisoformat(str(raw_termin).strip()[:10])
+                    termin = parsed.date()
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if termin >= heute:
+                zukunft.add(termin)
+
+        if not zukunft:
+            print(f"DEBUG-EARNINGS: {ticker} -> kein gültiger zukünftiger Termin")
+            return None
+        naechster = min(zukunft)
         delta = (naechster - heute).days
         if 0 <= delta <= warn_tage:
             tage_text = "HEUTE" if delta == 0 else f"in {delta} Tag{'en' if delta != 1 else ''}"
@@ -1383,11 +1402,14 @@ def get_eurusd_wechselkurs():
 # "keine Sitzung im Fenster" - kein Absturz, nur ein fehlender Hinweis.
 def _lade_fomc_termine(dateiname="fomc_termine.json"):
     try:
-        with open(dateiname, "r", encoding="utf-8") as f:
+        dateipfad = os.fspath(dateiname)
+        if not os.path.isabs(dateipfad):
+            dateipfad = os.path.join(os.path.dirname(os.path.abspath(__file__)), dateipfad)
+        with open(dateipfad, "r", encoding="utf-8") as f:
             daten = json.load(f)
-        termine = [datetime.date.fromisoformat(t) for t in daten["termine"]]
+        termine = sorted({datetime.date.fromisoformat(t) for t in daten["termine"]})
         if not termine:
-            print(f"WARNUNG: {dateiname} enthaelt keine Termine.")
+            print(f"WARNUNG: {dateipfad} enthaelt keine Termine.")
         return termine
     except Exception as e:
         print(f"WARNUNG: FOMC-Termine nicht ladbar ({dateiname}, {type(e).__name__}: {e}) - "
@@ -1395,7 +1417,9 @@ def _lade_fomc_termine(dateiname="fomc_termine.json"):
         return []
 
 
-FOMC_TERMINE_2026 = _lade_fomc_termine()
+FOMC_TERMINE = _lade_fomc_termine()
+# Backward-compatible alias for any external import still using the old name.
+FOMC_TERMINE_2026 = [termin for termin in FOMC_TERMINE if termin.year == 2026]
 
 
 def berechne_erfolgsbilanz(df_positionen):
@@ -1558,7 +1582,7 @@ def get_fomc_rueckblick(rueckblick_tage=7):
     Werktag Verzoegerung. Ist der Datenstand aelter als der Sitzungstag,
     wird genau das gemeldet statt eine Nicht-Aenderung zu behaupten."""
     heute = datetime.date.today()
-    vergangene = [d for d in FOMC_TERMINE_2026 if 0 <= (heute - d).days <= rueckblick_tage]
+    vergangene = [d for d in FOMC_TERMINE if 0 <= (heute - d).days <= rueckblick_tage]
     if not vergangene:
         return None
     letzte_sitzung = max(vergangene)
@@ -1638,16 +1662,14 @@ def get_fomc_countdown():
     Treiber sind (Zinsentscheid + Pressekonferenz), unabhaengig von der
     Richtung der Entscheidung.
     Reiner Kontext-Indikator, KEINE Setup-Quelle, KEINE Abwertungsgrundlage.
-    WARTUNG (Pflicht, jaehrlich): FOMC_TERMINE unten muss jedes Jahr um die
-    neuen Termine ergaenzt werden, sobald die Fed sie veroeffentlicht (siehe
-    federalreserve.gov/monetarypolicy/fomccalendars.htm) - Datum jeweils der
-    ZWEITE Sitzungstag (Tag der Zinsentscheid-Veroeffentlichung, 14:00 Uhr
-    US-Ostkuestenzeit, entspricht ca. 20:00 Uhr MESZ/19:00 Uhr MEZ)."""
-    # Terminliste steht seit 30.07.2026 auf Modulebene (auch vom Rueckblick genutzt)
+    WARTUNG (Pflicht): fomc_termine.json muss nach Veröffentlichung neuer
+    offizieller Fed-Termine aktualisiert werden. Enthalten sind ausschließlich
+    die Tage der regulären Zinsentscheidung (zweiter Sitzungstag); reine
+    Strategie-Sitzungen ohne Zinsentscheid gehören nicht in diese Liste."""
     heute = datetime.date.today()
-    kommende_termine = [d for d in FOMC_TERMINE_2026 if d >= heute]
+    kommende_termine = [d for d in FOMC_TERMINE if d >= heute]
     if not kommende_termine:
-        return "FOMC-Sitzung: kein bevorstehender Termin hinterlegt (FOMC_TERMINE_2026 in analyse.py fuer das naechste Jahr aktualisieren)"
+        return "FOMC-Sitzung: kein bevorstehender Termin hinterlegt (fomc_termine.json aktualisieren)"
 
     naechster_termin = min(kommende_termine)
     tage_bis = (naechster_termin - heute).days

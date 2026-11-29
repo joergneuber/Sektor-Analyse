@@ -146,8 +146,21 @@ AUSGABE mit genau diesen acht Ueberschriften:
 1 · Trading-Radar — Hauptthese, wichtigste Veraenderungen, wahrscheinlichste Bewegung,
    Top-Assetklassen.
 2 · Thesen-Update — alte Thesen, Status, Belege/Gegenbelege, neue/ersetzte Thesen.
-3 · Ereignisradar — Termine, Zeit/Zeitzone, Kennzahl, Zeitraum, letzter Wert/Konsens
-   soweit vorhanden; vorab niedriger/im Rahmen/hoeher; nachher Istwert/Reaktion nur belegt.
+3 · Ereignisradar — Termine, Zeit/Zeitzone, Kennzahl, Berichtszeitraum der kommenden
+   Veröffentlichung, Vorwert und dessen Datenmonat sowie Konsens soweit vorhanden;
+   vorab niedriger/im Rahmen/hoeher; nachher Istwert/Reaktion nur belegt.
+   Jeder Datensatz beginnt mit dem tatsächlichen Kalender-/Ereignisnamen, niemals mit
+   einem generischen Titel wie „Ereignis 1“. Fehlt das Ereignisdatum, darf es nur aus
+   einer frischen, zulässigen Live-Kalenderquelle übernommen werden, wenn Kennzahl und
+   Land/Währung exakt passen und genau ein zukünftiger Termin im Prüfzeitraum existiert.
+   Bei null oder mehreren Treffern Datum und Quelle ausdrücklich als nicht verifiziert
+   ausweisen. Niemals einen Datenmonat, Berichtszeitraum oder Vorwert-Monat als
+   Ereignisdatum verwenden. Vorwert-Datenmonat und Berichtszeitraum der anstehenden
+   Veröffentlichung müssen getrennt beschriftet werden.
+   FOMC-Zinsentscheid-Termine ausschließlich anhand des offiziellen Fed-Kalenders
+   verifizieren; reine Strategie-Sitzungen ohne Zinsentscheid nicht als Zinsentscheidung
+   ausgeben. EZB-Nicht-Geldpolitik-Sitzungen nur mit eindeutigem Eintrag im offiziellen
+   EZB-Kalender übernehmen; virtuelle Sitzungen nicht als Frankfurt-Termine ausgeben.
 4 · Assetklassenvergleich — Aktien/Sektoren, ETFs/Regionen, Edelmetalle, Rohstoffe,
    Krypto, Dollar/Zinsen/Anleihen/Volatilitaet/Liquiditaet; Staerke und Gegenargumente.
 5 · Technische Kandidaten — Asset/Ticker, Richtung, Bestaetigung, Trigger, Stop,
