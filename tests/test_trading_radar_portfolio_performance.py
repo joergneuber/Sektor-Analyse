@@ -297,3 +297,180 @@ def test_unusable_open_source_positions_are_counted_separately_from_valid_open_t
     assert result["unusable_open_tickers"] == ["AAA", "BBB"]
     block = format_performance_block(result)
     assert "nicht aggregierbare offene Quellpositionen=2 (AAA, BBB)" in block
+
+
+def test_google_sheets_serial_date_is_parsed_for_tab2_export():
+    from trading_radar_portfolio_performance import _date_key
+
+    assert _date_key("46345") == "2026-11-19"
+    assert _date_key("46345.0") == "2026-11-19"
+    assert _date_key("270.58") is None
+
+
+def test_authoritative_tab2_is_the_only_closed_position_source(tmp_path):
+    open_path = tmp_path / "Offene Positionen+Check.csv"
+    open_path.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Aktueller_Kurs;Status\n"
+        "OPEN1;Long;01.01.2026;100;105;Offen\n",
+        encoding="utf-8",
+    )
+    tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    tab2.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegsdatum;Ausstiegskurs;Status;Performance_Seit_Einstieg%\n"
+        "CLOSED1;Long;46345;100;46346;110;Verkauft;10.00\n",
+        encoding="utf-8",
+    )
+    # This local recovery file deliberately contains a conflicting stored
+    # return. In authoritative mode its closed row must be ignored completely.
+    recovery = tmp_path / "Geschlossene Positionen.csv"
+    recovery.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegsdatum;Ausstiegskurs;Status;Performance_Seit_Einstieg%\n"
+        "RECOVERY;Long;01.01.2026;100;02.01.2026;110;Verkauft;-99.00\n",
+        encoding="utf-8",
+    )
+
+    result = calculate_portfolio_performance(
+        [open_path, recovery, tab2], authoritative_closed_source=tab2,
+    )
+    assert result["status"] == "AVAILABLE"
+    assert result["closed_count"] == 1
+    assert result["closed_average_pct"] == 10.0
+    assert result["ignored_non_authoritative_closed_rows"] == 1
+    assert not any("RECOVERY" in issue for issue in result["issues"])
+    assert not any("widerspricht" in issue for issue in result["issues"])
+
+
+def test_missing_authoritative_tab2_fails_closed_without_initialbestand_fallback(tmp_path):
+    open_path = tmp_path / "Offene Positionen+Check.csv"
+    open_path.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Aktueller_Kurs;Status\n"
+        "OPEN1;Long;01.01.2026;100;105;Offen\n",
+        encoding="utf-8",
+    )
+    recovery = tmp_path / "Geschlossene Positionen.csv"
+    recovery.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegsdatum;Ausstiegskurs;Status\n"
+        "RECOVERY;Long;01.01.2026;100;02.01.2026;110;Verkauft\n",
+        encoding="utf-8",
+    )
+    missing_tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    result = calculate_portfolio_performance(
+        [open_path, recovery, missing_tab2], authoritative_closed_source=missing_tab2,
+    )
+    assert result["status"] == "NOT_AVAILABLE"
+    assert result["portfolio_total_pct"] is None
+    assert result["closed_average_pct"] is None
+    assert any("Autoritativer Google-Drive-Tab-2-Export" in issue for issue in result["issues"])
+
+
+def test_os_wkn_identifies_option_even_when_product_type_is_blank(tmp_path):
+    source = tmp_path / "Offene Positionen+Check.csv"
+    source.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Aktueller_Kurs;Status;OS_WKN;OS_Einstiegskurs;OS_Aktueller_Kurs\n"
+        "AAA;Long;01.01.2026;100;150;Offen;AB1234;5.00;\n",
+        encoding="utf-8",
+    )
+    result = calculate_portfolio_performance([source])
+    assert result["status"] == "NOT_AVAILABLE"
+    assert result["trade_count"] == 0
+    assert result["unusable_open_count"] == 1
+    assert any("Optionsschein-Einstiegs- oder Optionsschein-Ausstiegskurs" in issue for issue in result["issues"])
+
+
+def test_source_selector_uses_master_tab2_and_never_recovery_files(tmp_path):
+    from trading_radar_portfolio_performance import select_master_sheet_performance_sources
+
+    check = tmp_path / "Offene Positionen+Check.csv"
+    raw = tmp_path / "Offene_Positionen.csv"
+    tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    recovery = tmp_path / "Geschlossene Positionen.csv"
+    initial = tmp_path / "Geschlossene Positionen_Initialbestand.csv"
+    for path in (check, raw, tab2, recovery, initial):
+        path.write_text("header\n", encoding="utf-8")
+
+    selected = select_master_sheet_performance_sources(
+        {"open": str(raw), "check": str(check), "closed": str(recovery), "initial": str(initial)},
+        working_directory=tmp_path,
+    )
+    assert selected == [str(check), str(tab2)]
+    assert str(recovery) not in selected
+    assert str(initial) not in selected
+
+    check.unlink()
+    selected_without_check = select_master_sheet_performance_sources(
+        {"open": str(raw), "closed": str(recovery), "initial": str(initial)},
+        working_directory=tmp_path,
+    )
+    assert selected_without_check == [str(raw), str(tab2)]
+
+
+def test_open_data_gaps_do_not_hide_valid_closed_tab2_average(tmp_path):
+    open_path = tmp_path / "Offene Positionen+Check.csv"
+    open_path.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Aktueller_Kurs;Status;OS_WKN;OS_Einstiegskurs;OS_Aktueller_Kurs\n"
+        "OPENOS;Long;01.01.2026;100;150;Offen;AB1234;5.00;\n",
+        encoding="utf-8",
+    )
+    tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    tab2.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegsdatum;Ausstiegskurs;Status;Performance_Seit_Einstieg%\n"
+        "CLOSED1;Long;01.01.2026;100;02.01.2026;110;Verkauft;10.00\n",
+        encoding="utf-8",
+    )
+    result = calculate_portfolio_performance(
+        [open_path, tab2], authoritative_closed_source=tab2,
+    )
+    assert result["status"] == "NOT_AVAILABLE"
+    assert result["portfolio_total_pct"] is None
+    assert result["closed_performance_status"] == "AVAILABLE"
+    assert result["closed_average_pct"] == 10.0
+    assert result["unusable_open_tickers"] == ["OPENOS"]
+    block = format_performance_block(result)
+    assert "Ø Performance geschlossener Positionen: +10,00 %" in block
+    assert "Portfolio-Gesamtperformance: NICHT VERFÜGBAR" in block
+
+
+def test_explicit_non_option_product_type_overrides_populated_os_wkn(tmp_path):
+    source = tmp_path / "gold_spot.csv"
+    source.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegskurs;Status;Ausstiegsdatum;"
+        "Produkt_Typ;OS_WKN;OS_Einstiegskurs;OS_Aktueller_Kurs;Performance_Seit_Einstieg%\n"
+        "XAU/USD;Long;04.11.2026;4037.00;3790.03;Gestoppt;18.11.2026;Gold Spot;VH2JCC;2.29;0.001;-6.12\n",
+        encoding="utf-8",
+    )
+    result = calculate_portfolio_performance([source])
+    assert result["status"] == "AVAILABLE"
+    assert abs(result["portfolio_total_pct"] - ((3790.03 - 4037.0) / 4037.0 * 100)) < 1e-9
+    assert result["records"][0]["entry"] == 4037.0
+
+
+def test_authoritative_tab2_missing_required_headers_blocks_closed_performance(tmp_path):
+    tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    tab2.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Status\n"
+        "CLOSED1;Long;01.01.2026;100;Verkauft\n",
+        encoding="utf-8",
+    )
+    result = calculate_portfolio_performance(
+        [tab2], authoritative_closed_source=tab2,
+    )
+    assert result["status"] == "NOT_AVAILABLE"
+    assert result["closed_average_pct"] is None
+    assert any("Pflichtspalten fehlen" in issue for issue in result["issues"])
+
+
+def test_missing_open_source_does_not_allow_closed_only_portfolio_to_appear_complete(tmp_path):
+    tab2 = tmp_path / "Geschlossene Positionen_Tab2.csv"
+    tab2.write_text(
+        "Ticker;Richtung;Einstiegsdatum;Einstieg;Ausstiegsdatum;Ausstiegskurs;Status\n"
+        "CLOSED1;Long;01.01.2026;100;02.01.2026;110;Verkauft\n",
+        encoding="utf-8",
+    )
+    missing_open = tmp_path / "Offene Positionen+Check.csv"
+    result = calculate_portfolio_performance(
+        [missing_open, tab2], authoritative_closed_source=tab2,
+    )
+    assert result["status"] == "NOT_AVAILABLE"
+    assert result["portfolio_total_pct"] is None
+    assert result["closed_average_pct"] == 10.0  # Closed Tab 2 remains independently calculable.
+    assert any("Quelle fehlt" in issue and "Offene Positionen+Check.csv" in issue for issue in result["issues"])

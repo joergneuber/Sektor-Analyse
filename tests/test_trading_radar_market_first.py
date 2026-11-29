@@ -196,6 +196,7 @@ def test_fomc_enrichment_emits_separate_press_conference_event_identity(tmp_path
     assert results[("2026-10-28", "DECISION")].event_id == "FOMC_DECISION"
     assert results[("2026-10-28", "PRESS_CONFERENCE")].event_id == "FOMC_PRESS_CONFERENCE"
     normalized, findings = normalize_event_section(
+        "Datenstand: 2026-10-28T04:29:51+00:00\n"
         "3. Ereignisradar\n" + enriched + "\n4. Assetklassenvergleich\n",
         fomc_requester=lambda *a, **k: Response(),
     )
@@ -857,7 +858,8 @@ def test_event_scenario_bullets_remain_in_same_event_record(monkeypatch):
         status_code = 200
         url = "https://www.federalreserve.gov/newsevents/2026-october.htm?view=calendar"
         text = "<html><title>October 2026</title><tr><td>October 27 - 28</td><td>FOMC Meeting</td><td>2:00 p.m.</td><td>2:30 p.m.</td></tr></html>"
-    report = """3. Ereignisradar
+    report = """Datenstand: 2026-10-27T12:00:00-04:00
+3. Ereignisradar
 - Ereignis: FOMC-Zinsentscheid
   Datum: 2026-10-28
   Quelle: Federal Reserve, offizieller Kalender (https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm)
@@ -1396,6 +1398,7 @@ def test_explicit_event_date_is_not_relabelled_as_inferred_from_period():
     from trading_radar_market_first import normalize_event_section
 
     report = (
+        "Datenstand: 2026-11-16T12:00:00-05:00\n"
         "3. Ereignisradar\n"
         "- Ereignis: FOMC-Zinsentscheid\n"
         "- Datum: 2026-11-17\n"
