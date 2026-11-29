@@ -312,10 +312,37 @@ def test_thesis_register_update_in_exclusive_radar_branch_uses_radar_text():
     assert "_trading_radar_thesenregister_nachweis_text" in source
 
 
-def test_performance_tab2_presence_checks_actual_supplied_source_path():
-    source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
-    assert "os.path.basename(source_path).casefold() == \"geschlossene positionen_tab2.csv\"" in source
-    assert "if not tab2_sources_available:" in source
+def test_performance_tab2_presence_checks_authoritative_source_wiring():
+    production_source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
+    engine_source = (ROOT / "trading_radar_portfolio_performance.py").read_text(encoding="utf-8")
+
+    # Tab 2 is now selected by the dedicated performance engine rather than
+    # by inline basename filtering in the production entrypoint. Inspect the
+    # module structure, not implementation-specific source formatting.
+    engine_tree = ast.parse(engine_source)
+    helper = next(
+        node for node in ast.walk(engine_tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "select_master_sheet_performance_sources"
+    )
+    helper_constants = {
+        node.value for node in ast.walk(helper)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    assert "Geschlossene Positionen_Tab2.csv" in helper_constants
+
+    tree = ast.parse(production_source)
+    performance_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "calculate_portfolio_performance"
+    ]
+    assert len(performance_calls) == 1
+    keywords = {keyword.arg: keyword.value for keyword in performance_calls[0].keywords}
+    assert isinstance(keywords.get("authoritative_closed_source"), ast.Name)
+    assert keywords["authoritative_closed_source"].id == "tab2_export_path"
+    assert "select_master_sheet_performance_sources" in production_source
 
 
 def test_candidate_sources_are_normalized_before_ohlcv_candidate_mapping():

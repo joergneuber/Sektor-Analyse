@@ -32,6 +32,10 @@ Marktbild.
         ).replace("Quellenprüfung: NICHT VERIFIZIERT", "Quellenprüfung: LIVE_VERIFIZIERT")
 
     monkeypatch.setattr(radar, "_enrich_fomc_event", unsafe_enrichment)
+    # Keep this regression deterministic and offline. The test asserts that an
+    # unverified future record retains its unknown fields; a real HTTP 200 from
+    # the Fed calendar is allowed to enrich those fields in production.
+    monkeypatch.setattr(radar, "_verify_fomc_official_source", lambda *args, **kwargs: None)
     result, findings = radar.normalize_event_section(report)
 
     # A valid future date is preserved; it must not be silently rewritten.

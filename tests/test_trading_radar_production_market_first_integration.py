@@ -1,4 +1,5 @@
 import ast
+from datetime import date
 from pathlib import Path
 
 from trading_radar_market_first import normalize_event_section, validate_ohlcv_audit
@@ -50,7 +51,7 @@ def test_production_prompt_sets_market_first_order_and_portfolio_is_last():
     assert market < rotation < theses < candidates < portfolio
 
 
-def test_event_section_deduplicates_identical_records_and_preserves_unknowns_once():
+def test_event_section_deduplicates_identical_records_and_preserves_unknowns_once(monkeypatch):
     report = """3. Ereignisradar
 - Ereignis: FOMC-Zinsentscheid
   Datum: 2026-10-28
@@ -66,7 +67,23 @@ def test_event_section_deduplicates_identical_records_and_preserves_unknowns_onc
 4. Assetklassenvergleich
 Marktbild.
 """
-    result, findings = normalize_event_section(report)
+    # This test covers duplicate normalization, not live calendar enrichment.
+    # Keep the explicit event date in the future relative to the fixture cutoff
+    # and return HTTP 503 for the final source check. A live HTTP 200 may
+    # legitimately add the distinct press-conference event in production.
+    class FailedResponse:
+        status_code = 503
+        text = ""
+
+        def __init__(self, url):
+            self.url = url
+
+    def offline_requester(url, **kwargs):
+        return FailedResponse(url)
+
+    result, findings = normalize_event_section(
+        report, fomc_requester=offline_requester, today=date(2026, 10, 27),
+    )
     assert result.count("Ereignis: FOMC-Zinsentscheid") == 1
     assert result.count("Uhrzeit:") == 1
     assert result.count("Zeitzone:") == 1
