@@ -2841,3 +2841,47 @@ def test_ecb_datumlose_aufloesung_verwendet_berliner_kalendertag(monkeypatch):
     assert evidence is not None, detail
     assert evidence.event_date == "2027-02-24"
     assert "Ort=virtual" in detail
+def test_event_scenario_outcome_bullets_are_not_misclassified_as_new_events():
+    from trading_radar_market_first import normalize_event_section
+
+    report = """3. Ereignisradar
+- Ereignis: Consumer Price Index
+  Datum: 2026-12-01
+  Uhrzeit: 10:00
+  Zeitzone: America/New_York
+  Kennzahl: Consumer Price Index
+  Quelle: BLS official calendar (https://www.bls.gov/schedule/news_release/cpi.htm)
+  Quellenprüfung: LIVE_VERIFIZIERT (test fixture; no live claim) — HTTP 200; Event: Consumer Price Index am 2026-12-01; Abruf: https://www.bls.gov/schedule/news_release/cpi.htm
+  - Betroffene These / Assetklasse / konkrete offene Positionen: Makro-These; Aktien.
+  - Bestätigung / Widerlegung: Ein Wert über 50 bestätigt die These.
+  - Szenarien:
+    - Unter Konsens / Wert unter 50.0: Kontraktive Industrietätigkeit.
+      - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+      - Quellenprüfung: NICHT VERIFIZIERT
+    - Entsprechend Konsens / Moderat über 50.0: Stabile Nachfrage.
+      - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+      - Quellenprüfung: NICHT VERIFIZIERT
+    - Über Konsens / Starker Anstieg: Beschleunigtes Wachstum.
+      - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+      - Quellenprüfung: NICHT VERIFIZIERT
+  - Unveränderter Zins / Hold: Keine Änderung.
+    - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+    - Quellenprüfung: NICHT VERIFIZIERT
+  - Zinsschritt / 25bp Hike: Straffung.
+    - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+    - Quellenprüfung: NICHT VERIFIZIERT
+  - Zinsschritt / 25bp Cut: Lockerung.
+    - Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+    - Quellenprüfung: NICHT VERIFIZIERT
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = normalize_event_section(report, today=__import__("datetime").date(2026, 11, 29))
+
+    assert not any("Ereignis ohne Datum" in finding for finding in findings), findings
+    assert not any("Ereignis ohne verifizierte Quelle" in finding for finding in findings), findings
+    assert normalized.count("- Ereignis: Consumer Price Index") == 1
+    assert "Unter Konsens / Wert unter 50.0" in normalized
+    assert "Entsprechend Konsens / Moderat über 50.0" in normalized
+    assert "Über Konsens / Starker Anstieg" in normalized

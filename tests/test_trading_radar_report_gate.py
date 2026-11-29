@@ -2009,9 +2009,17 @@ def test_m08_scenario_bullets_are_continuations_not_independent_event_records():
   Konsens: 3.5%
   Quelle: ForexFactory LIVE adapter
   Quellenprüfung: LIVE_VERIFIZIERT (test fixture; no live claim)
+  Betroffene These / Assetklasse / konkrete offene Positionen: Makro-These; Aktien.
+  Bestätigung / Widerlegung: Ein Wert über 50 bestätigt die These.
   Szenarien:
 - Über Konsens/Erwartung (>2.0%): positive surprise
 - Unter Konsens (<1.0%): negative surprise
+- Unter Konsens / Wert unter 50.0: negative surprise.
+- Entsprechend Konsens / Moderat über 50.0: baseline.
+- Über Konsens / Starker Anstieg: positive surprise.
+- Unveränderter Zins / Hold: no change.
+- Zinsschritt / 25bp Hike: policy tightening.
+- Zinsschritt / 25bp Cut: policy easing.
 - Zinsschritt +25bp: policy tightening
 - Pause (Hold): no change
 4. Assetklassenvergleich
@@ -2052,3 +2060,28 @@ def test_m07_counts_plural_us10y_treasury_renditen_as_observation():
     )
     errors = gate.validate_report(report)
     assert any(error.startswith("M-07:") for error in errors), errors
+
+
+
+def test_m07_allows_placeholder_provenance_only_for_explicit_thesis_and_example_references():
+    report = report_fixture()
+    sourced_observation = (
+        "Zinsen/Renditen: US 10Y Treasury bei 5,00% | Quelle: FRED DGS10 | "
+        "Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | "
+        "Einheit: % | Verzögerung: 1 Börsentag."
+    )
+    narrative = (
+        "- Hauptthese / Hauptszenario: Zinsen bleiben hoch; US 10Y Treasury bei 5,00% "
+        "(Quelle: NICHT VERFÜGBAR; Abrufzeit: NICHT VERFÜGBAR; "
+        "Datenstichtag: NICHT VERFÜGBAR; Einheit: NICHT VERFÜGBAR; "
+        "Verzögerung: NICHT VERFÜGBAR).\n"
+        "- Konkrete Auswirkungen: Die Analyse stützt sich z. B. auf US 10Y Treasury bei 5,00% "
+        "(Quelle: NICHT VERFÜGBAR; Abrufzeit: NICHT VERFÜGBAR; "
+        "Datenstichtag: NICHT VERFÜGBAR; Einheit: NICHT VERFÜGBAR; "
+        "Verzögerung: NICHT VERFÜGBAR)."
+    )
+    assert sourced_observation in report
+    report = report.replace(sourced_observation, sourced_observation + "\n" + narrative, 1)
+
+    errors = gate.validate_report(report)
+    assert not any(item.startswith("M-07:") for item in errors), errors

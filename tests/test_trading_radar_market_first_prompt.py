@@ -522,3 +522,23 @@ Daten."""
     errors = audit_market_first_content(report)
     assert not any("keine einzeln abgrenzbaren Thesen-Datensätze" in error for error in errors), errors
     assert not any("Pflichtfeld" in error and "These 1" in error for error in errors), errors
+
+
+
+def test_market_first_uses_matching_verified_compact_register_when_prose_fields_precede_id():
+    report = _compact_register_fallback_report()
+    report = report.replace(
+        "2. Thesen-Update\\nThesenregister – kompakte Übersicht:\\n",
+        "2. Thesen-Update\\n"
+        "Gegenbelege: Steigende Realzinsen belasten die Bewertungen defensiver Versorger.\\n"
+        "Alternative: Sektor-Rotation in zyklische Werte setzt sich fort.\\n"
+        "Bestätigungstrigger: AEP/ED Ausbruch über 52W-Hoch.\\n"
+        "Invalidierungstrigger: Versorger-Sektor-RS fällt unter 0.\\n"
+        "These Name nicht aufgelöst (ID): DEF_VERSORGER_2026\\n"
+        "Status: BESTÄTIGT\\n"
+        "Begründung: Die These bleibt anhand der aktuellen Daten bestätigt.\\n"
+        "Thesenregister – kompakte Übersicht:\\n",
+        1,
+    )
+
+    assert audit_market_first_content(report) == []
