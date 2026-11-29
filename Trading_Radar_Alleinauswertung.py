@@ -18620,8 +18620,10 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR",
-        "FOMC", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI",
+        "FOMC", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI",
         "PCE", "PMI", "ISM", "ADP", "DXY", "VIX", "TIPS", "NFCI", "FX",
+        "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
+        "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
     }
     name_by_ticker = {
         "GC=F": "Gold Future",
@@ -18704,6 +18706,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "wichtigste gegenbelege", "fortgesetzte underperformance",
         "underperformance gegenüber dem", "name nicht aufgelöst",
         "starke sektor-reliance", "aktien/etfs", "gold futures",
+        "stärkste sektoren", "staerkste sektoren",
     }
     for match in re.finditer(
         r"(?<![A-Za-z0-9(])([^()|;\r\n]{3,80}?)\s+"
@@ -18764,6 +18767,19 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     except (OSError, ValueError, TypeError):
         pass
 
+    # Repair known pseudo-tickers emitted by the previous normalizer even
+    # when they occur inside structured provenance/audit lines that are
+    # intentionally excluded from ordinary prose substitution.
+    legacy_non_ticker_tokens = (
+        "OAS|ODER|UND|SOWIE|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|"
+        "HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS|ID|RS|MACD|EMA|VORHER|USA|KEIN"
+    )
+    text = re.sub(
+        rf"(?i)Name nicht aufgelöst \(({legacy_non_ticker_tokens})\)",
+        lambda match: match.group(1).upper(),
+        text,
+    )
+
     if not name_by_ticker:
         for index, block in enumerate(fenced_blocks):
             text = text.replace(f"\uE000{index}\uE001", block)
@@ -18795,10 +18811,18 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         r"Ticker|Name|Asset|Berechnungsmethode|Portfolio-Gesamtperformance|Positionsdurchschnitt|"
         r"Einstieg|Einstiegsdatum|Aktueller Kurs|Stop|Stop-Loss|"
         r"TP1|TP2|CRV|Status|Richtung|Quelle|Zeitraum|Uhrzeit|Zeitzone|Kennzahl|"
+        r"Ereignis-Uhrzeit|Ereignis Uhrzeit|Datum|Date|"
         r"Berichtszeitraum|Letzter Wert|Konsens|Istwert|Vorwert|Performance|"
+        r"Quellenprüfung|Quellenpruefung|Ereignis-/Freigabeprüfung|Daten-/Freigabeprüfung|"
+        r"Event-ID|Event-Name|Event|Abrufzeit|Abruf|Final|"
+        r"VORHER-THESIS-ID|VORHER-THESIS-ACTIVE|VORHER-REGISTER-VERSION|"
+        r"REGISTER-VERSION|THESIS_ID|THESIS_ACTIVE|THESIS_STATUS|THESIS_REPLACED_BY|"
+        r"VORHER-SHA256|NACHHER-SHA256|THESENREGISTER-VERGLEICH-ID|"
+        r"Payload-SHA256|Datenquelle|Wert-Provenienz|Ereigniswerte-Provenienz|"
+        r"Unverifizierter Vorwert|Unverifizierte Markterwartung|"
         r"Portfolio-Gesamtperformance|Ø Positionsperformance|TAB-2-|"
         r"TRADING_RADAR_|OFFENE_POSITIONEN_|Thesen-ID|Version|"
-        r"Portfolio|Datenstand|Methodik|OHLCV-Abdeckung|Lückenstatus)\s*[:=]"
+        r"Portfolio|Datenstand(?:\s+UTC)?|Methodik|OHLCV-Abdeckung|Lückenstatus)\s*[:=]"
     )
     # Recognize both legacy underscore tokens and ordinary exchange-style symbols.
     # A small explicit acronym allowlist avoids classifying common report vocabulary
@@ -18812,7 +18836,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         flags=re.UNICODE,
     )
     non_ticker_acronyms = {
-        "FOMC", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
+        "FOMC", "JOLTS", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
         "TP1", "TP2", "CRV", "API", "CSV", "JSON", "SHA", "SHA256",
         "REAL", "LIVE", "TAB", "LONG", "SHORT", "AG", "SE", "INC",
         "CORP", "LLC", "NASDAQ", "SP", "US", "EU", "UK", "WTI", "BTC",
@@ -18825,6 +18849,9 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         # Macro/economic abbreviations are not security tickers.
         "BIP", "GDP", "NFP", "CPI", "PCE", "PMI", "ISM", "ADP",
         "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN",
+        "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
+        "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "ID", "RS", "MACD", "EMA", "VORHER", "USA", "KEIN",
     }
     excluded_tickers = {
         "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
@@ -18842,7 +18869,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         if re.match(r"^\s*(?:#{1,6}\s*)?\d{1,2}(?:\.\d+)*[.·]?\s+\S.*$", line):
             return line
         if (not line.strip() or "|" in line or structured_label.search(line)
-                or re.match(r"^\s*[A-Z][A-Z0-9_]{5,}\s*=", line)
+                or re.match(r"^\s*[A-Z][A-Z0-9_]{5,}\s*[:=]", line)
                 or re.match(r"(?i)^\s*OHLCV-(?:Symbole|Symbolstatus)", line)):
             return line
         if re.match(r"(?i)^\s*(?:JETZT TECHNISCH PRÜFEN|AUF TRIGGER WARTEN|EREIGNIS ABWARTEN|NICHT HANDELBAR|VERWERFEN\s*/\s*INVALIDIERT)\s*:", line):
@@ -18954,6 +18981,20 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         # that may already have been wrapped as pseudo-tickers upstream.
         line = re.sub(
             r"(?i)Name nicht aufgelöst \((FRED|KGV|OPEC|JETZT|AUF|TRIGGER|WARTEN)\)",
+            lambda m: m.group(1).upper(), line,
+        )
+        # Preserve common logical operators, the option-adjusted-spread metric,
+        # and sector ETF symbols if an earlier pass already marked them unresolved.
+        line = re.sub(
+            r"(?i)Name nicht aufgelöst \((OAS|ODER|UND|SOWIE|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY)\)",
+            lambda m: m.group(1).upper(), line,
+        )
+        line = re.sub(
+            r"(?i)Name nicht aufgelöst \((HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS)\)",
+            lambda m: m.group(1).upper(), line,
+        )
+        line = re.sub(
+            r"(?i)Name nicht aufgelöst \((ID|RS|MACD|EMA|VORHER|USA|KEIN)\)",
             lambda m: m.group(1).upper(), line,
         )
         # F-01: ticker-like symbols that remain unresolved are made explicit.

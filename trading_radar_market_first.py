@@ -185,6 +185,17 @@ def _is_trusted_event_evidence(
             and _event_identity_matches(event_name, evidence.event_name)
             and evidence.adapter == "forexfactory_weekly_json_adapter"
         )
+    if kind == "BLS_JOLTS":
+        final = urlsplit(evidence.final_url)
+        return bool(
+            _is_jolts_event(event_name)
+            and evidence.event_id == "BLS_JOLTS_RELEASE"
+            and evidence.adapter == "bls_jolts_schedule_verifier"
+            and final.scheme.lower() == "https"
+            and (final.hostname or "").lower() == "www.bls.gov"
+            and final.path.rstrip("/") == "/schedule/news_release/jolts.htm"
+            and _event_identity_matches(event_name, evidence.event_name)
+        )
     if kind == "ECB_COUNCIL":
         final = urlsplit(evidence.final_url)
         return bool(
@@ -357,6 +368,207 @@ def _verify_forexfactory_event(
     except Exception as exc:
         return None, f"ForexFactory-Adapter fehlgeschlagen: {type(exc).__name__}: {exc}"
 
+
+
+def _is_jolts_event(value: Any) -> bool:
+    """Recognize only the JOLTS release, not generic employment observations."""
+    text = _normalized_event_identity(value)
+    return "jolts" in text or "job openings and labor turnover" in text
+
+
+def _bls_jolts_period_key(value: Any) -> tuple[int, int] | None:
+    """Parse an explicit English/German JOLTS reference month."""
+    months = {
+        "january": 1, "januar": 1, "february": 2, "februar": 2,
+        "march": 3, "maerz": 3, "märz": 3, "april": 4,
+        "may": 5, "mai": 5, "june": 6, "juni": 6,
+        "july": 7, "juli": 7, "august": 8,
+        "september": 9, "october": 10, "oktober": 10,
+        "november": 11, "december": 12, "dezember": 12,
+    }
+    text = str(value or "").strip()
+    match = re.search(
+        r"(?i)\b(" + "|".join(sorted(months, key=len, reverse=True)) + r")\s+(20\d{2})\b",
+        text,
+    )
+    if match:
+        return months[match.group(1).casefold()], int(match.group(2))
+    numeric = re.search(r"\b(20\d{2})[-/.](0?[1-9]|1[0-2])\b|\b(0?[1-9]|1[0-2])[-/.](20\d{2})\b", text)
+    if numeric:
+        if numeric.group(1):
+            return int(numeric.group(2)), int(numeric.group(1))
+        return int(numeric.group(3)), int(numeric.group(4))
+    return None
+
+
+def _bls_jolts_schedule_rows(raw_html: str) -> list[tuple[str, str, str]]:
+    """Extract rows only from a BLS table with the expected three column headers."""
+    extracted = []
+    for table_html in re.findall(r"(?is)<table\b[^>]*>(.*?)</table>", raw_html):
+        parsed_rows = []
+        for row_html in re.findall(r"(?is)<tr\b[^>]*>(.*?)</tr>", table_html):
+            cells = re.findall(r"(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>", row_html)
+            cleaned = [
+                " ".join(html.unescape(re.sub(r"<[^>]+>", " ", cell)).split())
+                for cell in cells
+            ]
+            if cleaned:
+                parsed_rows.append(cleaned)
+        header_index = None
+        column_indices = {}
+        for index, cells in enumerate(parsed_rows):
+            normalized = [re.sub(r"[^a-z]+", " ", cell.casefold()).strip() for cell in cells]
+            expected = ("reference month", "release date", "release time")
+            if all(label in normalized for label in expected):
+                header_index = index
+                column_indices = {label: normalized.index(label) for label in expected}
+                break
+        if header_index is None:
+            continue
+        for cells in parsed_rows[header_index + 1:]:
+            indices = [column_indices[label] for label in ("reference month", "release date", "release time")]
+            if max(indices) >= len(cells):
+                continue
+            values = tuple(cells[index] for index in indices)
+            if all(values):
+                extracted.append(values)
+    return extracted
+
+
+def _verify_bls_jolts_event(
+    event_name: str, event_date: str, *, reporting_period: str | None = None,
+    event_time: str | None = None, timezone_value: str | None = None, requester=None,
+):
+    """Verify one exact JOLTS release against the BLS's official release schedule."""
+    requested_url = "https://www.bls.gov/schedule/news_release/jolts.htm"
+    if not _is_jolts_event(event_name) or not _is_valid_calendar_event_date(event_date):
+        return None, "BLS-JOLTS-Adapter: Ereignisidentität oder Datum ungültig"
+    if requester is None:
+        import requests
+        requester = requests.get
+    try:
+        raw_date = str(event_date).strip()
+        expected_date = None
+        for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%m/%d/%Y"):
+            try:
+                expected_date = datetime.strptime(raw_date[:10], fmt).date()
+                break
+            except ValueError:
+                continue
+        if expected_date is None:
+            return None, "BLS-JOLTS-Adapter: Ereignisdatum nicht eindeutig parsebar"
+        expected_period = _bls_jolts_period_key(reporting_period)
+        if reporting_period and expected_period is None:
+            return None, "BLS-JOLTS-Adapter: angegebener Berichtszeitraum nicht eindeutig parsebar"
+        expected_clock = None
+        if event_time:
+            clock_match = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", str(event_time))
+            if clock_match:
+                expected_clock = (int(clock_match.group(1)), int(clock_match.group(2)))
+            else:
+                parsed_clock = None
+                for fmt in ("%I:%M %p", "%I %p"):
+                    try:
+                        parsed_clock = datetime.strptime(str(event_time).strip(), fmt).time()
+                        break
+                    except ValueError:
+                        continue
+                if parsed_clock is None:
+                    return None, "BLS-JOLTS-Adapter: angegebene Uhrzeit nicht eindeutig parsebar"
+                expected_clock = (parsed_clock.hour, parsed_clock.minute)
+
+        from zoneinfo import ZoneInfo
+        eastern = datetime(
+            expected_date.year, expected_date.month, expected_date.day, 12, 0,
+            tzinfo=ZoneInfo("America/New_York"),
+        )
+        expected_abbreviation = eastern.tzname()
+        expected_offset = eastern.utcoffset()
+        if timezone_value:
+            zone_text = str(timezone_value).strip()
+            zone = _normalized_event_identity(zone_text)
+            abbreviation_tokens = {
+                token.upper() for token in re.findall(r"(?i)\b(?:EST|EDT)\b", zone_text)
+            }
+            if any(token != expected_abbreviation for token in abbreviation_tokens):
+                return None, "BLS-JOLTS-Adapter: angegebene EST/EDT-Zeitzone widerspricht dem Ereignisdatum"
+            offset_matches = re.findall(
+                r"(?i)\bUTC\s*([+-])\s*(\d{1,2})(?::?([0-5]\d))?\b",
+                zone_text,
+            )
+            for sign_text, hours_text, minutes_text in offset_matches:
+                sign = -1 if sign_text == "-" else 1
+                hours = int(hours_text)
+                minutes = int(minutes_text or 0)
+                supplied_seconds = sign * (hours * 3600 + minutes * 60)
+                if expected_offset is None or supplied_seconds != int(expected_offset.total_seconds()):
+                    return None, "BLS-JOLTS-Adapter: angegebener UTC-Offset widerspricht Eastern Time am Ereignisdatum"
+            if not abbreviation_tokens and not offset_matches and not any(
+                marker in zone for marker in ("eastern", "america new york", " et ")
+            ) and zone != "et":
+                return None, "BLS-JOLTS-Adapter: angegebene Zeitzone widerspricht Eastern Time"
+
+        response = requester(requested_url, timeout=20, headers={
+            "User-Agent": "NeuberMacro/1.0 TradingRadar-BLS-JOLTS-calendar-verification"
+        })
+        status = int(getattr(response, "status_code", 0) or 0)
+        final_url = str(getattr(response, "url", requested_url) or requested_url)
+        final = urlsplit(final_url)
+        if status != 200:
+            return None, f"BLS-JOLTS-Adapter HTTP {status}; Termin nicht verifiziert"
+        if (final.scheme.lower() != "https" or (final.hostname or "").lower() != "www.bls.gov"
+                or final.path.rstrip("/") != "/schedule/news_release/jolts.htm"):
+            return None, "BLS-JOLTS-Adapter: unzulässige finale URL"
+        raw = getattr(response, "text", "")
+        if not isinstance(raw, str) or not raw:
+            return None, "BLS-JOLTS-Adapter: leere HTML-Antwort"
+
+        matches = []
+        for period_text, date_text, time_text in _bls_jolts_schedule_rows(raw):
+            parsed_date = None
+            for fmt in ("%b. %d, %Y", "%b %d, %Y", "%B %d, %Y"):
+                try:
+                    parsed_date = datetime.strptime(date_text, fmt).date()
+                    break
+                except ValueError:
+                    pass
+            if parsed_date is None or parsed_date != expected_date:
+                continue
+            period_key = _bls_jolts_period_key(period_text)
+            if period_key is None or (expected_period is not None and period_key != expected_period):
+                continue
+            parsed_time = None
+            for fmt in ("%I:%M %p", "%I %p"):
+                try:
+                    parsed_time = datetime.strptime(time_text, fmt).time()
+                    break
+                except ValueError:
+                    pass
+            if parsed_time is None or (expected_clock is not None and
+                    (parsed_time.hour, parsed_time.minute) != expected_clock):
+                continue
+            matches.append((period_text, parsed_date, parsed_time))
+        if len(matches) != 1:
+            return None, f"BLS-JOLTS-Adapter: {len(matches)} exakt passende Tabellenzeilen für {event_name!r} am {expected_date.isoformat()}"
+        period_text, parsed_date, parsed_time = matches[0]
+        retrieved_at = datetime.now(timezone.utc).isoformat()
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        clock = parsed_time.strftime("%H:%M")
+        detail = (
+            f"BLS LIVE-Kalender: HTTP 200; Event={event_name}; Berichtszeitraum={period_text}; "
+            f"Datum={parsed_date.isoformat()}; Uhrzeit={clock}; Zeitzone=America/New_York; "
+            f"Payload-SHA256={digest}; Abrufzeit={retrieved_at}; Abruf={requested_url}; Final={final_url}"
+        )
+        evidence = _EventVerificationEvidence(
+            kind="BLS_JOLTS", event_id="BLS_JOLTS_RELEASE", event_name=str(event_name).strip(),
+            event_date=parsed_date.isoformat(), event_time=clock, timezone="America/New_York",
+            requested_url=requested_url, final_url=final_url, http_status=status,
+            retrieved_at=retrieved_at, content_match=True, adapter="bls_jolts_schedule_verifier",
+            response_sha256=digest, verified=True, detail=detail, reporting_period=period_text,
+        )
+        return _register_verified_evidence(evidence), detail
+    except Exception as exc:
+        return None, f"BLS-JOLTS-Adapter fehlgeschlagen: {type(exc).__name__}: {exc}"
 
 
 def _verify_ecb_governing_council_event(
@@ -2063,7 +2275,7 @@ def _canonicalize_fomc_identity_fields(body: str) -> str:
     return body
 
 
-def normalize_event_section(report_text: str, *, forexfactory_requester=None, fomc_requester=None, fed_speaker_requester=None, ecb_requester=None, today=None) -> tuple[str, list[str]]:
+def normalize_event_section(report_text: str, *, forexfactory_requester=None, fomc_requester=None, fed_speaker_requester=None, ecb_requester=None, bls_jolts_requester=None, today=None) -> tuple[str, list[str]]:
     """Canonicalize event records in report section 3 and remove duplicates.
 
     This is intentionally conservative: it does not invent values or infer dates.
@@ -2179,11 +2391,77 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                     )
     # A record starts at a bullet or numbered line that is not a field label.
     lines = body.splitlines()
+    # A prior normalization pass can leave an orphaned failure stub after a
+    # horizontal rule. It is not a second event: it has no event identity and
+    # its unavailable clock must not override the real clock in the event header.
+    separator_indices = [
+        index for index, line in enumerate(lines)
+        if line.strip() in {"---", "***", "___"}
+    ]
+    for separator_position in range(len(separator_indices) - 1, -1, -1):
+        separator_index = separator_indices[separator_position]
+        next_separator_index = (
+            separator_indices[separator_position + 1]
+            if separator_position + 1 < len(separator_indices)
+            else len(lines)
+        )
+        # Bound the candidate stub by the next separator. Content after that
+        # separator belongs to the following report section and must not make
+        # an otherwise exact three-line duplicate look non-exact.
+        tail = [
+            line for line in lines[separator_index + 1:next_separator_index]
+            if line.strip()
+        ]
+        tail_plain = [re.sub(r"^\s*[-*•]\s*", "", line).strip() for line in tail]
+        has_unverified_stub = any(re.match(
+            r"(?i)^Quellenprüfung\s*[:=]\s*NICHT VERIFIZIERT\b", line
+        ) for line in tail_plain)
+        has_unavailable_clock = any(re.match(
+            r"(?i)^Uhrzeit\s*[:=]\s*NICHT VERFÜGBAR\b", line
+        ) for line in tail_plain)
+        has_event_identity = any(re.match(
+            r"(?i)^(?:Ereignis(?:-Uhrzeit)?|Termin|Event|Kennzahl|Indikator|Event-Name)\s*[:=]",
+            line,
+        ) for line in tail_plain)
+        tail_labels = [
+            match.group(1).casefold()
+            for line in tail_plain
+            if (match := re.match(r"(?i)^(Quellenprüfung|Datum|Uhrzeit)\s*[:=]", line))
+        ]
+        prior_header = "\n".join(lines[:separator_index])
+        prior_dates = re.findall(
+            r"(?im)^\s*(?:[-*•]\s*)?Ereignis-Uhrzeit\s*[:=][^\r\n]*?\b(20\d{2}-\d{2}-\d{2})\b",
+            prior_header,
+        )
+        prior_date = prior_dates[-1] if prior_dates else None
+        tail_date = next(
+            (match.group(1) for line in tail_plain
+             if (match := re.match(r"(?i)^Datum\s*[:=]\s*(20\d{2}-\d{2}-\d{2})\b", line))),
+            None,
+        )
+        is_exact_duplicate_stub = (
+            len(tail_plain) == 3
+            and sorted(tail_labels) == ["datum", "quellenprüfung", "uhrzeit"]
+            and prior_date is not None
+            and tail_date == prior_date
+        )
+        if (
+            has_unverified_stub and has_unavailable_clock and not has_event_identity
+            and is_exact_duplicate_stub
+        ):
+            # Keep one horizontal rule and discard only the duplicate stub
+            # plus its closing rule (when present).
+            if next_separator_index < len(lines):
+                lines = lines[:separator_index + 1] + lines[next_separator_index + 1:]
+            else:
+                lines = lines[:separator_index + 1]
+            break
+
     # Markdown labels (including "- **Quelle:**") are continuation fields,
     # not new event records. Strip formatting before classifying each line.
     field_labels = (
         "Ereignis-Uhrzeit|Ereignis Uhrzeit|Datum|Date|Event-ID|Event-Name|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
-        "Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Vorwert|Letzter Wert|"
+        "Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Datenquelle|Vorwert|Letzter Wert|"
         "Konsens|Istwert|Quelle|Source|Betroffene These/Assetklasse/konkrete offene Positionen|"
         "Szenarien(?:\\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\\s+Konsens)?|"
         "(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?(?:\\s*\\([^:\\r\\n]*\\))?(?:\\s*/\\s*[^:\\r\\n]+)?|"
@@ -2464,6 +2742,54 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             source_value,
         ))
         date_value = date_m.group(1).strip() if date_m else ""
+        period_m = re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?(?:Zeitraum|Berichtszeitraum)\s*[:=]\s*([^\r\n|;]+)",
+            plain_rec,
+        )
+        period_value = period_m.group(1).strip() if period_m else None
+        time_m = re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?(?:Uhrzeit|Zeit)\s*[:=]\s*([^\r\n|;]+)",
+            plain_rec,
+        )
+        time_value = time_m.group(1).strip() if time_m else None
+        # The canonical event header itself may carry the only supplied clock,
+        # e.g. "Ereignis-Uhrzeit: 10:00 (EST) / 2026-12-01". Use it as
+        # verification input instead of silently verifying only the date.
+        event_header_clock = None
+        event_header_line = ""
+        if event_clock_header:
+            event_header_line = re.sub(r"\*\*([^*]+)\*\*", r"\1", rec_lines[0])
+            event_header_clock = re.search(
+                r"\b([01]?\d|2[0-3]):([0-5]\d)\b", event_header_line
+            )
+        event_header_timezones = (
+            re.findall(
+                r"(?i)\b(EST|EDT|ET|UTC\s*[+-]\s*\d{1,2}(?::?\d{2})?|"
+                r"Eastern Time|America/New_York)\b",
+                event_header_line,
+            )
+            if event_header_line else []
+        )
+        time_conflict = False
+        if event_header_clock:
+            if time_value:
+                field_clock = re.search(
+                    r"\b([01]?\d|2[0-3]):([0-5]\d)\b", time_value
+                )
+                if field_clock and field_clock.groups() != event_header_clock.groups():
+                    time_conflict = True
+            else:
+                time_value = event_header_clock.group(0)
+        timezone_m = re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?Zeitzone\s*[:=]\s*([^\r\n|;]+)",
+            plain_rec,
+        )
+        timezone_value = timezone_m.group(1).strip() if timezone_m else None
+        if event_header_timezones:
+            header_zone = " ".join(event_header_timezones)
+            timezone_value = (
+                f"{timezone_value} {header_zone}" if timezone_value else header_zone
+            )
         evidence = None
         event_fomc_kind = _fomc_event_kind(plain_rec)
         if _is_ecb_council_event(name):
@@ -2500,6 +2826,21 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 verification_value = "NICHT VERIFIZIERT (" + adapter_detail + ")"
         elif re.search(r"(?i)\bFOMC\b", plain_rec):
             source_live_verified = False
+        elif _is_jolts_event(name) and date_value and _is_valid_calendar_event_date(date_value):
+            if time_conflict:
+                evidence = None
+                adapter_detail = (
+                    "BLS-JOLTS-Adapter: widersprüchliche Uhrzeiten zwischen Ereigniskopf "
+                    "und separatem Uhrzeit-Feld"
+                )
+            else:
+                evidence, adapter_detail = _verify_bls_jolts_event(
+                    name, date_value, reporting_period=period_value, event_time=time_value,
+                    timezone_value=timezone_value, requester=bls_jolts_requester,
+                )
+            source_live_verified = bool(evidence is not None)
+            if evidence is None:
+                verification_value = "NICHT VERIFIZIERT (" + adapter_detail + ")"
         elif _is_forexfactory_source(source_value):
             evidence, adapter_detail = _verify_forexfactory_event(
                 name,
@@ -2556,6 +2897,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 evidence, kind="FOREXFACTORY", event_name=name, event_date=date_value
             )
         )
+        structured_bls_jolts_verified = bool(
+            evidence is not None and _is_trusted_event_evidence(
+                evidence, kind="BLS_JOLTS", event_name=name, event_date=date_value
+            )
+        )
         structured_fed_speaker_verified = bool(
             evidence is not None and _is_trusted_event_evidence(
                 evidence, kind="FED_SPEAKER", event_name=name, event_date=date_value
@@ -2563,6 +2909,8 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         )
         if _is_ecb_council_event(name):
             source_present = structured_ecb_verified
+        elif _is_jolts_event(name):
+            source_present = structured_bls_jolts_verified
         elif event_fomc_kind:
             source_present = structured_fomc_verified
         elif _is_fed_waller_speaker_event(name):
@@ -2590,7 +2938,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 else (
                     f"ECB official calendar ({evidence.final_url})"
                     if evidence.kind == "ECB_COUNCIL"
-                    else f"ForexFactory LIVE adapter ({evidence.final_url})"
+                    else (
+                        f"BLS official JOLTS release schedule ({evidence.final_url})"
+                        if evidence.kind == "BLS_JOLTS"
+                        else f"ForexFactory LIVE adapter ({evidence.final_url})"
+                    )
                 )
             )
             source_line_pattern = re.compile(r"(?im)^\s*(?:[-*•]\s*)?(?:Quelle|Source)\s*[:=].*$")
@@ -2681,7 +3033,16 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 )
             rec = upsert_verified_event_field(rec, "Uhrzeit", evidence.event_time)
             rec = upsert_verified_event_field(rec, "Zeitzone", evidence.timezone)
-            if evidence.kind == "ECB_COUNCIL":
+            if evidence.kind == "BLS_JOLTS":
+                rec = upsert_verified_event_field(
+                    rec, "Berichtszeitraum", evidence.reporting_period or "NICHT VERFÜGBAR"
+                )
+                if source_value:
+                    rec = upsert_verified_event_field(
+                        rec, "Datenquelle",
+                        source_value + " (bestehende Wertquellenangabe; Werte nicht durch BLS-Terminprüfung verifiziert)",
+                    )
+            elif evidence.kind == "ECB_COUNCIL":
                 rec = upsert_verified_event_field(
                     rec, "Berichtszeitraum", evidence.reporting_period
                 )
