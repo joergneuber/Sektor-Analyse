@@ -635,7 +635,8 @@ def _is_narrative_placeholder_us10y_reference(line: str) -> bool:
     # observation when all five provenance fields are placeholders; the formal
     # source observation for the same value remains independently required.
     narrative_context = bool(re.search(
-        r"(?i)\b(?:Hauptthese|Executive\s+Entscheidung|Reaktionskanäle|Reaktionskanal|"
+        r"(?i)\b(?:Hauptthese|Hauptszenario|Executive\s+Entscheidung|Reaktionskanäle|Reaktionskanal|"
+        r"z\s*\.?\s*b|zum\s+Beispiel|"
         r"restriktiv\w*\s+Geldpolitik|Realzinsen|Zinsen\s+verbleib\w*|"
         r"Hochzinsregime|Konzentration\w*|Risikotreiber|zinssensitiv\w*|"
         r"belast\w*|Gegenwind|Zinsniveau|Zinsumfeld|Nominalrenditen|"
@@ -1966,12 +1967,15 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             r"(?:Datum|Date|Event-ID|Event-Name|Uhrzeit/Zeitzone|Ereignis-Uhrzeit|Ereignis Uhrzeit|Uhrzeit|Zeit|Zeitzone|Kennzahl|Indikator|Berichtszeitraum|Zeitraum|"
             r"letzter Wert|Vorwert|Konsens|Istwert|Quelle|Source|"
             r"Szenarien(?:\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\s+Konsens)?|"
-            r"(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?(?:\s*\([^:\r\n]*\))?|"
+            r"(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?(?:\s*\([^:\r\n]*\))?(?:\s*/\s*[^:\r\n]+)?|"
+            r"Unveränderter Zins(?:\s*/\s*Hold)?|"
+            r"Zinsschritt\s*/\s*\d+\s*bp\s*(?:Hike|Cut)|"
             r"Zinsschritt(?:\s*\+?\d+\s*bp)?|Pause(?:\s*\([^)]*\))?|Hold|Hike|Reaktionskanäle|Wirkung|Auswirkung|Erwartung|"
-            r"Bestätigung/Invalidierung|Bestaetigung/Invalidierung|"
-            r"Bestätigung/Widerlegung|Bestaetigung/Widerlegung|"
+            r"Bestätigung\s*/\s*Invalidierung|Bestaetigung\s*/\s*Invalidierung|"
+            r"Bestätigung\s*/\s*Widerlegung|Bestaetigung\s*/\s*Widerlegung|"
             r"Was die These bestätigen/widerlegen würde|Wert-Provenienz|Ereigniswerte-Provenienz|Unverifizierter Vorwert|Unverifizierte Markterwartung|Quellenprüfung|Quellenpruefung|"
-            r"Betroffene These/Assetklasse/konkrete offene Positionen|"
+            r"Betroffene These\s*/\s*Assetklasse\s*/\s*konkrete offene Positionen|"
+            r"Betroffene Thesen/Assetklassen/Positionen|"
             r"Szenarien(?:\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\s+Konsens)?)(?:\*\*)?\s*[:=](?:\*\*)?"
         )
         bullet = re.compile(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)(.*)$")

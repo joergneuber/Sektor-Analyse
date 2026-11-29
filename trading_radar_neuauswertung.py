@@ -1103,6 +1103,57 @@ def audit_market_first_content(report: str) -> list[str]:
                     thesis,
                 )
             ]
+        # A generated prose record may place its four decision fields before
+        # the explicit stable-ID heading. In that layout the primary prose
+        # boundary would otherwise discard those fields. Permit the already
+        # documented compact-register fallback only when:
+        #   * the persisted register comparison is PASS,
+        #   * exactly one prose ID and one compact-register ID exist,
+        #   * both IDs match, and
+        #   * the prose record is actually missing at least one required field.
+        # The compact-register parser below still validates every required field,
+        # metadata timestamp, status, version and confidence fail-closed.
+        if thesis_starts and compact_register_body:
+            comparison_pass_for_fallback = bool(re.search(
+                r"(?im)^\s*THESENREGISTER-VERGLEICH\s*:\s*PASS\s*$",
+                thesis_full,
+            ))
+            primary_id_matches = list(re.finditer(
+                r"(?im)^\s*(?:[-*•]\s*)?(?:These\s+)?"
+                r"(?:Name\s+nicht\s+aufgelöst\s*\(ID\)|"
+                r"Name\s+nicht\s+aufgeloest\s*\(ID\)|"
+                r"Thesen-ID|These-ID|Thesis-ID|thesis_id)\s*:\s*"
+                r"(?P<id>[A-Z0-9][A-Z0-9._-]{0,127})\s*$",
+                thesis,
+            ))
+            compact_id_matches = list(re.finditer(
+                r"(?im)^\s*(?:[-*•]\s*)?(?:Thesen-ID\s*:\s*)?"
+                r"(?P<id>[A-Z0-9][A-Z0-9._-]{0,127})\s*\|\s*"
+                r"Version\s*:?\s*\d+\s*\|\s*"
+                r"Status\s*:?\s*.+?\s*\|\s*"
+                r"Konfidenz\s*:?\s*[^\r\n|]+\s*$",
+                compact_register_body,
+            ))
+            if (
+                comparison_pass_for_fallback
+                and len(thesis_starts) == 1
+                and len(primary_id_matches) == 1
+                and len(compact_id_matches) == 1
+                and primary_id_matches[0].group("id") == compact_id_matches[0].group("id")
+            ):
+                primary_record = thesis[thesis_starts[0]:]
+                prose_required_fields = (
+                    r"Gegenbelege|Gegenbeleg",
+                    r"Alternative(?:szenario)?",
+                    r"Bestätigungstrigger|Bestaetigungstrigger",
+                    r"Invalidierungstrigger",
+                )
+                if any(
+                    not has_value(primary_record, pattern, shared_placeholders=True)
+                    for pattern in prose_required_fields
+                ):
+                    thesis_starts = []
+
         if not thesis_starts:
             # Some legacy report layouts begin each thesis record directly
             # with its explicit ID field under an "Aktualisierte Thesen" label.
