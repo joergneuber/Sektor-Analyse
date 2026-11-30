@@ -3120,7 +3120,7 @@ def validate_report(text: str) -> list[str]:
         ticker_values = [
             match.group(1).strip()
             for line in body.splitlines()
-            if (match := re.search(r"(?:^|\s)Ticker:\s*([^|\r\n]+)", line))
+            if (match := re.search(r"(?:^\s*(?:[-*•]\s*)?|\|\s*)Ticker:\s*([^|\r\n]+)", line))
         ]
         rows = ticker_values
         if not count_match:
@@ -3129,7 +3129,7 @@ def validate_report(text: str) -> list[str]:
             errors.append(f"Tab-2-Zählung widerspricht Positionszeilen: gemeldet={count_match.group(1)}, erkannt={len(rows)}")
         position_lines = [
             line for line in body.splitlines()
-            if re.search(r"(?:^|\s)Ticker:\s*\S+", line)
+            if re.search(r"(?:^\s*(?:[-*•]\s*)?|\|\s*)Ticker:\s*\S+", line)
         ]
         # Jede Position muss ueber den vereinbarten Schluessel Ticker +
         # Einstiegsdatum identifizierbar sein. Der komplette Zeilentext ist
@@ -3138,7 +3138,7 @@ def validate_report(text: str) -> list[str]:
         position_keys = []
         invalid_identity_rows = []
         for line in position_lines:
-            ticker_match = re.search(r"(?:^|\s)Ticker:\s*([^|\r\n]+)", line)
+            ticker_match = re.search(r"(?:^\s*(?:[-*•]\s*)?|\|\s*)Ticker:\s*([^|\r\n]+)", line)
             entry_match = re.search(r"(?:^|\s)Einstiegsdatum:\s*([^|\r\n]+)", line)
             source_row_match = re.search(r"(?:^|\s)Quellzeile:\s*(\d+)\b", line)
             ticker = ticker_match.group(1).strip().casefold() if ticker_match else ""

@@ -18598,6 +18598,25 @@ def _trading_radar_lesefassung_komprimieren(text):
     return text
 
 
+def _trading_radar_ereignis_freigabepruefung_aktualisieren(text, findings):
+    """Replace a stale event-finality audit line with the current validation result.
+
+    A previous run's generated audit line is not evidence for the current
+    report. Remove it before writing the freshly computed result so a repaired
+    event cannot leave a contradictory NICHT_FINAL diagnosis behind.
+    """
+    text = str(text or "")
+    text = re.sub(
+        r"(?im)^[ \t]*(?:[-*•]\s*)?Ereignis-/Freigabeprüfung\s*:[^\r\n]*(?:\r?\n|$)",
+        "",
+        text,
+    )
+    current_findings = [str(item).strip() for item in (findings or []) if str(item).strip()]
+    if current_findings:
+        text = text.rstrip() + "\nEreignis-/Freigabeprüfung: NICHT_FINAL – " + "; ".join(current_findings) + "\n"
+    return text
+
+
 def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     """Ensure narrative asset references use Name (Ticker), preserving Tab-2 keys."""
     if not isinstance(text, str) or not text:
@@ -21461,8 +21480,9 @@ def speichere_ergebnis(text, eingabedateien=None):
         validation_errors.extend("OHLCV: " + item for item in ohlcv_findings)
         if ohlcv_findings:
             text += "\nDaten-/Freigabeprüfung: NICHT_FINAL – " + "; ".join(ohlcv_findings) + "\n"
-        if event_quality_findings:
-            text += "\nEreignis-/Freigabeprüfung: NICHT_FINAL – " + "; ".join(event_quality_findings) + "\n"
+        text = _trading_radar_ereignis_freigabepruefung_aktualisieren(
+            text, event_quality_findings
+        )
         # M-06/M-08 nach allen Berichtsumstellungen deterministisch absichern.
         # Unbelegte Werte werden als NICHT VERFÜGBAR markiert, nie erfunden.
         text = _trading_radar_berichtsfelder_normalisieren(text)
