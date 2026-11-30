@@ -2095,3 +2095,67 @@ def test_m08_treats_separate_data_source_line_as_event_continuation():
     )
     errors = gate.validate_report(report)
     assert not any(error.startswith("M-08:") for error in errors), errors
+
+
+def test_tab2_summary_word_ticker_is_not_counted_as_position_record():
+    text = report_fixture()
+    marker = "TAB-2-EXPORT-SHA256="
+    digest_pos = text.index(marker)
+    section_start = text.rfind("10.5 Geschlossene Positionen", 0, digest_pos)
+    payload = text[section_start:digest_pos]
+    payload = payload.rstrip() + "\nNeu registrierte Ticker: 0\n"
+    export_lines = [line.rstrip() for line in payload.splitlines()]
+    while export_lines and not export_lines[0].strip():
+        export_lines.pop(0)
+    while export_lines and not export_lines[-1].strip():
+        export_lines.pop()
+    digest = hashlib.sha256("\n".join(export_lines).encode("utf-8")).hexdigest()
+    text = text[:section_start] + payload + marker + digest + text[digest_pos + len(marker) + 64:]
+
+    errors = gate.validate_report(text)
+    assert not any("Tab-2-Zählung widerspricht" in e for e in errors), errors
+    assert not any("Tab-2-Quellzeilennummer fehlt" in e for e in errors), errors
+    assert not any("Tab-2-Positionsidentitaet fehlt" in e for e in errors), errors
+
+
+def test_tab2_position_without_source_row_is_still_counted_and_rejected():
+    text = report_fixture()
+    marker = "TAB-2-EXPORT-SHA256="
+    digest_pos = text.index(marker)
+    section_start = text.rfind("10.5 Geschlossene Positionen", 0, digest_pos)
+    payload = text[section_start:digest_pos]
+    payload = payload.rstrip() + "\nPosition | Ticker: CCC | Einstiegsdatum: 03.08.2026 | Status: Verkauft\n"
+    export_lines = [line.rstrip() for line in payload.splitlines()]
+    while export_lines and not export_lines[0].strip():
+        export_lines.pop(0)
+    while export_lines and not export_lines[-1].strip():
+        export_lines.pop()
+    digest = hashlib.sha256("\n".join(export_lines).encode("utf-8")).hexdigest()
+    text = text[:section_start] + payload + marker + digest + text[digest_pos + len(marker) + 64:]
+
+    errors = gate.validate_report(text)
+    assert any("Tab-2-Zählung widerspricht" in e for e in errors), errors
+    assert any("Tab-2-Quellzeilennummer fehlt" in e for e in errors), errors
+
+def test_tab2_indented_and_bullet_ticker_records_remain_detected():
+    text = report_fixture()
+    marker = "TAB-2-EXPORT-SHA256="
+    digest_pos = text.index(marker)
+    section_start = text.rfind("10.5 Geschlossene Positionen", 0, digest_pos)
+    payload = text[section_start:digest_pos]
+    payload = payload.rstrip() + (
+        "\n    Ticker: CCC | Einstiegsdatum: 03.08.2026 | Status: Verkauft"
+        "\n- Ticker: DDD | Einstiegsdatum: 04.08.2026 | Status: Gestoppt\n"
+    )
+    export_lines = [line.rstrip() for line in payload.splitlines()]
+    while export_lines and not export_lines[0].strip():
+        export_lines.pop(0)
+    while export_lines and not export_lines[-1].strip():
+        export_lines.pop()
+    digest = hashlib.sha256("\n".join(export_lines).encode("utf-8")).hexdigest()
+    text = text[:section_start] + payload + marker + digest + text[digest_pos + len(marker) + 64:]
+
+    errors = gate.validate_report(text)
+    assert any("Tab-2-Zählung widerspricht" in e for e in errors), errors
+    assert any("Tab-2-Quellzeilennummer fehlt" in e for e in errors), errors
+

@@ -739,3 +739,27 @@ def test_name_normalizer_repairs_legacy_wrappers_inside_structured_provenance_fi
     assert "HTTP 200" in result
     assert "Zeitzone=UTC-05:00" in result
     assert "Ereignis-/Freigabeprüfung: NICHT_FINAL" in result
+
+
+def test_event_finality_audit_replaces_stale_previous_run_finding():
+    stale = (
+        "### 3. Ereignisradar\n"
+        "Aktueller Termin ist jetzt durch die offizielle Quelle bestätigt.\n"
+        "Ereignis-/Freigabeprüfung: Name nicht aufgelöst (NICHT_FINAL) – "
+        "Ereignis ohne verifizierte Quelle\n"
+        "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"
+    )
+
+    cleared = production._trading_radar_ereignis_freigabepruefung_aktualisieren(
+        stale, []
+    )
+    assert "Ereignis-/Freigabeprüfung:" not in cleared
+    assert "Aktueller Termin ist jetzt durch die offizielle Quelle bestätigt." in cleared
+
+    refreshed = production._trading_radar_ereignis_freigabepruefung_aktualisieren(
+        stale, ["Ereignis ohne verifizierte Quelle"]
+    )
+    assert refreshed.count("Ereignis-/Freigabeprüfung:") == 1
+    assert "NICHT_FINAL – Ereignis ohne verifizierte Quelle" in refreshed
+    assert "Name nicht aufgelöst (NICHT_FINAL)" not in refreshed
+
