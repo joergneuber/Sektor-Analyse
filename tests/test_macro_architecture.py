@@ -27,6 +27,69 @@ def _assert(condition, message):
         raise AssertionError(message)
 
 
+
+
+def _valid_eci_lines(period="2026-Q3", status="REAL", retrieved_at="2026-12-01T21:00:00+00:00"):
+    release_dt = m._eci_release_datetime(period)
+    data_date = m._eci_reference_date(period)
+    status_line = (
+        f"ECI-STATUS: STATUS={status} | TIER=1 | FREQUENZ=QUARTERLY | BEZUGSPERIODE={period} "
+        f"| VEROEFFENTLICHUNGSDATUM={release_dt.isoformat(timespec='seconds')} "
+        f"| DATENSTICHTAG={data_date.isoformat()} | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH "
+        f"| ABRUFZEITPUNKT={retrieved_at} "
+        f"| REVISIONSPRUEFUNG=AKTUELL | WORKER_GROUP=CIVILIAN | INDUSTRY=ALL_WORKERS "
+        f"| OCCUPATION=ALL_WORKERS | SUBCELL=ALL_WORKERS | SOURCE=BLS API V1 "
+        f"| RELEASEKALENDER_VERIFIZIERT_BIS={m.ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH}"
+    )
+    sample_values = {
+        "CIS1010000000000Q": 0.8,
+        "CIS1020000000000Q": 0.7,
+        "CIS1030000000000Q": 0.9,
+        "CIU1010000000000A": 3.4,
+        "CIU1020000000000A": 3.1,
+        "CIU1030000000000A": 3.9,
+    }
+    lines = [status_line]
+    for label, meta in m.ECI_REQUIRED_SERIES.items():
+        lines.append(
+            f"{label}: {sample_values[meta['series_id']]:.1f}% | UNIT=% "
+            f"| SERIES_ID={meta['series_id']} | SA={meta['seasonal']} "
+            f"| HORIZONT={meta['horizon']} | ESTIMATE={meta['estimate']} "
+            f"| MEASURE={meta['measure']} | FREQUENZ=QUARTERLY "
+            f"| BEZUGSPERIODE={period} "
+            f"| VEROEFFENTLICHUNGSDATUM={release_dt.isoformat(timespec='seconds')} "
+            f"| DATENSTICHTAG={data_date.isoformat()} | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH "
+            f"| ABRUFZEITPUNKT={retrieved_at} "
+            f"| STATUS={status} | SOURCE=BLS API V1"
+        )
+    lines.append("ECI-REVISIONEN: KEINE SEIT LETZTEM ABRUF")
+    return lines
+
+
+def _eci_test_payload(period="2026-Q3", values=None):
+    values = values or {
+        "CIS1010000000000Q": 0.8,
+        "CIS1020000000000Q": 0.7,
+        "CIS1030000000000Q": 0.9,
+        "CIU1010000000000A": 3.4,
+        "CIU1020000000000A": 3.1,
+        "CIU1030000000000A": 3.9,
+    }
+    year, quarter = period.split("-Q")
+    api_period = f"Q0{quarter}"
+    series = []
+    for series_id, value in values.items():
+        series.append({
+            "seriesID": series_id,
+            "data": [
+                {"year": year, "period": api_period, "value": str(value), "footnotes": []},
+                {"year": year, "period": "M09", "value": "999.0", "footnotes": []},
+            ],
+        })
+    # Official BLS API V1/V2 response shape: Results is a list of blocks.
+    return {"status": "REQUEST_SUCCEEDED", "Results": [{"series": series}]}
+
+
 def test_parser_real_format():
     lines = [
         "Core CPI: 336.7890 | Datenstand=2026-08-01 | STATUS=REAL | SOURCE=FRED CPILFESL | YOY=+2.70% | YOY_VORJAHRESMONAT=2025-08-01 | YOY_STATUS=CALCULATED",
@@ -122,6 +185,7 @@ def test_gate_rules():
         "ISM Services PMI: 55.4 | Datenmonat=2026-08",
         "S&P 500: 6460.26 | Datenstand=2026-09-03",
     ]
+    base.extend(_valid_eci_lines())
     gate, missing, quality, secondary = m.data_quality_gate(base)
     _assert(gate == "FREIGEGEBEN", "Complete Tier-1 should open gate")
     _assert(quality in {"VOLLSTAENDIG", "EINGESCHRAENKT"}, "Tier-1 completeness must not block the gate")
@@ -154,6 +218,7 @@ def test_gdelt_gkg_fallback_degrades_quality_without_blocking_gate():
         "ISM Services PMI: 55.4 | STATUS=REAL",
         "S&P 500: 6460.26 | STATUS=REAL",
     ]
+    lines.extend(_valid_eci_lines())
     for label in ("Nahost", "China/Taiwan", "Russland/Ukraine", "Handel/Sanktionen", "Lieferketten/Schifffahrt"):
         lines.append(
             f"{label}: THEMEN_TREFFER_24H_SAMPLE=10 | STATUS=REAL_PUBLIC_SECONDARY | "
@@ -178,6 +243,7 @@ def test_kobalt_secondary_provenance_is_valid_without_warning():
         "S&P 500: 6460.26 | STATUS=REAL",
         "LME Kobalt: 43250.00 | Datenstand=2026-09-09 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=MetalsMarket LME Cash Settlements | DATENTYP=LME_CASH_SETTLEMENT_PUBLIC",
     ]
+    lines.extend(_valid_eci_lines())
     # Other GDELT clusters are deliberately omitted to ensure missing-context
     # handling is independent of the cobalt provenance check.
     gate, _, quality, secondary = m.data_quality_gate(lines)
@@ -311,6 +377,7 @@ def test_gdelt_quality_gap_is_visible_but_does_not_block_gate():
         "Nahost: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT",
         "China/Taiwan: ARTIKEL_24H=20 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=GDELT DOC 2.0",
     ]
+    lines.extend(_valid_eci_lines())
     gate, missing, quality, secondary = m.data_quality_gate(lines)
     _assert(gate == "FREIGEGEBEN", "GDELT context gap must not block Tier-1 macro gate")
     _assert(quality == "EINGESCHRAENKT", "GDELT context gap must degrade data quality")
@@ -627,9 +694,6 @@ def main():
     print(f"MACRO_ARCHITECTURE_TESTS: {len(tests)}/{len(tests)} PASS")
 
 
-if __name__ == "__main__":
-    main()
-
 def test_gemini_uses_concrete_gdelt_articles_when_present_and_never_invents_them():
     source = (ROOT / "gemini_auswertung.py").read_text(encoding="utf-8")
     required = (
@@ -912,3 +976,594 @@ def test_us10y_cache_write_rejects_untrusted_source_and_records_instrument_metad
     _assert(entry["instrument"] == "US10Y_NOMINAL", "DGS10 instrument identity missing in cache")
     _assert(entry["unit"] == "%", "DGS10 unit missing in cache")
     _assert(bool(entry.get("retrieved_at")), "DGS10 cache retrieval timestamp missing")
+
+
+
+def test_eci_parser_accepts_quarters_and_never_monthly_periods():
+    parsed = m._parse_eci_api_response(_eci_test_payload(), 2021, 2026)
+    _assert(len(parsed) == 6, "ECI parser did not return all six official series")
+    for meta in m.ECI_REQUIRED_SERIES.values():
+        values = parsed[meta["series_id"]]
+        _assert("2026-Q3" in values, f"ECI Q3 missing for {meta['series_id']}")
+        _assert("2026-M09" not in values, "Monthly observation was converted into a quarter")
+    _assert(parsed["CIS1010000000000Q"]["2026-Q3"] == 0.8, "ECI SA value parsing failed")
+    dict_shape = _eci_test_payload()
+    dict_shape["Results"] = {"series": dict_shape["Results"][0]["series"]}
+    parsed_dict_shape = m._parse_eci_api_response(dict_shape, 2021, 2026)
+    _assert(m._eci_parsed_complete(parsed_dict_shape, "2026-Q3"),
+            "ECI parser lost compatibility with object-wrapped Results shape")
+
+
+def test_eci_parser_rejects_missing_invalid_and_duplicate_required_observations():
+    payload = _eci_test_payload()
+    payload["Results"][0]["series"] = [
+        item for item in payload["Results"][0]["series"]
+        if item["seriesID"] != "CIU1030000000000A"
+    ]
+    parsed = m._parse_eci_api_response(payload, 2021, 2026)
+    _assert(not m._eci_parsed_complete(parsed, "2026-Q3"), "Missing ECI series was accepted")
+
+    payload = _eci_test_payload()
+    target = next(item for item in payload["Results"][0]["series"] if item["seriesID"] == "CIS1010000000000Q")
+    target["data"][0]["value"] = "-"
+    parsed = m._parse_eci_api_response(payload, 2021, 2026)
+    _assert(not m._eci_parsed_complete(parsed, "2026-Q3"), "Invalid ECI value was accepted")
+
+    payload = _eci_test_payload()
+    target = next(item for item in payload["Results"][0]["series"] if item["seriesID"] == "CIS1010000000000Q")
+    target["data"].append(dict(target["data"][0]))
+    parsed = m._parse_eci_api_response(payload, 2021, 2026)
+    _assert("CIS1010000000000Q" not in parsed, "Duplicate quarter was accepted")
+
+    payload = _eci_test_payload("2026-Q3")
+    for item in payload["Results"][0]["series"]:
+        item["data"].append({
+            "year": "2026", "period": "Q04", "value": "99.0", "footnotes": []
+        })
+    parsed = m._parse_eci_api_response(payload, 2021, 2026)
+    _assert(not m._eci_parsed_complete(parsed, "2026-Q3"),
+            "Unreleased future quarter was accepted")
+
+
+def test_eci_reference_date_is_the_bls_pay_period_including_the_12th():
+    _assert(m._eci_reference_date("2026-Q3") == dt.date(2026, 9, 12),
+            "ECI data reference date is not the pay period including September 12")
+    _assert(m._eci_reference_date("2026-Q4") == dt.date(2026, 12, 12),
+            "ECI Q4 reference date is incorrect")
+
+
+def test_eci_release_schedule_observes_exact_release_time_and_quarter_lag():
+    utc = dt.timezone.utc
+    before_q3 = dt.datetime(2026, 10, 30, 12, 29, tzinfo=utc)
+    at_q3 = dt.datetime(2026, 10, 30, 12, 30, tzinfo=utc)
+    _assert(m._eci_latest_released_period(before_q3)[0] == "2026-Q2", "Q3 became available before BLS release time")
+    _assert(m._eci_latest_released_period(at_q3)[0] == "2026-Q3", "Q3 not activated at BLS release time")
+
+    before_q4 = dt.datetime(2027, 1, 29, 13, 29, tzinfo=utc)
+    at_q4 = dt.datetime(2027, 1, 29, 13, 30, tzinfo=utc)
+    _assert(m._eci_latest_released_period(before_q4)[0] == "2026-Q3", "Q4 became available before release time")
+    _assert(m._eci_latest_released_period(at_q4)[0] == "2026-Q4", "Q4 not activated at BLS release time")
+
+
+def test_eci_snapshot_emits_all_four_time_dimensions_and_persists_cache():
+    import tempfile
+    original_fetch = m._eci_fetch_api_data
+    try:
+        m._eci_fetch_api_data = lambda start_year, end_year, expected: (
+            m._parse_eci_api_response(_eci_test_payload(expected), start_year, end_year),
+            m.BLS_API_V1_URL,
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "eci_cache.json"
+            now = dt.datetime(2026, 12, 1, 21, 0, tzinfo=dt.timezone.utc)
+            lines = m.eci_snapshot(now=now, cache_path=cache_path)
+            _assert(cache_path.exists(), "ECI cache was not written")
+            _assert("ECI-STATUS: STATUS=REAL" in lines[0], "Live ECI status not labeled REAL")
+            expected_fields = (
+                "BEZUGSPERIODE=2026-Q3",
+                "VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00",
+                "DATENSTICHTAG=2026-09-12",
+                "REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH",
+                "ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00",
+                "FREQUENZ=QUARTERLY",
+            )
+            for label in m.ECI_REQUIRED_SERIES:
+                line = next(item for item in lines if item.startswith(label + ":"))
+                for field in expected_fields:
+                    _assert(field in line, f"{label} lacks time dimension {field}")
+            gate_lines = [
+                "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+                "US 2Y Treasury: 4.39 | STATUS=REAL",
+                "US 10Y Treasury: 4.79 | STATUS=REAL",
+                "Core CPI: 336.789 | STATUS=REAL",
+                "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+                "Arbeitslosenquote: 4.1 | STATUS=REAL",
+                "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+                "ISM Services PMI: 55.4 | STATUS=REAL",
+                "S&P 500: 6460.26 | STATUS=REAL",
+            ] + lines
+            gate, missing, quality, secondary = m.data_quality_gate(gate_lines)
+            _assert(gate == "FREIGEGEBEN", f"Complete live ECI did not open Tier-1 gate: {missing}")
+            _assert(quality == "EINGESCHRAENKT", "First ECI snapshot must expose missing revision baseline")
+            _assert(any("ECI REVISIONEN" in item for item in secondary), "First-run revision limitation not visible")
+    finally:
+        m._eci_fetch_api_data = original_fetch
+
+
+def test_eci_cache_is_never_reported_as_fresh_and_old_quarter_blocks_after_release():
+    import tempfile
+    original_fetch = m._eci_fetch_api_data
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "eci_cache.json"
+            m._eci_fetch_api_data = lambda start_year, end_year, expected: (
+                m._parse_eci_api_response(_eci_test_payload(expected), start_year, end_year),
+                m.BLS_API_V1_URL,
+            )
+            first_now = dt.datetime(2026, 12, 1, 21, 0, tzinfo=dt.timezone.utc)
+            first_lines = m.eci_snapshot(now=first_now, cache_path=cache_path)
+            _assert("STATUS=REAL" in first_lines[0], "Initial live ECI data missing")
+
+            m._eci_fetch_api_data = lambda *_args: (None, None)
+            cached_now = dt.datetime(2026, 12, 2, 21, 0, tzinfo=dt.timezone.utc)
+            cached_lines = m.eci_snapshot(now=cached_now, cache_path=cache_path)
+            _assert("ECI-STATUS: STATUS=REAL_CACHED" in cached_lines[0], "Cache fallback was not labeled REAL_CACHED")
+            _assert("ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00" in cached_lines[0], "Original retrieval time was overwritten")
+            _assert("CACHE_GELESEN_AM=2026-12-02T21:00:00+00:00" in cached_lines[0], "Cache read time missing")
+            gate_lines = [
+                "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+                "US 2Y Treasury: 4.39 | STATUS=REAL",
+                "US 10Y Treasury: 4.79 | STATUS=REAL",
+                "Core CPI: 336.789 | STATUS=REAL",
+                "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+                "Arbeitslosenquote: 4.1 | STATUS=REAL",
+                "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+                "ISM Services PMI: 55.4 | STATUS=REAL",
+                "S&P 500: 6460.26 | STATUS=REAL",
+            ] + cached_lines
+            gate, _, quality, secondary = m.data_quality_gate(gate_lines)
+            _assert(gate == "FREIGEGEBEN", "Current-quarter valid cache should remain usable")
+            _assert(quality == "EINGESCHRAENKT", "Cached ECI must degrade data quality")
+            _assert(any("ECI TIER-1 (CACHE" in item for item in secondary), "Cached ECI warning missing")
+
+            after_q4_release = dt.datetime(2027, 1, 29, 13, 30, tzinfo=dt.timezone.utc)
+            stale_lines = m.eci_snapshot(now=after_q4_release, cache_path=cache_path)
+            _assert("NICHT VERFUEGBAR" in stale_lines[0], "Old Q3 cache passed after Q4 release")
+            stale_gate_lines = gate_lines[:9] + stale_lines
+            stale_gate, missing, _, _ = m.data_quality_gate(stale_gate_lines)
+            _assert(stale_gate == "GESPERRT", "Stale ECI cache did not block Tier-1 gate")
+            _assert(any(label.startswith("ECI ") for label in missing), "Stale ECI gap not listed as Tier-1")
+    finally:
+        m._eci_fetch_api_data = original_fetch
+
+
+def test_eci_revision_detection_distinguishes_sa_revisions_and_nsa_corrections():
+    old = {}
+    new = {}
+    for meta in m.ECI_REQUIRED_SERIES.values():
+        sid = meta["series_id"]
+        old[sid] = {"2025-Q3": 3.0, "2026-Q3": 3.1}
+        new[sid] = {"2025-Q3": 3.0, "2026-Q3": 3.1}
+    new["CIS1010000000000Q"]["2025-Q3"] = 2.9
+    new["CIU1010000000000A"]["2025-Q3"] = 3.2
+    previous_cache = {"version": m.ECI_CACHE_VERSION, "source": m.BLS_API_V1_URL, "series": old}
+    events, comparable = m._eci_detect_revisions(
+        previous_cache, new, "2026-12-01T21:00:00+00:00"
+    )
+    _assert(comparable, "Existing ECI cache was not compared")
+    _assert(len(events) == 2, "Expected two changed historical observations")
+    types = {event["type"] for event in events}
+    _assert(types == {"SA_SEASONAL_REVISION", "NSA_SOURCE_CORRECTION"}, "SA/NSA revision classification incorrect")
+
+
+def test_eci_tier1_gate_blocks_missing_or_malformed_required_data():
+    base = [
+        "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+        "US 2Y Treasury: 4.39 | STATUS=REAL",
+        "US 10Y Treasury: 4.79 | STATUS=REAL",
+        "Core CPI: 336.789 | STATUS=REAL",
+        "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+        "Arbeitslosenquote: 4.1 | STATUS=REAL",
+        "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+        "ISM Services PMI: 55.4 | STATUS=REAL",
+        "S&P 500: 6460.26 | STATUS=REAL",
+    ]
+    valid_eci = _valid_eci_lines()
+    missing_one = base + [line for line in valid_eci if not line.startswith("ECI Gesamtverguetung SA (3M):")]
+    gate, missing, _, _ = m.data_quality_gate(missing_one)
+    _assert(gate == "GESPERRT", "Missing ECI mandatory observation did not block Tier-1")
+    _assert("ECI Gesamtverguetung SA (3M)" in missing, "Missing ECI series not listed as Tier-1 gap")
+
+    malformed = list(valid_eci)
+    target_index = next(i for i, line in enumerate(malformed) if line.startswith("ECI Gesamtverguetung SA (3M):"))
+    malformed[target_index] = malformed[target_index].replace("FREQUENZ=QUARTERLY", "FREQUENZ=MONTHLY")
+    gate, missing, _, _ = m.data_quality_gate(base + malformed)
+    _assert(gate == "GESPERRT", "Malformed ECI frequency passed Tier-1 gate")
+    _assert("ECI Gesamtverguetung SA (3M)" in missing, "Malformed ECI frequency not listed")
+
+    malformed = list(valid_eci)
+    target_index = next(i for i, line in enumerate(malformed) if line.startswith("ECI Sozialleistungen NSA (12M):"))
+    malformed[target_index] = malformed[target_index].replace(
+        "VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00",
+        "VEROEFFENTLICHUNGSDATUM=2026-10-31T08:30:00-04:00",
+    )
+    gate, missing, _, _ = m.data_quality_gate(base + malformed)
+    _assert(gate == "GESPERRT", "Incorrect ECI publication date passed Tier-1 gate")
+    _assert("ECI Sozialleistungen NSA (12M)" in missing, "Incorrect ECI release date not listed")
+
+    malformed = list(valid_eci)
+    target_index = next(i for i, line in enumerate(malformed) if line.startswith("ECI Loehne und Gehaelter SA (3M):"))
+    malformed[target_index] = malformed[target_index].replace("UNIT=%", "UNIT=INDEX")
+    gate, missing, _, _ = m.data_quality_gate(base + malformed)
+    _assert(gate == "GESPERRT", "Incorrect ECI unit passed Tier-1 gate")
+    _assert("ECI Loehne und Gehaelter SA (3M)" in missing, "Incorrect ECI unit not listed")
+
+
+def test_eci_incomplete_or_corrupt_cache_fails_closed():
+    import json
+    import tempfile
+    original_fetch = m._eci_fetch_api_data
+    try:
+        m._eci_fetch_api_data = lambda *_args: (None, None)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache_path = Path(temp_dir) / "eci_cache.json"
+            now = dt.datetime(2026, 12, 2, 21, 0, tzinfo=dt.timezone.utc)
+            complete = {
+                "version": m.ECI_CACHE_VERSION,
+                "latest_period": "2026-Q3",
+                "release_date": "2026-10-30",
+                "retrieved_at": "2026-12-01T21:00:00+00:00",
+                "source": m.BLS_API_V1_URL,
+                "series": {},
+            }
+            for meta in m.ECI_REQUIRED_SERIES.values():
+                complete["series"][meta["series_id"]] = {"2026-Q3": 1.0}
+            incomplete = dict(complete)
+            incomplete["series"] = dict(complete["series"])
+            incomplete["series"].pop("CIU1030000000000A")
+            cache_path.write_text(json.dumps(incomplete), encoding="utf-8")
+            lines = m.eci_snapshot(now=now, cache_path=cache_path)
+            _assert("NICHT VERFUEGBAR" in lines[0], "Incomplete ECI cache was accepted")
+
+            cache_path.write_text("{ this is not valid json", encoding="utf-8")
+            lines = m.eci_snapshot(now=now, cache_path=cache_path)
+            _assert("NICHT VERFUEGBAR" in lines[0], "Corrupt ECI cache was accepted")
+    finally:
+        m._eci_fetch_api_data = original_fetch
+
+
+
+def test_eci_gate_rejects_mixed_status_source_and_duplicate_rows():
+    lines = _valid_eci_lines()
+    labels = list(m.ECI_REQUIRED_SERIES)
+    first_label = labels[0]
+    target_index = next(i for i, line in enumerate(lines) if line.startswith(first_label + ":"))
+
+    mixed_status = list(lines)
+    mixed_status[target_index] = mixed_status[target_index].replace(
+        "STATUS=REAL | SOURCE=BLS API V1",
+        "STATUS=REAL_CACHED | SOURCE=BLS API V1 (Cache)",
+    )
+    gate_lines = [
+        "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+        "US 2Y Treasury: 4.39 | STATUS=REAL",
+        "US 10Y Treasury: 4.79 | STATUS=REAL",
+        "Core CPI: 336.789 | STATUS=REAL",
+        "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+        "Arbeitslosenquote: 4.1 | STATUS=REAL",
+        "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+        "ISM Services PMI: 55.4 | STATUS=REAL",
+        "S&P 500: 6460.26 | STATUS=REAL",
+    ]
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + mixed_status)
+    _assert(gate == "GESPERRT" and first_label in missing,
+            "Mixed REAL/REAL_CACHED ECI lines were accepted")
+
+    mixed_source = list(lines)
+    mixed_source[target_index] = mixed_source[target_index].replace(
+        "SOURCE=BLS API V1", "SOURCE=BLS API V2"
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + mixed_source)
+    _assert(gate == "GESPERRT" and first_label in missing,
+            "Mixed ECI source labels were accepted")
+
+    duplicated = list(lines) + [lines[target_index]]
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + duplicated)
+    _assert(gate == "GESPERRT" and first_label in missing,
+            "Duplicate mandatory ECI detail rows were accepted")
+
+    duplicate_header = list(lines) + [lines[0]]
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + duplicate_header)
+    _assert(gate == "GESPERRT" and "ECI-STATUS / QUARTALSMETADATEN" in missing,
+            "Duplicate ECI status headers were accepted")
+
+
+def test_eci_gate_rejects_pre_release_and_future_retrieval_timestamps():
+    lines = _valid_eci_lines()
+    label = next(iter(m.ECI_REQUIRED_SERIES))
+    target_index = next(i for i, line in enumerate(lines) if line.startswith(label + ":"))
+    gate_lines = [
+        "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+        "US 2Y Treasury: 4.39 | STATUS=REAL",
+        "US 10Y Treasury: 4.79 | STATUS=REAL",
+        "Core CPI: 336.789 | STATUS=REAL",
+        "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+        "Arbeitslosenquote: 4.1 | STATUS=REAL",
+        "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+        "ISM Services PMI: 55.4 | STATUS=REAL",
+        "S&P 500: 6460.26 | STATUS=REAL",
+    ]
+    before_release = list(lines)
+    before_release[target_index] = before_release[target_index].replace(
+        "ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00",
+        "ABRUFZEITPUNKT=2026-10-30T12:29:00+00:00",
+    )
+    before_release[0] = before_release[0].replace(
+        "ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00",
+        "ABRUFZEITPUNKT=2026-10-30T12:29:00+00:00",
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + before_release)
+    _assert(gate == "GESPERRT" and label in missing,
+            "Pre-release retrieval time was accepted")
+
+    future_timestamp = list(lines)
+    future_timestamp[target_index] = future_timestamp[target_index].replace(
+        "ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00",
+        "ABRUFZEITPUNKT=2099-12-01T21:00:00+00:00",
+    )
+    future_timestamp[0] = future_timestamp[0].replace(
+        "ABRUFZEITPUNKT=2026-12-01T21:00:00+00:00",
+        "ABRUFZEITPUNKT=2099-12-01T21:00:00+00:00",
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + future_timestamp)
+    _assert(gate == "GESPERRT" and label in missing,
+            "Future retrieval timestamp was accepted")
+
+def test_eci_gate_rejects_duplicate_provenance_fields():
+    lines = _valid_eci_lines()
+    label = next(iter(m.ECI_REQUIRED_SERIES))
+    target_index = next(i for i, line in enumerate(lines) if line.startswith(label + ":"))
+    gate_lines = [
+        "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+        "US 2Y Treasury: 4.39 | STATUS=REAL",
+        "US 10Y Treasury: 4.79 | STATUS=REAL",
+        "Core CPI: 336.789 | STATUS=REAL",
+        "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+        "Arbeitslosenquote: 4.1 | STATUS=REAL",
+        "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+        "ISM Services PMI: 55.4 | STATUS=REAL",
+        "S&P 500: 6460.26 | STATUS=REAL",
+    ]
+
+    duplicate_detail_status = list(lines)
+    duplicate_detail_status[target_index] = duplicate_detail_status[target_index].replace(
+        "STATUS=REAL | SOURCE=BLS API V1",
+        "STATUS=REAL | STATUS=REAL_CACHED | SOURCE=BLS API V1",
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + duplicate_detail_status)
+    _assert(gate == "GESPERRT" and label in missing,
+            "Duplicate contradictory ECI row status was accepted")
+
+    duplicate_detail_source = list(lines)
+    duplicate_detail_source[target_index] = duplicate_detail_source[target_index].replace(
+        "SOURCE=BLS API V1", "SOURCE=BLS API V1 | SOURCE=BLS API V2"
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + duplicate_detail_source)
+    _assert(gate == "GESPERRT" and label in missing,
+            "Duplicate ECI row source was accepted")
+
+    duplicate_header_status = list(lines)
+    duplicate_header_status[0] = duplicate_header_status[0].replace(
+        "STATUS=REAL | TIER=1",
+        "STATUS=REAL | STATUS=REAL_CACHED | TIER=1",
+    )
+    gate, missing, _, _ = m.data_quality_gate(gate_lines + duplicate_header_status)
+    _assert(gate == "GESPERRT" and "ECI-STATUS / QUARTALSMETADATEN" in missing,
+            "Duplicate contradictory ECI summary status was accepted")
+
+
+def test_eci_gate_rejects_metadata_values_with_untrusted_suffixes():
+    lines = _valid_eci_lines()
+    label = next(iter(m.ECI_REQUIRED_SERIES))
+    target_index = next(i for i, line in enumerate(lines) if line.startswith(label + ":"))
+    gate_lines = [
+        "Fed Funds Effective Rate: 3.63 | STATUS=REAL",
+        "US 2Y Treasury: 4.39 | STATUS=REAL",
+        "US 10Y Treasury: 4.79 | STATUS=REAL",
+        "Core CPI: 336.789 | STATUS=REAL",
+        "NFP / Nonfarm Payrolls: 158858 | STATUS=REAL",
+        "Arbeitslosenquote: 4.1 | STATUS=REAL",
+        "ISM Manufacturing PMI: 55.6 | STATUS=REAL",
+        "ISM Services PMI: 55.4 | STATUS=REAL",
+        "S&P 500: 6460.26 | STATUS=REAL",
+    ]
+
+    for field, replacement in (
+        ("SERIES_ID=CIS1010000000000Q", "SERIES_ID=CIS1010000000000Q_CORRUPT"),
+        ("SA=SA", "SA=SA_CORRUPT"),
+        ("HORIZONT=3M", "HORIZONT=3M_CORRUPT"),
+        ("UNIT=%", "UNIT=%_CORRUPT"),
+        ("FREQUENZ=QUARTERLY", "FREQUENZ=QUARTERLY_CORRUPT"),
+    ):
+        malformed = list(lines)
+        malformed[target_index] = malformed[target_index].replace(field, replacement)
+        gate, missing, _, _ = m.data_quality_gate(gate_lines + malformed)
+        _assert(gate == "GESPERRT" and label in missing,
+                f"Malformed ECI field value was accepted: {replacement}")
+
+
+def test_eci_release_schedule_fails_closed_at_exact_coverage_boundary():
+    last_period = m.ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH
+    last_release = m._eci_release_datetime(last_period).astimezone(dt.timezone.utc)
+    boundary = last_release + dt.timedelta(days=m.ECI_RELEASE_SCHEDULE_MAX_GAP_DAYS)
+    before_boundary = boundary - dt.timedelta(seconds=1)
+
+    period_before, _ = m._eci_latest_released_period(before_boundary)
+    _assert(period_before == last_period,
+            "Verified release schedule was rejected before its maximum coverage age")
+
+    period_at_boundary, release_at_boundary = m._eci_latest_released_period(boundary)
+    _assert(period_at_boundary is None and release_at_boundary is None,
+            "Unverified future quarter did not fail closed at the exact coverage boundary")
+
+
+def test_eci_methodology_change_is_flagged_from_q4_2026():
+    import tempfile
+    original_fetch = m._eci_fetch_api_data
+    try:
+        m._eci_fetch_api_data = lambda start_year, end_year, expected: (
+            m._parse_eci_api_response(_eci_test_payload(expected), start_year, end_year),
+            m.BLS_API_V1_URL,
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            now = dt.datetime(2027, 1, 29, 13, 30, tzinfo=dt.timezone.utc)
+            lines = m.eci_snapshot(now=now, cache_path=Path(temp_dir) / "eci_cache.json")
+            _assert("BEZUGSPERIODE=2026-Q4" in lines[0], "Q4 2026 not selected after release")
+            _assert("METHODENHINWEIS=" in lines[0], "BLS ECI methodology change not surfaced")
+    finally:
+        m._eci_fetch_api_data = original_fetch
+
+
+def test_nfp_adp_sources_and_cache_paths_remain_unchanged():
+    import hashlib
+    import inspect
+    _assert(m.FRED_SERIES["NFP / Nonfarm Payrolls"] == "PAYEMS", "NFP source changed")
+    _assert(m.FRED_SERIES["ADP Employment Change"] == "ADPMNUSNERSA", "ADP source changed")
+    _assert(m.NFP_CACHE_FILE.name == "nfp_cache.json", "NFP cache path changed")
+    _assert(m.ADP_CACHE_FILE.name == "adp_cache.json", "ADP cache path changed")
+    nfp_hash = hashlib.sha256(inspect.getsource(m.nfp_snapshot).encode()).hexdigest()
+    adp_hash = hashlib.sha256(inspect.getsource(m.adp_snapshot).encode()).hexdigest()
+    _assert(nfp_hash == "0c8037e449610aafe2acb32aedfa85b2701b0c30475601ce3e7b94c796a2e396",
+            "NFP function body changed during B7")
+    _assert(adp_hash == "11dc30f12986e56576a2d09095200ea35262a1dac146672617b074ea5222166f",
+            "ADP function body changed during B7")
+
+
+def test_eci_is_integrated_into_macro_package_before_authoritative_gate():
+    source = (ROOT / "makro_szenario.py").read_text(encoding="utf-8")
+    _assert("lines.extend(eci_snapshot())" in source, "ECI snapshot is not in the macro briefing")
+    _assert(source.index("lines.extend(eci_snapshot())") < source.index("gate, missing, data_quality, secondary_missing = data_quality_gate(lines)"),
+            "ECI snapshot is added after the authoritative gate")
+    _assert("ECI TIER-1" in source, "ECI Tier-1 cache status is not visible")
+
+
+
+
+def test_eci_public_api_v1_is_used_without_a_paid_or_new_secret():
+    import os
+    original_post = m.requests.post
+    old_key = os.environ.pop(m.BLS_API_KEY_ENV, None)
+    captured = {}
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return _eci_test_payload()
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return FakeResponse()
+    try:
+        m.requests.post = fake_post
+        parsed, source = m._eci_fetch_api_data(2021, 2026, "2026-Q3")
+        _assert(source == m.BLS_API_V1_URL, "ECI did not use the free BLS API V1 path")
+        _assert(m._eci_parsed_complete(parsed, "2026-Q3"), "BLS V1 ECI fixture did not parse")
+        payload = captured.get("json", {})
+        expected_ids = [meta["series_id"] for meta in m.ECI_REQUIRED_SERIES.values()]
+        _assert(payload.get("seriesid") == expected_ids, "BLS request did not include all six mandatory series")
+        _assert(payload.get("startyear") == "2021" and payload.get("endyear") == "2026",
+                "BLS request did not cover the five-year revision window")
+        _assert("registrationkey" not in payload, "BLS V1 unexpectedly requires a key")
+        _assert(captured.get("timeout") == 12, "BLS request timeout missing")
+    finally:
+        m.requests.post = original_post
+        if old_key is not None:
+            os.environ[m.BLS_API_KEY_ENV] = old_key
+
+
+def test_eci_series_metadata_and_release_schedule_are_explicit():
+    _assert(len(m.ECI_REQUIRED_SERIES) == 6, "ECI mandatory core must contain six SA/NSA series")
+    estimate_codes = {
+        "Total compensation": "01",
+        "Wages and salaries": "02",
+        "Total benefits": "03",
+    }
+    for label, meta in m.ECI_REQUIRED_SERIES.items():
+        series_id = meta["series_id"]
+        _assert(len(series_id) == 17, f"Unexpected BLS series ID length: {label}")
+        _assert(meta["seasonal"] in ("SA", "NSA"), f"Invalid seasonal adjustment: {label}")
+        _assert(series_id[2] == ("S" if meta["seasonal"] == "SA" else "U"),
+                f"Seasonal adjustment does not match BLS series ID: {label}")
+        _assert(series_id[3] == "1", f"Ownership is not civilian workers: {label}")
+        _assert(series_id[4:6] == estimate_codes[meta["estimate"]], f"Estimate code mismatch: {label}")
+        _assert(series_id[6:10] == "0000" and series_id[10:13] == "000" and series_id[13:16] == "000",
+                f"ECI series is not the all-workers/all-occupations aggregate: {label}")
+        _assert(series_id[-1] == ("Q" if meta["seasonal"] == "SA" else "A"),
+                f"Quarterly/annual measure code mismatch: {label}")
+        _assert(meta["measure"].endswith("CURRENT_DOLLAR"), f"Current-dollar measure missing: {label}")
+    _assert(m.ECI_RELEASE_SCHEDULE["2026-Q3"] == "2026-10-30", "Q3 2026 BLS release date mismatch")
+    _assert(m.ECI_RELEASE_SCHEDULE["2026-Q4"] == "2027-01-29", "Q4 2026 BLS release date mismatch")
+
+
+def test_eci_release_schedule_fails_closed_after_verified_horizon():
+    now = dt.datetime(2028, 1, 29, 14, 0, tzinfo=dt.timezone.utc)
+    period, release = m._eci_latest_released_period(now)
+    _assert(period is None and release is None, "Expired BLS release schedule did not fail closed")
+
+
+def test_eci_cache_is_rejected_if_it_predates_annual_sa_revision_release():
+    old = {
+        "version": m.ECI_CACHE_VERSION,
+        "latest_period": "2026-Q3",
+        "release_date": "2026-10-30",
+        "retrieved_at": "2026-04-29T20:00:00+00:00",
+        "source": m.BLS_API_V1_URL,
+        "series": {},
+    }
+    for meta in m.ECI_REQUIRED_SERIES.values():
+        old["series"][meta["series_id"]] = {"2026-Q3": 1.0}
+    latest_revision = dt.datetime(2026, 4, 30, 12, 30, tzinfo=dt.timezone.utc)
+    _assert(
+        not m._eci_cache_is_current(old, "2026-Q3", latest_revision),
+        "Pre-revision ECI cache was accepted after annual SA revision release",
+    )
+
+
+
+def test_bea_gdp_snapshot_uses_latest_official_nipa_quarter_and_annualizes():
+    import pandas as pd
+    original = m._bea_real_gdp_series
+    try:
+        prior = 100.0
+        current = prior * (1.043 ** 0.25)
+        fixture = pd.DataFrame({
+            "DATE": [pd.Timestamp("2026-04-01"), pd.Timestamp("2026-07-01")],
+            "GDPC1": [prior, current],
+        })
+        m._bea_real_gdp_series = lambda: (fixture, m.BEA_NIPA_Q_URL)
+        line = m.bea_gdp_snapshot()
+        _assert("Reales BIP-Wachstum: 4.3% annualisiert" in line, "BEA GDP annualization failed")
+        _assert("Datenstand=2026-Q3" in line, "BEA GDP period did not advance to Q3")
+        _assert("DATENSTICHTAG=2026-09-30" in line, "BEA GDP quarter-end missing")
+        _assert("SOURCE=BEA NIPA Table 1.1.6" in line, "GDP primary source not official BEA NIPA")
+        _assert("ABRUFZEITPUNKT=" in line, "GDP retrieval timestamp missing")
+    finally:
+        m._bea_real_gdp_series = original
+
+
+def test_bea_gdp_snapshot_rejects_nonconsecutive_quarter_levels():
+    import pandas as pd
+    original = m._bea_real_gdp_series
+    try:
+        fixture = pd.DataFrame({
+            "DATE": [pd.Timestamp("2026-01-01"), pd.Timestamp("2026-07-01")],
+            "GDPC1": [100.0, 102.0],
+        })
+        m._bea_real_gdp_series = lambda: (fixture, m.BEA_NIPA_Q_URL)
+        line = m.bea_gdp_snapshot()
+        _assert("NICHT VERFUEGBAR" in line, "GDP growth was calculated across a missing quarter")
+    finally:
+        m._bea_real_gdp_series = original
+
+if __name__ == "__main__":
+    main()
