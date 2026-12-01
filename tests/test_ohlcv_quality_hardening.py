@@ -299,6 +299,7 @@ def test_full_history_preserves_all_sessions_but_scores_only_recent_window(monke
 
 def test_benchmark_price_lookup_does_not_skip_invalid_expected_session():
     import ast
+    import math
     import numpy as np
 
     source = (ROOT / "performance_benchmark.py").read_text(encoding="utf-8")
@@ -306,10 +307,10 @@ def test_benchmark_price_lookup_does_not_skip_invalid_expected_session():
     functions = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name in {"_price_on_or_after", "_price_on_or_before"}
+        and node.name in {"_valid_price", "_price_on_or_after", "_price_on_or_before"}
     ]
     module = ast.Module(body=functions, type_ignores=[])
-    namespace = {"pd": pd, "np": np}
+    namespace = {"pd": pd, "np": np, "math": math}
     exec(compile(module, "performance_benchmark.py", "exec"), namespace)
     series = pd.Series(
         [100.0, float("nan"), 102.0],

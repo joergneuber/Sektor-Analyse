@@ -240,6 +240,7 @@ def test_calculation_uses_short_direction_for_closed_archive_trade(monkeypatch, 
         [100.0, 105.0, 110.0],
         index=pd.DatetimeIndex([start, exit_day, today]),
     )
+    history.attrs["ohlcv_quality"] = {"quality_status": "PASS", "reason_codes": []}
     monkeypatch.setattr(benchmark, "_load_positions", lambda: pd.DataFrame([
         {
             "Ticker": "SHORT", "Name": "Short Co", "Richtung": "Short",

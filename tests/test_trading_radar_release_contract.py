@@ -139,6 +139,8 @@ class TradingRadarReleaseContractTests(unittest.TestCase):
             "AAA": pd.Series([95.0, 100.0, 105.0, 110.0], index=dates),
             "BBB": pd.Series([100.0, 102.0, 103.0, 105.0], index=dates),
         }
+        for history in histories.values():
+            history.attrs["ohlcv_quality"] = {"quality_status": "PASS", "reason_codes": []}
         with (
             patch.object(benchmark, "_load_positions", return_value=positions),
             patch.object(benchmark, "_download_close", side_effect=lambda ticker, *_: histories[ticker]),
