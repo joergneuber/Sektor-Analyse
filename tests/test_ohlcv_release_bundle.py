@@ -34,6 +34,32 @@ def test_create_verify_and_extract_bundle_round_trip(tmp_path):
     assert json.loads(target_universe.read_text())["tickers"] == ["NEW"]
 
 
+def test_create_closes_source_if_target_connection_cannot_be_opened(tmp_path, monkeypatch):
+    import ohlcv_release_bundle as bundle_module
+
+    db, universe, bundle = tmp_path / "source.sqlite", tmp_path / "universe.json", tmp_path / "out.zip"
+    _db(db)
+    _universe(universe)
+    real_connect = sqlite3.connect
+    opened = []
+
+    def fail_second_connect(*args, **kwargs):
+        if opened:
+            raise sqlite3.OperationalError("simulated target connection failure")
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(bundle_module.sqlite3, "connect", fail_second_connect)
+    with pytest.raises(sqlite3.OperationalError, match="simulated target connection failure"):
+        create_bundle(db, universe, bundle)
+
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+    assert not bundle.exists()
+
+
 def test_create_rejects_corrupt_sqlite_before_bundle_creation(tmp_path):
     db, universe, bundle = tmp_path / "bad.sqlite", tmp_path / "universe.json", tmp_path / "out.zip"
     db.write_bytes(b"not sqlite")

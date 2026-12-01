@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import sqlite3
+from threading import Lock, local
 from pathlib import Path
 
 import pandas as pd
@@ -10,7 +13,7 @@ from export_portfolio_price_history import export, read_prices, select_relevant_
 
 
 def _db(path: Path) -> None:
-    with sqlite3.connect(path) as conn:
+    with closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript("""
         CREATE TABLE instruments (ticker TEXT PRIMARY KEY, first_date TEXT, last_date TEXT, row_count INTEGER, last_update_utc TEXT, source TEXT);
         CREATE TABLE bars (ticker TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, adj_close REAL, volume REAL, source TEXT, PRIMARY KEY(ticker,date));
@@ -77,7 +80,7 @@ def test_read_only_database_connection_does_not_mutate_database(tmp_path):
     db = tmp_path / 'prices.sqlite'
     _db(db)
     with pytest.raises(sqlite3.OperationalError):
-        with sqlite3.connect(f'file:{db}?mode=ro', uri=True) as conn:
+        with closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True)) as conn, conn:
             conn.execute('DELETE FROM bars')
     rows, _ = read_prices(db, ['AAA.DE'], pd.Timestamp('2026-08-07').date(), pd.Timestamp('2026-11-26').date())
     assert len(rows) == 2
@@ -106,3 +109,102 @@ def test_position_closed_after_cutoff_is_open_at_cutoff():
     assert aaa['status_at_cutoff'] == 'OPEN_AT_CUTOFF'
     assert aaa['active_to'] == '2026-11-26'
     assert not issues
+
+
+
+def test_read_prices_closes_connection_after_success_and_database_can_be_moved(tmp_path, monkeypatch):
+    import export_portfolio_price_history as exporter
+
+    db = tmp_path / "prices.sqlite"
+    _db(db)
+    real_connect = sqlite3.connect
+    opened = []
+
+    def capture_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(exporter.sqlite3, "connect", capture_connect)
+    rows, _ = read_prices(
+        db, ["AAA.DE"], pd.Timestamp("2026-08-07").date(), pd.Timestamp("2026-11-26").date()
+    )
+    assert len(rows) == 2
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+    moved = tmp_path / "prices-moved.sqlite"
+    db.replace(moved)
+    assert moved.is_file()
+    moved.unlink()
+    assert not moved.exists()
+
+
+def test_read_prices_closes_connection_when_schema_validation_raises(tmp_path, monkeypatch):
+    import export_portfolio_price_history as exporter
+
+    db = tmp_path / "incomplete.sqlite"
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute("CREATE TABLE unrelated (value INTEGER)")
+
+    real_connect = sqlite3.connect
+    opened = []
+
+    def capture_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(exporter.sqlite3, "connect", capture_connect)
+    with pytest.raises(RuntimeError, match="Schema unvollständig"):
+        read_prices(db, ["AAA.DE"], pd.Timestamp("2026-08-07").date(), pd.Timestamp("2026-11-26").date())
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        opened[0].execute("SELECT 1")
+
+
+def test_read_prices_empty_ticker_list_returns_without_opening_connection(tmp_path, monkeypatch):
+    import export_portfolio_price_history as exporter
+
+    db = tmp_path / "empty.sqlite"
+    db.touch()
+
+    def unexpected_connect(*args, **kwargs):
+        raise AssertionError("Bei leerer Tickerliste darf keine Verbindung geöffnet werden")
+
+    monkeypatch.setattr(exporter.sqlite3, "connect", unexpected_connect)
+    assert read_prices(db, [], pd.Timestamp("2026-08-07").date(), pd.Timestamp("2026-11-26").date()) == ([], [])
+
+
+def test_read_prices_supports_repeated_parallel_calls_without_open_handles(tmp_path, monkeypatch):
+    import export_portfolio_price_history as exporter
+
+    db = tmp_path / "prices.sqlite"
+    _db(db)
+    real_connect = sqlite3.connect
+    thread_state = local()
+    opened = []
+    opened_lock = Lock()
+
+    def capture_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        thread_state.connection = connection
+        with opened_lock:
+            opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(exporter.sqlite3, "connect", capture_connect)
+    args = (db, ["AAA.DE"], pd.Timestamp("2026-08-07").date(), pd.Timestamp("2026-11-26").date())
+
+    def read_and_assert_closed(_):
+        result = read_prices(*args)
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            thread_state.connection.execute("SELECT 1")
+        return result
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(read_and_assert_closed, range(8)))
+
+    assert all(len(rows) == 2 for rows, _ in results)
+    assert len(opened) == 8

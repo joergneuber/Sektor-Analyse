@@ -1346,7 +1346,7 @@ def test_sync_open_positions_refreshes_only_open_tickers_missing_last_completed_
         "Low": [99.0] * len(old_index), "Close": [101.0] * len(old_index),
         "Adj Close": [101.0] * len(old_index), "Volume": [1000.0] * len(old_index),
     }, index=old_index)
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         ho._upsert_frames(conn, {"AAA.DE": old_frame})
 
     refreshed_index = old_index.append(pd.DatetimeIndex(["2026-11-27"]))
