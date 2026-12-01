@@ -161,6 +161,36 @@ STOP_PUFFER = 0.98  # 2% Puffer unter dem juengsten Verlaufstief
 # ZUSATZ-BAUSTEIN: RSI-Divergenz mit Frische-Pruefung
 # ---------------------------------------------------------------------------
 
+
+def _letzter_kontiguierlicher_ohlcv_abschnitt(data):
+    """Begrenzt Berechnungen auf den lueckenfreien OHLCV-Abschnitt seit dem letzten Ausschluss.
+
+    Fehlende erwartete Sessions bleiben als NaN-Zeilen erhalten und werden
+    weder komprimiert noch als Nullbewegung interpretiert. Volume ist nur dann
+    Teil der Kontiguitaetspruefung, wenn echte Volumenwerte vorliegen; damit
+    bleiben volumenlose Instrumente weiterhin preisanalysierbar.
+    """
+    if data is None or data.empty:
+        return data
+    required = [column for column in ("Open", "High", "Low", "Close") if column in data.columns]
+    if len(required) != 4:
+        return data.iloc[0:0].copy()
+    numeric = data[required].apply(pd.to_numeric, errors="coerce")
+    valid = np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1)
+    if "Volume" in data.columns:
+        raw_volume = data["Volume"]
+        # Eine komplett fehlende Volumenspalte bleibt fuer volumenlose
+        # Instrumente zulaessig. Vorhandene, aber nicht numerische Werte
+        # duerfen dagegen nicht faelschlich als "kein Volumen verfuegbar"
+        # behandelt werden.
+        if raw_volume.notna().any():
+            volume = pd.to_numeric(raw_volume, errors="coerce")
+            valid &= np.isfinite(volume.to_numpy(dtype=float))
+    invalid_positions = np.flatnonzero(~valid)
+    start = int(invalid_positions[-1] + 1) if len(invalid_positions) else 0
+    return data.iloc[start:].copy()
+
+
 def check_rsi_divergence_recent(data, fenster_tage=DIVERGENZ_FENSTER_TAGE):
     """BODEN-Bedingung (C.1) - GEAENDERT 28.07.2026: die bullische RSI-
     Divergenz muss nicht mehr in denselben 5 Tagen wie der Kumo-Ausbruch
@@ -175,6 +205,10 @@ def check_rsi_divergence_recent(data, fenster_tage=DIVERGENZ_FENSTER_TAGE):
     # Etwas Vorlauf vor dem Fenster mitnehmen, damit argrelextrema am linken
     # Rand echte lokale Minima erkennen kann (order=5 braucht Nachbarn).
     df = data.tail(fenster_tage + 15)
+    if not {"Close", "RSI"}.issubset(df.columns) or not np.isfinite(
+        df[["Close", "RSI"]].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    ).all():
+        return False
     ilocs_min = argrelextrema(df['Close'].values, np.less_equal, order=5)[0]
 
     if len(ilocs_min) < 2:
@@ -359,7 +393,9 @@ def get_swing_highs_above(data, entry, lookback=120, order=5, max_n=3):
     fenster = data.iloc[-lookback:] if len(data) > lookback else data.copy()
     if len(fenster) < 10:
         return []
-    highs = fenster['High'].values
+    highs = pd.to_numeric(fenster['High'], errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(highs).all():
+        return []
     idx_swings = argrelextrema(highs, np.greater_equal, order=order)[0]
     kandidaten = sorted(
         {round(float(highs[i]), 4) for i in idx_swings if pd.notna(highs[i]) and highs[i] > entry}
@@ -567,7 +603,8 @@ def _pruefe_trendwende(ticker, sektor, markt, data, bench_close=None,
     Absicht: "im unteren Bereich der Jahresspanne, aber nicht weggelaufen".
     Bei None gilt unveraendert die Prozent-Regel (Aktien - dort liefert sie
     taeglich ~80 Kandidaten und funktioniert)."""
-    if len(data) < 60:
+    data = _letzter_kontiguierlicher_ohlcv_abschnitt(data)
+    if data is None or len(data) < 60:
         return None, "zu_wenig_daten"
 
     data = _indikatoren_berechnen(data)

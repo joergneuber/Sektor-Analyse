@@ -767,6 +767,36 @@ dax_aktien = {
     ],
 }
 
+
+def _letzter_kontiguierlicher_ohlcv_abschnitt(data):
+    """Begrenzt Berechnungen auf den lueckenfreien OHLCV-Abschnitt seit dem letzten Ausschluss.
+
+    Fehlende erwartete Sessions bleiben als NaN-Zeilen erhalten und werden
+    weder komprimiert noch als Nullbewegung interpretiert. Volume ist nur dann
+    Teil der Kontiguitaetspruefung, wenn echte Volumenwerte vorliegen; damit
+    bleiben volumenlose Instrumente weiterhin preisanalysierbar.
+    """
+    if data is None or data.empty:
+        return data
+    required = [column for column in ("Open", "High", "Low", "Close") if column in data.columns]
+    if len(required) != 4:
+        return data.iloc[0:0].copy()
+    numeric = data[required].apply(pd.to_numeric, errors="coerce")
+    valid = np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1)
+    if "Volume" in data.columns:
+        raw_volume = data["Volume"]
+        # Eine komplett fehlende Volumenspalte bleibt fuer volumenlose
+        # Instrumente zulaessig. Vorhandene, aber nicht numerische Werte
+        # duerfen dagegen nicht faelschlich als "kein Volumen verfuegbar"
+        # behandelt werden.
+        if raw_volume.notna().any():
+            volume = pd.to_numeric(raw_volume, errors="coerce")
+            valid &= np.isfinite(volume.to_numpy(dtype=float))
+    invalid_positions = np.flatnonzero(~valid)
+    start = int(invalid_positions[-1] + 1) if len(invalid_positions) else 0
+    return data.iloc[start:].copy()
+
+
 def berechne_indikatoren(df):
     # 1. MultiIndex entfernen (wichtig für yfinance-Struktur)
     if isinstance(df.columns, pd.MultiIndex):
@@ -2793,6 +2823,10 @@ def check_rsi_divergence(data):
     """Prüft auf RSI-Divergenz in den letzten 40 Tagen."""
     # Wir schauen auf die letzten 40 Tage für die Minima/Maxima
     df = data.tail(40)
+    if not {"Close", "RSI"}.issubset(df.columns) or not np.isfinite(
+        df[["Close", "RSI"]].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    ).all():
+        return None
     
     # Lokale Extrema finden (order=5 bedeutet: min 5 Kerzen Abstand für einen Peak)
     ilocs_min = argrelextrema(df['Close'].values, np.less_equal, order=5)[0]
@@ -2890,6 +2924,9 @@ def check_trendline_breakout(data, lookback=120, order=5, touch_tolerance=0.01, 
     # damit die Linie nicht durch den möglichen Ausbruch selbst verzerrt wird
     suchbereich = fenster.iloc[:-3]
     if len(suchbereich) < 10:
+        return False, None
+    required = ["High", "Close"]
+    if not np.isfinite(suchbereich[required].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)).all():
         return False, None
 
     highs = suchbereich['High'].values
@@ -3062,6 +3099,8 @@ def get_fib_levels(data, lookback=60, order=5):
     alte, robuste Verhalten zurueck (rohes Hoch/Tief des Fensters) - lieber
     ein grobes Ergebnis als gar keins."""
     recent_data = data.iloc[-lookback:]
+    if not np.isfinite(recent_data[["High", "Low"]].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)).all():
+        return None, None
     highs = recent_data['High'].values
     lows = recent_data['Low'].values
 
@@ -3381,6 +3420,13 @@ def analyze_a_setup(ticker, sektor, spy_close=None, data=None, collect_hebeltrad
             funnel_zaehle("keine_kursdaten")
             return None
        
+        # B51: Indikatoren/Struktur duerfen keine internen OHLCV-Luecken
+        # ueberbruecken. Die Quality-Gate-Policy bleibt unveraendert.
+        data = _letzter_kontiguierlicher_ohlcv_abschnitt(data)
+        if data is None or data.empty:
+            funnel_zaehle("zu_wenig_daten")
+            return None
+
         # Vor der Berechnung des RSI:
         if len(data) < 15: # Puffer für 14 Perioden + 1
             print(f"Zu wenig Daten für {ticker}: {len(data)} Zeilen")
@@ -3805,6 +3851,12 @@ def analyze_a_setup_eu(ticker, sektor, eu_bench_close=None, data=None, collect_h
         data = data[data.index >= stichtag]
         if data.empty:
             funnel_zaehle("keine_kursdaten")
+            return None
+
+        # B51: keine Indikator-/Strukturberechnung ueber interne OHLCV-Luecken.
+        data = _letzter_kontiguierlicher_ohlcv_abschnitt(data)
+        if data is None or data.empty:
+            funnel_zaehle("zu_wenig_daten")
             return None
 
         # yfinance liefert bereits 'Close','High','Low','Open','Volume'; NaN-

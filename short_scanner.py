@@ -385,6 +385,36 @@ def fetch_eu_batch(ticker_liste):
 # INDIKATOREN (identisch zum Trendwende-Scanner)
 # ---------------------------------------------------------------------------
 
+
+def _letzter_kontiguierlicher_ohlcv_abschnitt(data):
+    """Begrenzt Berechnungen auf den lueckenfreien OHLCV-Abschnitt seit dem letzten Ausschluss.
+
+    Fehlende erwartete Sessions bleiben als NaN-Zeilen erhalten und werden
+    weder komprimiert noch als Nullbewegung interpretiert. Volume ist nur dann
+    Teil der Kontiguitaetspruefung, wenn echte Volumenwerte vorliegen; damit
+    bleiben volumenlose Instrumente weiterhin preisanalysierbar.
+    """
+    if data is None or data.empty:
+        return data
+    required = [column for column in ("Open", "High", "Low", "Close") if column in data.columns]
+    if len(required) != 4:
+        return data.iloc[0:0].copy()
+    numeric = data[required].apply(pd.to_numeric, errors="coerce")
+    valid = np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1)
+    if "Volume" in data.columns:
+        raw_volume = data["Volume"]
+        # Eine komplett fehlende Volumenspalte bleibt fuer volumenlose
+        # Instrumente zulaessig. Vorhandene, aber nicht numerische Werte
+        # duerfen dagegen nicht faelschlich als "kein Volumen verfuegbar"
+        # behandelt werden.
+        if raw_volume.notna().any():
+            volume = pd.to_numeric(raw_volume, errors="coerce")
+            valid &= np.isfinite(volume.to_numpy(dtype=float))
+    invalid_positions = np.flatnonzero(~valid)
+    start = int(invalid_positions[-1] + 1) if len(invalid_positions) else 0
+    return data.iloc[start:].copy()
+
+
 def _indikatoren_berechnen(data):
     data['EMA8'] = data['Close'].ewm(span=8, adjust=False).mean()
     data['EMA20'] = data['Close'].ewm(span=20, adjust=False).mean()
@@ -470,6 +500,8 @@ def check_pullback_zone_short(data, ticker=None, require_volume=True):
             print(f"DEBUG-SHORT-PULLBACK: {ticker} -> InZone: False (Grund: Volumen zu duenn ({vol_ratio_heute:.2f}x < 0.7))")
         return False
     pullback_highs = data['High'].tail(20).to_numpy(dtype=float)
+    if not np.isfinite(pullback_highs).all():
+        return False
     ilocs_max = argrelextrema(
         pullback_highs, np.greater_equal, order=3
     )[0]
@@ -524,6 +556,11 @@ def berechne_atr14(data):
     low = pd.to_numeric(data["Low"], errors="coerce")
     close = pd.to_numeric(data["Close"], errors="coerce")
     previous_close = close.shift(1)
+    required_ohlc = pd.concat([high, low, close], axis=1)
+    if not np.isfinite(required_ohlc.to_numpy(dtype=float)).all():
+        return None
+    if not np.isfinite(previous_close.iloc[1:].to_numpy(dtype=float)).all():
+        return None
     true_range = pd.concat(
         [
             high - low,
@@ -629,6 +666,11 @@ def get_fib_levels_short(data):
     UNTERHALB des aktuellen Kurses, gleiche Basis (Hoch/Tief der letzten 60
     Tage)."""
     recent_data = data.iloc[-60:]
+    required = ["High", "Low"]
+    if len(recent_data) < 60 or not np.isfinite(
+        recent_data[required].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    ).all():
+        return None, None
     swing_high = recent_data['High'].max()
     swing_low = recent_data['Low'].min()
     span = swing_high - swing_low
@@ -646,7 +688,9 @@ def get_swing_lows_below(data, entry, lookback=120, order=5, max_n=3):
     fenster = data.iloc[-lookback:] if len(data) > lookback else data.copy()
     if len(fenster) < 10:
         return []
-    lows = fenster['Low'].values
+    lows = pd.to_numeric(fenster['Low'], errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(lows).all():
+        return []
     idx_swings = argrelextrema(lows, np.less_equal, order=order)[0]
     idx_swings = idx_swings[
         (idx_swings >= order) & (idx_swings < len(lows) - order)
@@ -833,7 +877,8 @@ def _pruefe_short_setup(ticker, sektor, markt, data, bench_close=None, require_v
     nicht die Bewertung einzelner Kandidaten. Short-Setups erhalten keine
     Buchstabennote.
     """
-    if len(data) < 60:
+    data = _letzter_kontiguierlicher_ohlcv_abschnitt(data)
+    if data is None or len(data) < 60:
         return None, "zu_wenig_daten"
 
     # Namensaufloesung VORGEZOGEN (BUGFIX 31.07.2026, Nutzerwunsch: Beinahe-
