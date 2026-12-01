@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from io import StringIO, BytesIO
 from urllib.parse import parse_qs, urlsplit
 
@@ -162,6 +163,59 @@ BLS_API_V2_URL = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 BLS_API_V1_URL = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
 BLS_API_KEY_ENV = "BLS_API_KEY"
 
+# ECI ist eine eigenstaendige Quartalsreihe. Die offiziellen BLS-Serien werden
+# nicht durch den bestehenden Monatsparser geleitet.
+ECI_CACHE_VERSION = 1
+ECI_REVISION_WINDOW_YEARS = 5
+ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH = "2027-Q3"
+# Offizieller BLS-Releasekalender, Stand 01.12.2026. Alle Zeiten 08:30 ET.
+# Der Lauf sperrt fail-closed, sobald dieser Kalender nicht mehr ausreicht.
+ECI_RELEASE_SCHEDULE = {
+    "2026-Q1": "2026-04-30",
+    "2026-Q2": "2026-07-31",
+    "2026-Q3": "2026-10-30",
+    "2026-Q4": "2027-01-29",
+    "2027-Q1": "2027-04-30",
+    "2027-Q2": "2027-07-30",
+    "2027-Q3": "2027-10-29",
+}
+ECI_RELEASE_SCHEDULE_MAX_GAP_DAYS = 91
+ECI_METHOD_CHANGE_PERIOD = "2026-Q4"
+ECI_METHOD_CHANGE_TEXT = (
+    "BLS-Methodenwechsel: neue 2025-Fixed-Employment-Weights; "
+    "Workers' Compensation nicht mehr Bestandteil des ECI"
+)
+ECI_REQUIRED_SERIES = {
+    "ECI Gesamtverguetung SA (3M)": {
+        "series_id": "CIS1010000000000Q", "seasonal": "SA", "horizon": "3M",
+        "estimate": "Total compensation", "measure": "3M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+    "ECI Loehne und Gehaelter SA (3M)": {
+        "series_id": "CIS1020000000000Q", "seasonal": "SA", "horizon": "3M",
+        "estimate": "Wages and salaries", "measure": "3M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+    "ECI Sozialleistungen SA (3M)": {
+        "series_id": "CIS1030000000000Q", "seasonal": "SA", "horizon": "3M",
+        "estimate": "Total benefits", "measure": "3M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+    "ECI Gesamtverguetung NSA (12M)": {
+        "series_id": "CIU1010000000000A", "seasonal": "NSA", "horizon": "12M",
+        "estimate": "Total compensation", "measure": "12M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+    "ECI Loehne und Gehaelter NSA (12M)": {
+        "series_id": "CIU1020000000000A", "seasonal": "NSA", "horizon": "12M",
+        "estimate": "Wages and salaries", "measure": "12M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+    "ECI Sozialleistungen NSA (12M)": {
+        "series_id": "CIU1030000000000A", "seasonal": "NSA", "horizon": "12M",
+        "estimate": "Total benefits", "measure": "12M_PERCENT_CHANGE_CURRENT_DOLLAR",
+    },
+}
+ECI_SA_SERIES_IDS = {
+    meta["series_id"] for meta in ECI_REQUIRED_SERIES.values()
+    if meta["seasonal"] == "SA"
+}
+
 MACRO_CACHE_DIR = Path(os.environ.get("NMM_MACRO_CACHE_DIR", ".macro_cache"))
 MACRO_CACHE_FILE = MACRO_CACHE_DIR / "macro_cache.json"
 ADP_CACHE_FILE = MACRO_CACHE_DIR / "adp_cache.json"
@@ -174,6 +228,7 @@ GEO_NEWS_CACHE_FILE = MACRO_CACHE_DIR / "geo_news_cache.json"
 GEO_NEWS_CACHE_MAX_AGE_HOURS = 24
 GEO_NEWS_TIMEOUT = 15
 NFP_CACHE_FILE = MACRO_CACHE_DIR / "nfp_cache.json"
+ECI_CACHE_FILE = MACRO_CACHE_DIR / "eci_cache.json"
 FRED_TIMEOUT = float(os.environ.get("NMM_FRED_TIMEOUT_SECONDS", "8"))
 US10Y_HTTP_MAX_ATTEMPTS = 3
 US10Y_HTTP_RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
@@ -1049,6 +1104,611 @@ def _parse_bls_api_response(payload, series_id, start_year, end_year):
     return pd.DataFrame(rows, columns=["DATE", series_id]).sort_values("DATE")
 
 
+
+def _eci_period_end(period):
+    """Gibt fuer eine explizite Quartalsperiode den letzten Kalendertag zurueck."""
+    match = re.fullmatch(r"(\d{4})-Q([1-4])", str(period or "").strip())
+    if not match:
+        return None
+    year, quarter = int(match.group(1)), int(match.group(2))
+    month = quarter * 3
+    return dt.date(year, month, calendar.monthrange(year, month)[1])
+
+
+def _eci_reference_date(period):
+    """BLS-ECI-Referenz: Pay period, das den 12. des Quartalsendmonats enthaelt."""
+    match = re.fullmatch(r"(\d{4})-Q([1-4])", str(period or "").strip())
+    if not match:
+        return None
+    year, quarter = int(match.group(1)), int(match.group(2))
+    return dt.date(year, quarter * 3, 12)
+
+
+def _eci_release_datetime(period):
+    """Offizieller BLS-Releasezeitpunkt fuer eine bekannte ECI-Quartalsperiode."""
+    release_date = ECI_RELEASE_SCHEDULE.get(str(period))
+    if not release_date:
+        return None
+    try:
+        date_value = dt.date.fromisoformat(release_date)
+        return dt.datetime.combine(
+            date_value,
+            dt.time(8, 30),
+            tzinfo=ZoneInfo("America/New_York"),
+        )
+    except Exception:
+        return None
+
+
+def _eci_latest_released_period(now=None):
+    """Letztes laut verifiziertem BLS-Kalender bereits veroeffentlichtes Quartal."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    now_utc = now.astimezone(dt.timezone.utc)
+
+    schedule = []
+    for period in ECI_RELEASE_SCHEDULE:
+        release_dt = _eci_release_datetime(period)
+        if release_dt is not None:
+            schedule.append((period, release_dt))
+    if not schedule:
+        return None, None
+
+    last_known_release = max(item[1] for item in schedule).astimezone(dt.timezone.utc)
+    if now_utc >= last_known_release + dt.timedelta(days=ECI_RELEASE_SCHEDULE_MAX_GAP_DAYS):
+        return None, None
+
+    released = [
+        (period, release_dt)
+        for period, release_dt in schedule
+        if release_dt.astimezone(dt.timezone.utc) <= now_utc
+    ]
+    if not released:
+        return None, None
+    return max(released, key=lambda item: item[1])
+
+
+def _eci_latest_revision_release(now=None):
+    """Letzter bereits erfolgter Q1-Release, mit dem die SA-Historie revidiert wird."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    now_utc = now.astimezone(dt.timezone.utc)
+    q1_releases = []
+    for period in ECI_RELEASE_SCHEDULE:
+        if period.endswith("-Q1"):
+            release_dt = _eci_release_datetime(period)
+            if release_dt and release_dt.astimezone(dt.timezone.utc) <= now_utc:
+                q1_releases.append(release_dt)
+    return max(q1_releases).astimezone(dt.timezone.utc) if q1_releases else None
+
+
+def _parse_eci_api_response(payload, start_year, end_year):
+    """Parst ausschliesslich offizielle BLS-ECI-Quartalsperioden Q01-Q04."""
+    if not isinstance(payload, dict) or payload.get("status") != "REQUEST_SUCCEEDED":
+        return {}
+    results = payload.get("Results")
+    if isinstance(results, dict):
+        series_items = results.get("series", [])
+    elif isinstance(results, list):
+        # Official BLS API V1/V2 examples wrap the series list in a Results array.
+        series_items = []
+        for result_block in results:
+            if isinstance(result_block, dict) and isinstance(result_block.get("series"), list):
+                series_items.extend(result_block["series"])
+    else:
+        series_items = []
+    if not isinstance(series_items, list):
+        return {}
+
+    parsed = {}
+    for meta in ECI_REQUIRED_SERIES.values():
+        series_id = meta["series_id"]
+        matches = [
+            item for item in series_items
+            if isinstance(item, dict) and item.get("seriesID") == series_id
+        ]
+        if len(matches) != 1:
+            continue
+
+        values = {}
+        duplicate_period = False
+        for observation in matches[0].get("data", []):
+            if not isinstance(observation, dict):
+                continue
+            period_code = str(observation.get("period", "")).strip()
+            period_match = re.fullmatch(r"Q0([1-4])", period_code)
+            if not period_match:
+                # Insbesondere M01-M12 werden nicht konvertiert/interpoliert.
+                continue
+            try:
+                year = int(str(observation.get("year", "")).strip())
+            except Exception:
+                continue
+            if not start_year <= year <= end_year:
+                continue
+            period_key = f"{year}-Q{int(period_match.group(1))}"
+            value = _clean_num(observation.get("value"))
+            if value is None or not math.isfinite(float(value)):
+                continue
+            if period_key in values:
+                duplicate_period = True
+                break
+            values[period_key] = float(value)
+
+        if values and not duplicate_period:
+            parsed[series_id] = values
+    return parsed
+
+
+def _eci_parsed_complete(parsed, expected_period):
+    if not isinstance(parsed, dict):
+        return False
+    for meta in ECI_REQUIRED_SERIES.values():
+        values = parsed.get(meta["series_id"])
+        if not isinstance(values, dict):
+            return False
+        # A future quarter is never accepted before its official release.
+        if any(str(period) > str(expected_period) for period in values):
+            return False
+        value = values.get(expected_period)
+        if value is None:
+            return False
+        try:
+            if not math.isfinite(float(value)):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _eci_fetch_api_data(start_year, end_year, expected_period):
+    """Ruft alle sechs Pflichtserien gemeinsam ueber die kostenlose BLS Public API ab."""
+    series_ids = [meta["series_id"] for meta in ECI_REQUIRED_SERIES.values()]
+    api_key = os.environ.get(BLS_API_KEY_ENV, "").strip()
+    endpoints = []
+    if api_key:
+        endpoints.append((
+            BLS_API_V2_URL,
+            {
+                "seriesid": series_ids,
+                "startyear": str(start_year),
+                "endyear": str(end_year),
+                "registrationkey": api_key,
+            },
+        ))
+    endpoints.append((
+        BLS_API_V1_URL,
+        {
+            "seriesid": series_ids,
+            "startyear": str(start_year),
+            "endyear": str(end_year),
+        },
+    ))
+
+    for url, payload in endpoints:
+        try:
+            response = requests.post(
+                url,
+                json=payload,
+                timeout=12,
+                headers={**REQUEST_HEADERS, "Content-type": "application/json"},
+            )
+            response.raise_for_status()
+            parsed = _parse_eci_api_response(response.json(), start_year, end_year)
+            if _eci_parsed_complete(parsed, expected_period):
+                return parsed, url
+            print(
+                "WARNUNG: BLS-ECI-Antwort unvollstaendig/ungueltig "
+                f"({url}; erwartete Periode {expected_period})."
+            )
+        except Exception as exc:
+            print(f"WARNUNG: BLS-ECI-Abruf ueber {url} fehlgeschlagen: {type(exc).__name__}: {exc}")
+    return None, None
+
+
+def _eci_cache_load(cache_path=None):
+    path = Path(cache_path) if cache_path is not None else ECI_CACHE_FILE
+    if not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            cache = json.load(handle)
+        if not isinstance(cache, dict) or cache.get("version") != ECI_CACHE_VERSION:
+            return None
+        return cache
+    except Exception as exc:
+        print(f"WARNUNG: ECI-Cache nicht lesbar: {exc}")
+        return None
+
+
+def _eci_cache_save(cache, cache_path=None):
+    path = Path(cache_path) if cache_path is not None else ECI_CACHE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(cache, handle, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    temporary.replace(path)
+
+
+def _eci_cache_is_current(cache, expected_period, latest_revision_release):
+    if not isinstance(cache, dict) or cache.get("version") != ECI_CACHE_VERSION:
+        return False
+    if cache.get("latest_period") != expected_period:
+        return False
+    if cache.get("release_date") != ECI_RELEASE_SCHEDULE.get(expected_period):
+        return False
+    source = str(cache.get("source", ""))
+    if not (source.startswith(BLS_API_V1_URL) or source.startswith(BLS_API_V2_URL)):
+        return False
+    retrieved_raw = cache.get("retrieved_at")
+    try:
+        retrieved = dt.datetime.fromisoformat(str(retrieved_raw).replace("Z", "+00:00"))
+        if retrieved.tzinfo is None:
+            return False
+        retrieved = retrieved.astimezone(dt.timezone.utc)
+    except Exception:
+        return False
+    if latest_revision_release is None or retrieved < latest_revision_release:
+        return False
+    return _eci_parsed_complete(cache.get("series"), expected_period)
+
+
+def _eci_detect_revisions(previous_cache, current_series, retrieved_at):
+    """Vergleicht ueberlappende Historie; SA-Aenderungen sind saisonale Revisionen."""
+    if not isinstance(previous_cache, dict) or previous_cache.get("version") != ECI_CACHE_VERSION:
+        return [], False
+    previous_source = str(previous_cache.get("source", ""))
+    if not (previous_source.startswith(BLS_API_V1_URL) or previous_source.startswith(BLS_API_V2_URL)):
+        return [], False
+    old_series = previous_cache.get("series", {})
+    if not isinstance(old_series, dict) or not old_series:
+        return [], False
+    if any(meta["series_id"] not in old_series for meta in ECI_REQUIRED_SERIES.values()):
+        return [], False
+
+    events = []
+    for meta in ECI_REQUIRED_SERIES.values():
+        series_id = meta["series_id"]
+        old_values = old_series.get(series_id, {})
+        new_values = current_series.get(series_id, {})
+        if not isinstance(old_values, dict) or not isinstance(new_values, dict):
+            return [], False
+        overlap = set(old_values).intersection(new_values)
+        if not overlap:
+            return [], False
+        for period in sorted(overlap):
+            try:
+                old_value = float(old_values[period])
+                new_value = float(new_values[period])
+            except Exception:
+                continue
+            if not math.isfinite(old_value) or not math.isfinite(new_value):
+                continue
+            if abs(old_value - new_value) > 1e-9:
+                events.append({
+                    "series_id": series_id,
+                    "period": period,
+                    "old_value": old_value,
+                    "new_value": new_value,
+                    "type": (
+                        "SA_SEASONAL_REVISION"
+                        if series_id in ECI_SA_SERIES_IDS
+                        else "NSA_SOURCE_CORRECTION"
+                    ),
+                    "detected_at": retrieved_at,
+                })
+    return events, True
+
+
+def _eci_unavailable_lines(reason, checked_at, expected_period=None, time_field="ABRUFVERSUCH_AM"):
+    expected = f" | ERWARTETE_BEZUGSPERIODE={expected_period}" if expected_period else ""
+    status = (
+        "ECI-STATUS: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | TIER=1 | FREQUENZ=QUARTERLY"
+        f"{expected} | REASON={reason} | {time_field}={checked_at}"
+        f" | RELEASEKALENDER_VERIFIZIERT_BIS={ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH}"
+    )
+    lines = [status]
+    for label, meta in ECI_REQUIRED_SERIES.items():
+        lines.append(
+            f"{label}: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | UNIT=% "
+            f"| SERIES_ID={meta['series_id']} | FREQUENZ=QUARTERLY"
+        )
+    lines.append(f"ECI-REVISIONEN: NICHT PRUEFBAR | REASON={reason}")
+    return lines
+
+
+def eci_snapshot(now=None, cache_path=None):
+    """Erstellt einen validierten ECI-Quartalssnapshot mit expliziter Zeitprovenienz."""
+    deterministic_now = now is not None
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    now_utc = now.astimezone(dt.timezone.utc)
+    checked_at = now_utc.isoformat(timespec="seconds")
+
+    expected_period, release_dt = _eci_latest_released_period(now_utc)
+    if not expected_period or not release_dt:
+        return _eci_unavailable_lines(
+            "RELEASE_SCHEDULE_NOT_COVERED",
+            checked_at,
+            time_field="PRUEFZEITPUNKT",
+        )
+
+    data_stichtag = _eci_reference_date(expected_period)
+    release_iso = release_dt.isoformat(timespec="seconds")
+    latest_revision_release = _eci_latest_revision_release(now_utc)
+    start_year = max(2000, now_utc.year - ECI_REVISION_WINDOW_YEARS)
+    end_year = now_utc.year
+
+    previous_cache = _eci_cache_load(cache_path)
+    parsed, source = _eci_fetch_api_data(start_year, end_year, expected_period)
+    live_valid = _eci_parsed_complete(parsed, expected_period)
+
+    if live_valid:
+        retrieved_at_dt = now_utc if deterministic_now else dt.datetime.now(dt.timezone.utc)
+        data_retrieved_at = retrieved_at_dt.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        revision_events, revision_comparable = _eci_detect_revisions(
+            previous_cache, parsed, data_retrieved_at
+        )
+        history = []
+        if isinstance(previous_cache, dict):
+            old_history = previous_cache.get("revision_history", [])
+            if isinstance(old_history, list):
+                history.extend(old_history)
+        history.extend(revision_events)
+        cache = {
+            "version": ECI_CACHE_VERSION,
+            "latest_period": expected_period,
+            "release_date": release_dt.date().isoformat(),
+            "retrieved_at": data_retrieved_at,
+            "source": source,
+            "series": parsed,
+            "revision_checked_at": data_retrieved_at,
+            "revision_check_range": f"{start_year}-{end_year}",
+            "revision_history": history[-100:],
+        }
+        try:
+            _eci_cache_save(cache, cache_path)
+        except Exception as exc:
+            print(f"WARNUNG: ECI-Cache konnte nicht gespeichert werden: {exc}")
+        status = "REAL"
+        data = parsed
+        source_label = "BLS API V2" if source == BLS_API_V2_URL else "BLS API V1"
+        cache_read_at = None
+        revision_status = "AKTUELL" if revision_comparable else "ERSTABRUF"
+    else:
+        attempt_at_dt = now_utc if deterministic_now else dt.datetime.now(dt.timezone.utc)
+        attempt_at = attempt_at_dt.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+        if _eci_cache_is_current(previous_cache, expected_period, latest_revision_release):
+            data = previous_cache["series"]
+            cached_source = str(previous_cache.get("source", ""))
+            source_version = "V2" if cached_source.startswith(BLS_API_V2_URL) else "V1"
+            source_label = f"BLS API {source_version} (Cache)"
+            data_retrieved_at = previous_cache["retrieved_at"]
+            cache_read_at = attempt_at
+            status = "REAL_CACHED"
+            revision_status = "NICHT_AKTUELL"
+            revision_events = []
+        else:
+            reason = "API_UNAVAILABLE_OR_INVALID_AND_NO_CURRENT_REVISION_SAFE_CACHE"
+            return _eci_unavailable_lines(reason, attempt_at, expected_period, time_field="ABRUFVERSUCH_AM")
+
+    method_note = ""
+    if expected_period >= ECI_METHOD_CHANGE_PERIOD:
+        method_note = f" | METHODENHINWEIS={ECI_METHOD_CHANGE_TEXT}"
+
+    status_line = (
+        f"ECI-STATUS: STATUS={status} | TIER=1 | FREQUENZ=QUARTERLY | BEZUGSPERIODE={expected_period} "
+        f"| VEROEFFENTLICHUNGSDATUM={release_iso} | DATENSTICHTAG={data_stichtag.isoformat()} "
+        f"| REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT={data_retrieved_at} | REVISIONSPRUEFUNG={revision_status} "
+        f"| WORKER_GROUP=CIVILIAN | INDUSTRY=ALL_WORKERS | OCCUPATION=ALL_WORKERS "
+        f"| SUBCELL=ALL_WORKERS | SOURCE={source_label} "
+        f"| RELEASEKALENDER_VERIFIZIERT_BIS={ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH}"
+        f"{method_note}"
+    )
+    if cache_read_at:
+        status_line += f" | CACHE_GELESEN_AM={cache_read_at}"
+
+    lines = [status_line]
+    for label, meta in ECI_REQUIRED_SERIES.items():
+        value = float(data[meta["series_id"]][expected_period])
+        line = (
+            f"{label}: {_fmt(value, 1)}% | UNIT=% | SERIES_ID={meta['series_id']} "
+            f"| SA={meta['seasonal']} | HORIZONT={meta['horizon']} "
+            f"| ESTIMATE={meta['estimate']} | MEASURE={meta['measure']} "
+            f"| FREQUENZ=QUARTERLY | BEZUGSPERIODE={expected_period} "
+            f"| VEROEFFENTLICHUNGSDATUM={release_iso} | DATENSTICHTAG={data_stichtag.isoformat()} "
+            f"| REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT={data_retrieved_at} | STATUS={status} | SOURCE={source_label}"
+        )
+        if cache_read_at:
+            line += f" | CACHE_GELESEN_AM={cache_read_at}"
+        lines.append(line)
+
+    if revision_status == "AKTUELL":
+        if revision_events:
+            descriptions = [
+                f"{item['period']} {item['series_id']} "
+                f"{_fmt(item['old_value'], 1)}->{_fmt(item['new_value'], 1)} "
+                f"({item['type']})"
+                for item in revision_events[:8]
+            ]
+            revision_line = (
+                f"ECI-REVISIONEN: {len(revision_events)} seit letztem Abruf | "
+                + "; ".join(descriptions)
+            )
+        else:
+            revision_line = "ECI-REVISIONEN: KEINE SEIT LETZTEM ABRUF"
+    elif revision_status == "ERSTABRUF":
+        revision_line = "ECI-REVISIONEN: ERSTABRUF - kein vorheriger Snapshot zum Vergleich"
+    else:
+        revision_line = "ECI-REVISIONEN: NICHT AKTUELL - Quelle nicht erreichbar; Cache verwendet"
+    lines.append(revision_line)
+    return lines
+
+
+def _eci_field_value(line, field_name):
+    """Liest genau ein Feld; doppelte/mehrdeutige Metadaten gelten als ungueltig."""
+    if not line:
+        return None
+    prefix = field_name + "="
+    matches = [
+        part.split("=", 1)[1].strip()
+        for part in line.split("|")
+        if part.strip().startswith(prefix)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _eci_gate_line_valid(line, label, expected_period, metadata, status_line=None):
+    if not line or not line.startswith(label + ":"):
+        return False
+    if "NICHT VERFUEGBAR" in line or "STATUS=UNAVAILABLE" in line:
+        return False
+    try:
+        value_raw = line.split(":", 1)[1].split("|", 1)[0].strip().rstrip("%").strip()
+        value = _clean_num(value_raw)
+        if value is None or not math.isfinite(float(value)):
+            return False
+        expected_values = {
+            "SERIES_ID": metadata["series_id"],
+            "SA": metadata["seasonal"],
+            "HORIZONT": metadata["horizon"],
+            "ESTIMATE": metadata["estimate"],
+            "MEASURE": metadata["measure"],
+            "UNIT": "%",
+            "FREQUENZ": "QUARTERLY",
+            "REFERENZDEFINITION": "PAY_PERIOD_INCLUDING_12TH",
+            "BEZUGSPERIODE": expected_period,
+        }
+        if any(_eci_field_value(line, name) != expected for name, expected in expected_values.items()):
+            return False
+
+        status_value = _eci_field_value(line, "STATUS")
+        if status_value not in {"REAL", "REAL_CACHED"}:
+            return False
+        source_value = _eci_field_value(line, "SOURCE")
+        if source_value not in {
+            "BLS API V1", "BLS API V2",
+            "BLS API V1 (Cache)", "BLS API V2 (Cache)",
+        }:
+            return False
+        if status_line:
+            # The summary line and every mandatory series line form one atomic
+            # ECI snapshot. Mixed REAL/REAL_CACHED states or different source
+            # labels must never be treated as a coherent Tier-1 observation.
+            summary_status = _eci_field_value(status_line.partition(":")[2], "STATUS")
+            detail_status = _eci_field_value(line, "STATUS")
+            if detail_status != summary_status:
+                return False
+            if _eci_field_value(line, "SOURCE") != _eci_field_value(status_line, "SOURCE"):
+                return False
+            for field_name in (
+                "BEZUGSPERIODE", "VEROEFFENTLICHUNGSDATUM",
+                "DATENSTICHTAG", "REFERENZDEFINITION", "ABRUFZEITPUNKT",
+            ):
+                if _eci_field_value(line, field_name) != _eci_field_value(status_line, field_name):
+                    return False
+        release_raw = next(
+            (part.split("=", 1)[1].strip() for part in line.split("|") if part.strip().startswith("VEROEFFENTLICHUNGSDATUM=")),
+            None,
+        )
+        data_date_raw = next(
+            (part.split("=", 1)[1].strip() for part in line.split("|") if part.strip().startswith("DATENSTICHTAG=")),
+            None,
+        )
+        retrieved_raw = next(
+            (part.split("=", 1)[1].strip() for part in line.split("|") if part.strip().startswith("ABRUFZEITPUNKT=")),
+            None,
+        )
+        expected_release = _eci_release_datetime(expected_period)
+        expected_data_date = _eci_reference_date(expected_period)
+        release_value = dt.datetime.fromisoformat(release_raw) if release_raw else None
+        retrieved_value = dt.datetime.fromisoformat(retrieved_raw.replace("Z", "+00:00")) if retrieved_raw else None
+        if not expected_release or not release_value or release_value != expected_release:
+            return False
+        if not expected_data_date or data_date_raw != expected_data_date.isoformat():
+            return False
+        if not retrieved_value or retrieved_value.tzinfo is None:
+            return False
+        # A retrieved observation cannot precede publication or claim a time
+        # in the future relative to the report's local generation date.
+        retrieved_utc = retrieved_value.astimezone(dt.timezone.utc)
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        if retrieved_utc < expected_release.astimezone(dt.timezone.utc):
+            return False
+        if retrieved_utc > now_utc + dt.timedelta(minutes=5):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _eci_status_line_valid(status_line):
+    if not status_line or not status_line.startswith("ECI-STATUS:"):
+        return False, None
+    if "NICHT VERFUEGBAR" in status_line:
+        return False, None
+
+    # The first field follows the label "ECI-STATUS:" and must be parsed
+    # separately. Every required field must occur exactly once.
+    fields_text = status_line.partition(":")[2]
+    required_fields = (
+        "STATUS", "TIER", "FREQUENZ", "BEZUGSPERIODE",
+        "VEROEFFENTLICHUNGSDATUM", "DATENSTICHTAG",
+        "REFERENZDEFINITION", "ABRUFZEITPUNKT",
+        "REVISIONSPRUEFUNG", "WORKER_GROUP", "INDUSTRY",
+        "OCCUPATION", "SUBCELL", "SOURCE",
+        "RELEASEKALENDER_VERIFIZIERT_BIS",
+    )
+    fields = {name: _eci_field_value(fields_text, name) for name in required_fields}
+    if any(value is None for value in fields.values()):
+        return False, None
+
+    if fields["STATUS"] not in {"REAL", "REAL_CACHED"}:
+        return False, None
+    if fields["TIER"] != "1" or fields["FREQUENZ"] != "QUARTERLY":
+        return False, None
+    if fields["SOURCE"] not in {
+        "BLS API V1", "BLS API V2",
+        "BLS API V1 (Cache)", "BLS API V2 (Cache)",
+    }:
+        return False, None
+    if fields["REFERENZDEFINITION"] != "PAY_PERIOD_INCLUDING_12TH":
+        return False, None
+    if (
+        fields["WORKER_GROUP"] != "CIVILIAN"
+        or fields["INDUSTRY"] != "ALL_WORKERS"
+        or fields["OCCUPATION"] != "ALL_WORKERS"
+        or fields["SUBCELL"] != "ALL_WORKERS"
+    ):
+        return False, None
+    if fields["REVISIONSPRUEFUNG"] not in {"AKTUELL", "ERSTABRUF", "NICHT_AKTUELL"}:
+        return False, None
+    if fields["RELEASEKALENDER_VERIFIZIERT_BIS"] != ECI_RELEASE_SCHEDULE_VERIFIED_THROUGH:
+        return False, None
+
+    period = fields["BEZUGSPERIODE"]
+    if not _eci_period_end(period):
+        return False, None
+    expected_release = _eci_release_datetime(period)
+    expected_data_date = _eci_reference_date(period)
+    try:
+        release_value = dt.datetime.fromisoformat(fields["VEROEFFENTLICHUNGSDATUM"])
+        retrieved_value = dt.datetime.fromisoformat(
+            fields["ABRUFZEITPUNKT"].replace("Z", "+00:00")
+        )
+    except Exception:
+        return False, None
+    if not expected_release or release_value != expected_release:
+        return False, None
+    if not expected_data_date or fields["DATENSTICHTAG"] != expected_data_date.isoformat():
+        return False, None
+    if not retrieved_value or retrieved_value.tzinfo is None:
+        return False, None
+    return True, period
+
 def _bls_series(series_id, years_back=3):
     bls_id = BLS_SERIES.get(series_id)
     if not bls_id:
@@ -1210,32 +1870,69 @@ def _fred_direct_csv_series(series_id):
     return pd.DataFrame(), None
 
 def bea_gdp_snapshot():
-    """Official BEA GDP release. Uses the published annualized QoQ growth rate.
-    This is deliberately NOT mislabeled as the GDPC1 level series.
+    """Dynamisches reales BIP-Wachstum aus der offiziellen BEA-NIPA-Quartalsdatei.
+
+    A191RX ist das reale BIP-Niveau (Table 1.1.6). Die annualisierte
+    Quartalsveraenderung wird aus zwei unmittelbar aufeinanderfolgenden
+    Quartalen berechnet; es wird kein Release-Text oder Quartal hardcodiert.
     """
-    url = "https://www.bea.gov/news/2026/gdp-advance-estimate-2nd-quarter-2026"
     try:
-        r = requests.get(url, timeout=10, headers=REQUEST_HEADERS)
-        r.raise_for_status()
-        text = re.sub(r"<[^>]+>", " ", r.text)
-        text = re.sub(r"\s+", " ", text)
-        m = re.search(
-            r"Real gross domestic product \(GDP\) increased at an annual rate of\s+"
-            r"(-?\d+(?:\.\d+)?)\s+percent in the second quarter of 2026",
-            text, flags=re.I
+        df, source = _bea_real_gdp_series()
+        if df is None or df.empty or len(df) < 2:
+            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
+
+        work = df[["DATE", "GDPC1"]].copy()
+        work["DATE"] = pd.to_datetime(work["DATE"], errors="coerce")
+        work["GDPC1"] = pd.to_numeric(work["GDPC1"], errors="coerce")
+        work = work.dropna(subset=["DATE", "GDPC1"]).sort_values("DATE")
+        if len(work) < 2:
+            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
+
+        previous = work.iloc[-2]
+        current = work.iloc[-1]
+        previous_date = pd.Timestamp(previous["DATE"])
+        current_date = pd.Timestamp(current["DATE"])
+        expected_previous_date = current_date - pd.DateOffset(months=3)
+        if (
+            current_date.day != 1
+            or previous_date.day != 1
+            or current_date.month not in (1, 4, 7, 10)
+            or previous_date.month not in (1, 4, 7, 10)
+        ):
+            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
+        previous_value = _clean_num(previous["GDPC1"])
+        current_value = _clean_num(current["GDPC1"])
+        if (
+            previous_date != expected_previous_date
+            or previous_value is None
+            or current_value is None
+            or previous_value <= 0
+            or current_value <= 0
+        ):
+            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
+
+        # BEA quarterly real GDP is seasonally adjusted at annual rates.
+        annualized_growth = ((current_value / previous_value) ** 4 - 1.0) * 100.0
+        if not math.isfinite(annualized_growth):
+            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
+
+        quarter = f"{current_date.year}-Q{((current_date.month - 1) // 3) + 1}"
+        quarter_end_month = ((current_date.month - 1) // 3 + 1) * 3
+        quarter_end = dt.date(
+            current_date.year,
+            quarter_end_month,
+            calendar.monthrange(current_date.year, quarter_end_month)[1],
         )
-        if not m:
-            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA"
-        value = _clean_num(m.group(1))
-        if value is None:
-            return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA"
+        retrieved_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         return (
-            f"Reales BIP-Wachstum: {_fmt(value,1)}% annualisiert | "
-            f"Datenstand=2026-Q2 | STATUS=REAL | SOURCE={url}"
+            f"Reales BIP-Wachstum: {_fmt(annualized_growth,1)}% annualisiert | "
+            f"Datenstand={quarter} | DATENSTICHTAG={quarter_end.isoformat()} "
+            f"| STATUS=REAL | SOURCE=BEA NIPA Table 1.1.6 (A191RX; {source or BEA_NIPA_Q_URL}) "
+            f"| ABRUFZEITPUNKT={retrieved_at}"
         )
     except Exception as exc:
-        print(f"WARNUNG: BEA GDP Release nicht verfuegbar: {exc}")
-        return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA"
+        print(f"WARNUNG: BEA NIPA GDP nicht verfuegbar: {exc}")
+        return "Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6"
 
 
 def _dbnomics_series(series_id):
@@ -6668,6 +7365,7 @@ def data_quality_gate(lines):
         "Fed Funds Effective Rate", "US 2Y Treasury", "US 10Y Treasury",
         "Core CPI", "NFP / Nonfarm Payrolls", "Arbeitslosenquote",
         "ISM Manufacturing PMI", "ISM Services PMI", "S&P 500",
+        *ECI_REQUIRED_SERIES.keys(),
     ]
     tier2_labels = [
         "PCE", "Core PCE", "Realzins 10Y TIPS", "US High Yield OAS", "Chicago Fed NFCI",
@@ -6682,6 +7380,18 @@ def data_quality_gate(lines):
         return line is None or line.startswith(label + ": NICHT VERFUEGBAR")
 
     critical_missing = [label for label in tier1_labels if missing_or_unavailable(label)]
+    eci_status_lines = [line for line in lines if line.startswith("ECI-STATUS:")]
+    eci_status_line = eci_status_lines[0] if len(eci_status_lines) == 1 else None
+    eci_status_valid, eci_expected_period = _eci_status_line_valid(eci_status_line)
+    if not eci_status_valid:
+        critical_missing.append("ECI-STATUS / QUARTALSMETADATEN")
+    else:
+        for label, metadata in ECI_REQUIRED_SERIES.items():
+            matching_lines = [item for item in lines if item.startswith(label + ":")]
+            line = matching_lines[0] if len(matching_lines) == 1 else None
+            if not _eci_gate_line_valid(line, label, eci_expected_period, metadata, eci_status_line):
+                critical_missing.append(label)
+    critical_missing = list(dict.fromkeys(critical_missing))
     tier2_missing = [label for label in tier2_labels if missing_or_unavailable(label)]
     tier3_missing = [label for label in tier3_labels if missing_or_unavailable(label)]
 
@@ -6701,6 +7411,12 @@ def data_quality_gate(lines):
                 tier2_missing.append(f"{prefix} EXTENDED: " + ", ".join(missing_components))
 
     secondary_missing = []
+    if eci_status_line and "STATUS=REAL_CACHED" in eci_status_line:
+        secondary_missing.append("ECI TIER-1 (CACHE: letzte veroeffentlichte Quartalsbeobachtung)")
+    if eci_status_line and "REVISIONSPRUEFUNG=ERSTABRUF" in eci_status_line:
+        secondary_missing.append("ECI REVISIONEN (kein vorheriger Snapshot)")
+    if eci_status_line and "REVISIONSPRUEFUNG=NICHT_AKTUELL" in eci_status_line:
+        secondary_missing.append("ECI REVISIONEN (Quelle nicht erreichbar)")
     # Geopolitische GDELT-Daten sind TIER-3-Kontext: Sie sperren das Gate nicht,
     # muessen aber als echte Datenqualitaetsabweichung sichtbar werden.
     gdelt_prefixes = ("Nahost:", "China/Taiwan:", "Russland/Ukraine:", "Handel/Sanktionen:", "Lieferketten/Schifffahrt:")
@@ -6788,6 +7504,7 @@ def main():
     ]))
     lines.append(nfp_snapshot())
     lines.append(adp_snapshot())
+    lines.extend(eci_snapshot())
     lines.append(bea_gdp_snapshot())
     lines.extend(ism_snapshot(today))
     lines.append(spglobal_services_snapshot(today))
@@ -6824,6 +7541,7 @@ def main():
     lines.append(f"KRITISCHE DATENLUECKEN: {', '.join(missing) if missing else 'KEINE'}")
     lines.append("REGEL: Bei GESPERRT darf keine Base/Bull/Bear-Prognose mit Zahlen ausgegeben werden. Die Tagesauswertung darf die bestehende regelbasierte Analyse trotzdem weiter ausgeben.")
     lines.append("CACHE-REGEL: REAL_CACHED darf nur verwendet werden, wenn der gespeicherte Originalwert innerhalb seiner definierten Datenaltersgrenze liegt. Es werden keine Werte fortgeschrieben oder geschaetzt.")
+    lines.append("ECI-CACHE-REGEL: REAL_CACHED nur bei letzter laut BLS-Releasekalender veroeffentlichter Quartalsperiode und revisionsaktuellem Snapshot; Original-Abrufzeitpunkt bleibt erhalten. Keine Monatsinterpolation, Schaetzung oder Fortschreibung.")
     lines.append("")
     lines.append("8. GEMINI-MAKRO-INTERPRETATION")
     lines.append("INTERPRETATION: DURCH GEMINI")
