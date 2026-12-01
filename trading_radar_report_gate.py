@@ -1141,6 +1141,347 @@ def _treasury_observation_has_complete_provenance(line: str) -> bool:
     return True
 
 
+def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> None:
+    """Validate the position-level completeness evidence emitted by B44."""
+    # The LIVE-BENCHMARK heading predates B44 and is present in legacy reports.
+    # Only B44-specific evidence markers opt a report into the strict contract.
+    b44_marker = re.search(
+        r"(?im)^Benchmark-(?:Vollständigkeit|Status|ok|Positionen|Position:|"
+        r"Fehlende-(?:Startpreise|Endpreise|Benchmark-Startpreise|Benchmark-Endpreise)|"
+        r"Bewertungsstichtag|Außerhalb-Bewertungszeitraum|Referenzpositionen ausgeschlossen):",
+        benchmark,
+    )
+    if not b44_marker:
+        return
+    if "LIVE-BENCHMARK vs. MSCI WORLD" not in benchmark:
+        errors.append("B44: B44-Nachweis steht außerhalb des erwarteten Live-Benchmark-Blocks.")
+        return
+
+    summary_matches = re.findall(
+        r"(?im)^Benchmark-Vollständigkeit:\s*status=(fully|partial|failed);\s*"
+        r"expected=(\d+);\s*calculated=(\d+);\s*excluded=(\d+);\s*out_of_scope=(\d+)\s*$",
+        benchmark,
+    )
+    if len(summary_matches) != 1:
+        errors.append("B44: Benchmark-Vollständigkeitsnachweis fehlt oder ist nicht eindeutig.")
+        return
+    status, expected_raw, calculated_raw, excluded_raw, out_of_scope_raw = summary_matches[0]
+    expected, calculated, excluded, out_of_scope = map(
+        int, (expected_raw, calculated_raw, excluded_raw, out_of_scope_raw)
+    )
+    if expected != calculated + excluded:
+        errors.append("B44: expected muss exakt calculated + excluded entsprechen.")
+
+    status_lines = re.findall(r"(?im)^Benchmark-Status:\s*(fully|partial|failed)\s*$", benchmark)
+    if status_lines != [status]:
+        errors.append("B44: Benchmark-Status widerspricht dem Vollständigkeitsnachweis.")
+    ok_lines = re.findall(r"(?im)^Benchmark-ok:\s*(true|false)\s*$", benchmark)
+    expected_ok = "true" if status == "fully" else "false"
+    if ok_lines != [expected_ok]:
+        errors.append("B44: ok darf nur bei vollständig und nichtleer berechneter Datenbasis true sein.")
+
+    benchmark_start_values = re.findall(r"(?im)^Benchmark-Start:\s*(\d{4}-\d{2}-\d{2})\s*$", benchmark)
+    benchmark_start_date = None
+    if len(benchmark_start_values) != 1:
+        errors.append("B44: Benchmark-Startdatum fehlt oder ist nicht eindeutig.")
+    else:
+        try:
+            benchmark_start_date = datetime.date.fromisoformat(benchmark_start_values[0])
+        except ValueError:
+            errors.append("B44: Benchmark-Startdatum ist kein gültiges ISO-Datum.")
+
+    valuation = re.findall(r"(?im)^Benchmark-Bewertungsstichtag:\s*(\d{4}-\d{2}-\d{2})\s*$", benchmark)
+    valuation_date = None
+    if len(valuation) != 1:
+        errors.append("B44: Bewertungsstichtag fehlt oder ist nicht eindeutig.")
+    else:
+        try:
+            valuation_date = datetime.date.fromisoformat(valuation[0])
+        except ValueError:
+            errors.append("B44: Bewertungsstichtag ist kein gültiges ISO-Datum.")
+
+    if not re.search(r"(?im)^Benchmark:\s*.+\|\s*Ticker:\s*EUNL\.DE\s*$", benchmark):
+        errors.append("B44: MSCI World / EUNL.DE ist nicht eindeutig als Benchmark ausgewiesen.")
+    if not re.search(r"(?im)^Methode:\s*gleichgewichteter Trade-/Signalvergleich; arithmetischer Mittelwert", benchmark):
+        errors.append("B44: bestehende gleichgewichtete Berechnungsmethode ist nicht ausgewiesen.")
+
+    position_lines = re.findall(r"(?im)^Benchmark-Position:\s*(.+)$", benchmark)
+    records = []
+    calculated_records = []
+    identities = set()
+    source_rows = set()
+    for line in position_lines:
+        fields = {}
+        for part in line.split("; "):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            fields[key.strip()] = value.strip()
+        identity = fields.get("identity", "")
+        row_status = fields.get("status", "")
+        try:
+            source_row = int(fields.get("source_row", ""))
+            if source_row < 0 or source_row in source_rows:
+                errors.append("B44: Quellzeilenindex fehlt, ist negativ oder doppelt.")
+            source_rows.add(source_row)
+        except (TypeError, ValueError):
+            errors.append("B44: Positionsnachweis besitzt keinen gültigen Quellzeilenindex.")
+        reason = fields.get("reason", "")
+        ticker = fields.get("ticker", "")
+        if ticker.upper() == "EUNL.DE":
+            errors.append("B44: EUNL.DE darf nicht als System-Trade in den Positionsnachweisen vorkommen.")
+        if not ticker or ticker == "[ohne Ticker]":
+            if "missing_or_invalid_ticker" not in reason:
+                errors.append("B44: Position ohne Ticker benötigt einen expliziten Ausschlussgrund.")
+        if not re.fullmatch(r"[0-9a-f]{16}", identity):
+            errors.append("B44: Positionsidentität fehlt oder ist ungültig.")
+        elif identity in identities:
+            errors.append("B44: Positionsidentität ist doppelt.")
+        identities.add(identity)
+        if row_status not in {"calculated", "excluded", "out_of_scope"}:
+            errors.append("B44: Positionsstatus muss calculated, excluded oder out_of_scope sein.")
+        if row_status in {"excluded", "out_of_scope"} and (not reason or reason == "none"):
+            errors.append("B44: Ausgeschlossene/nicht erwartete Position besitzt keinen konkreten Grund.")
+        try:
+            entry_date = datetime.date.fromisoformat(fields.get("entry", ""))
+        except ValueError:
+            entry_date = None
+        try:
+            exit_date = datetime.date.fromisoformat(fields.get("exit", ""))
+        except ValueError:
+            exit_date = None
+        position_status = fields.get("position_status", "")
+        if row_status == "out_of_scope":
+            closed_before_start = (
+                "position_closed_before_benchmark_start" in reason.split(",")
+                and position_status in {"gestoppt", "verkauft"}
+                and exit_date is not None
+                and benchmark_start_date is not None
+                and exit_date < benchmark_start_date
+            )
+            future_entry = (
+                "entry_date_after_valuation_date" in reason.split(",")
+                and entry_date is not None
+                and valuation_date is not None
+                and entry_date > valuation_date
+            )
+            if not (closed_before_start or future_entry):
+                errors.append("B44: out_of_scope-Status ist nicht durch Handelszeitraum/Datumsnachweis belegt.")
+        elif row_status in {"calculated", "excluded"}:
+            if (
+                position_status in {"gestoppt", "verkauft"}
+                and exit_date is not None
+                and benchmark_start_date is not None
+                and exit_date < benchmark_start_date
+            ):
+                errors.append("B44: Vor Benchmark-Start geschlossene Position darf nicht expected sein.")
+            if entry_date is not None and valuation_date is not None and entry_date > valuation_date:
+                errors.append("B44: Zukünftige Einstiegsposition darf nicht expected sein.")
+        if row_status == "calculated":
+            if reason != "none":
+                errors.append("B44: Berechnete Position enthält gleichzeitig Ausschlussgründe.")
+            for date_key in (
+                "system_start_date", "system_end_date",
+                "benchmark_start_date", "benchmark_end_date",
+            ):
+                try:
+                    parsed = datetime.date.fromisoformat(fields.get(date_key, ""))
+                except ValueError:
+                    parsed = None
+                    errors.append(f"B44: berechnete Position ohne gültiges {date_key}.")
+                if parsed and valuation_date and parsed > valuation_date:
+                    errors.append(f"B44: {date_key} liegt nach dem Bewertungsstichtag.")
+            try:
+                sys_start = datetime.date.fromisoformat(fields["system_start_date"])
+                sys_end = datetime.date.fromisoformat(fields["system_end_date"])
+                bm_start = datetime.date.fromisoformat(fields["benchmark_start_date"])
+                bm_end = datetime.date.fromisoformat(fields["benchmark_end_date"])
+                if sys_start > sys_end or bm_start > bm_end:
+                    errors.append("B44: Kursdaten einer berechneten Position liegen nicht chronologisch.")
+                if bm_start < sys_start or bm_end > sys_end:
+                    errors.append("B44: Benchmark-Kursdatum liegt außerhalb des belegten System-Trade-Zeitraums.")
+                if entry_date is not None and benchmark_start_date is not None:
+                    earliest_system_start = max(entry_date, benchmark_start_date)
+                    if sys_start < earliest_system_start:
+                        errors.append("B44: System-Startkurs liegt vor Einstieg oder Benchmark-Start.")
+                if position_status in {"gestoppt", "verkauft"}:
+                    if exit_date is None:
+                        errors.append("B44: Berechnete geschlossene Position besitzt kein Ausstiegsdatum.")
+                    elif sys_end > exit_date:
+                        errors.append("B44: System-Endkurs liegt nach dem belegten Ausstiegsdatum.")
+            except (KeyError, ValueError):
+                pass
+            try:
+                direction = fields["direction"]
+                if direction not in {"LONG", "SHORT"}:
+                    raise ValueError("Richtung fehlt/ungültig")
+                system_quality = fields["system_quality_status"]
+                benchmark_quality = fields["benchmark_quality_status"]
+                system_quality_reasons = fields.get("system_quality_reasons", "none")
+                benchmark_quality_reasons = fields.get("benchmark_quality_reasons", "none")
+                allowed_quality = {"PASS", "PASS_WITH_EXCLUSIONS"}
+                if system_quality not in allowed_quality or benchmark_quality not in allowed_quality:
+                    raise ValueError("OHLCV-Quality-Gate nicht PASS/PASS_WITH_EXCLUSIONS")
+                if system_quality == "PASS_WITH_EXCLUSIONS" and system_quality_reasons == "none":
+                    raise ValueError("System-OHLCV-Ausnahmen ohne Reason-Codes")
+                if benchmark_quality == "PASS_WITH_EXCLUSIONS" and benchmark_quality_reasons == "none":
+                    raise ValueError("Benchmark-OHLCV-Ausnahmen ohne Reason-Codes")
+                if system_quality == "PASS" and system_quality_reasons != "none":
+                    raise ValueError("System-OHLCV-Reason-Codes widersprechen PASS")
+                if benchmark_quality == "PASS" and benchmark_quality_reasons != "none":
+                    raise ValueError("Benchmark-OHLCV-Reason-Codes widersprechen PASS")
+                prices = {
+                    key: float(fields[key]) for key in (
+                        "system_start_price", "system_end_price",
+                        "benchmark_start_price", "benchmark_end_price",
+                    )
+                }
+                returns = {
+                    key: float(fields[key]) for key in ("system_return", "benchmark_return", "delta")
+                }
+                if any(not math.isfinite(value) or value <= 0 for value in prices.values()):
+                    raise ValueError("Preis ist nicht endlich/positiv")
+                if any(not math.isfinite(value) for value in returns.values()):
+                    raise ValueError("Rendite/Delta ist nicht endlich")
+                expected_system = (
+                    (prices["system_start_price"] / prices["system_end_price"] - 1.0) * 100.0
+                    if direction == "SHORT"
+                    else (prices["system_end_price"] / prices["system_start_price"] - 1.0) * 100.0
+                )
+                expected_benchmark = (
+                    prices["benchmark_end_price"] / prices["benchmark_start_price"] - 1.0
+                ) * 100.0
+                if abs(expected_system - returns["system_return"]) > 0.0001:
+                    raise ValueError("Systemrendite stimmt nicht mit Einstieg/Ausstieg/Richtung überein")
+                if abs(expected_benchmark - returns["benchmark_return"]) > 0.0001:
+                    raise ValueError("Benchmarkrendite stimmt nicht mit EUNL.DE-Kursen überein")
+                if abs(returns["system_return"] - returns["benchmark_return"] - returns["delta"]) > 0.0001:
+                    raise ValueError("Delta stimmt nicht mit System minus Benchmark überein")
+                calculated_records.append((returns["system_return"], returns["benchmark_return"], returns["delta"]))
+            except (KeyError, ValueError, TypeError, OverflowError) as exc:
+                errors.append(f"B44: Preis-/Renditenachweis einer berechneten Position ist ungültig: {exc}")
+        if row_status == "excluded":
+            for quality_field, prefix in (
+                ("system_quality_status", "system_quality_"),
+                ("benchmark_quality_status", "benchmark_quality_"),
+            ):
+                quality_status = fields.get(quality_field, "")
+                if quality_status in {"INCOMPLETE", "UNAVAILABLE", "UNVERIFIABLE"}:
+                    if prefix + quality_status.lower() not in reason.split(","):
+                        errors.append("B44: Ausschluss wegen OHLCV-Qualitätsstatus ist nicht als konkreter Grund dokumentiert.")
+        records.append((identity, row_status, reason))
+
+    if len(position_lines) != expected + out_of_scope:
+        errors.append("B44: Anzahl der Positionsnachweise stimmt nicht mit expected + out_of_scope überein.")
+    position_summary = re.findall(
+        r"(?im)^Benchmark-Positionen:\s*expected=(\d+);\s*calculated=(\d+);\s*excluded=(\d+);\s*out_of_scope=(\d+)\s*$",
+        benchmark,
+    )
+    if len(position_summary) != 1 or tuple(map(int, position_summary[0])) != (expected, calculated, excluded, out_of_scope):
+        errors.append("B44: Positionszählung im Report widerspricht dem Vollständigkeitsnachweis.")
+    actual_calculated = sum(1 for _, row_status, _ in records if row_status == "calculated")
+    actual_excluded = sum(1 for _, row_status, _ in records if row_status == "excluded")
+    actual_out_of_scope = sum(1 for _, row_status, _ in records if row_status == "out_of_scope")
+    if (actual_calculated, actual_excluded, actual_out_of_scope) != (calculated, excluded, out_of_scope):
+        errors.append("B44: Positionsnachweise widersprechen calculated/excluded/out_of_scope.")
+    out_of_scope_lines = re.findall(r"(?im)^Benchmark-Außerhalb-Bewertungszeitraum:\s*(\d+)\s*$", benchmark)
+    if len(out_of_scope_lines) != 1 or int(out_of_scope_lines[0]) != out_of_scope:
+        errors.append("B44: Zählung der Positionen außerhalb des Bewertungszeitraums ist inkonsistent.")
+
+    expected_status = (
+        "fully" if expected > 0 and calculated == expected and excluded == 0
+        else "partial" if calculated > 0 and excluded > 0
+        else "failed"
+    )
+    if status != expected_status:
+        errors.append("B44: Status fully/partial/failed ist nicht mit der Datenbasis vereinbar.")
+
+    missing_specs = (
+        ("Benchmark-Fehlende-Startpreise", "missing_system_start_price"),
+        ("Benchmark-Fehlende-Endpreise", "missing_system_end_price"),
+        ("Benchmark-Fehlende-Benchmark-Startpreise", "missing_benchmark_start_price"),
+        ("Benchmark-Fehlende-Benchmark-Endpreise", "missing_benchmark_end_price"),
+    )
+    record_by_id = {identity: reason for identity, row_status, reason in records if row_status == "excluded"}
+    for label, reason_code in missing_specs:
+        matches = re.findall(rf"(?im)^{re.escape(label)}:\s*(KEINE|[0-9a-f,]+)\s*$", benchmark)
+        if len(matches) != 1:
+            errors.append(f"B44: Nachweis '{label}' fehlt oder ist nicht eindeutig.")
+            continue
+        listed = [] if matches[0] == "KEINE" else matches[0].split(",")
+        if len(listed) != len(set(listed)):
+            errors.append(f"B44: Nachweis '{label}' enthält doppelte Positionsidentitäten.")
+        for identity in listed:
+            if identity not in record_by_id or reason_code not in record_by_id[identity].split(","):
+                errors.append(f"B44: '{label}' nennt keine dazu passend ausgeschlossene Position.")
+        expected_missing = {
+            identity for identity, reason in record_by_id.items()
+            if reason_code in reason.split(",")
+        }
+        if set(listed) != expected_missing:
+            errors.append(f"B44: '{label}' stimmt nicht mit den positionsbezogenen Ausschlussgründen überein.")
+
+    if status == "failed":
+        if calculated_records:
+            errors.append("B44: failed-Status enthält unerwartet berechnete Positionsrenditen.")
+    else:
+        aggregate_specs = (
+            (r"(?im)^Ø System-Performance:\s*([+-]?\d+(?:[,.]\d+)?)\s*%", 0),
+            (r"(?im)^Ø MSCI-World-Performance im jeweils gleichen Zeitraum:\s*([+-]?\d+(?:[,.]\d+)?)\s*%", 1),
+            (r"(?im)^Out-/Underperformance:\s*([+-]?\d+(?:[,.]\d+)?)\s*%", 2),
+        )
+        if len(calculated_records) != calculated:
+            errors.append("B44: Anzahl der rechnerisch geprüften Positionen stimmt nicht mit calculated überein.")
+        for pattern, column in aggregate_specs:
+            matches = re.findall(pattern, benchmark)
+            if len(matches) != 1 or not calculated_records:
+                errors.append("B44: Aggregatwert fehlt oder ist nicht eindeutig für den vollständigen berechneten Teilbestand.")
+                continue
+            try:
+                stated = float(matches[0].replace(",", "."))
+                reproduced = sum(row[column] for row in calculated_records) / len(calculated_records)
+                if not math.isfinite(stated) or abs(stated - reproduced) > 0.011:
+                    errors.append("B44: Aggregatwert stimmt nicht mit dem gleichgewichteten Mittelwert der Positionsnachweise überein.")
+            except (ValueError, OverflowError):
+                errors.append("B44: Aggregatwert ist nicht numerisch.")
+    reference_count = re.findall(
+        r"(?im)^Benchmark-Referenzpositionen ausgeschlossen:\s*(\d+)\s*\(EUNL\.DE bleibt ausschließlich Benchmark\)\s*$",
+        benchmark,
+    )
+    if len(reference_count) != 1:
+        errors.append("B44: Ausschluss der EUNL.DE-Referenzposition aus dem Systemkorb ist nicht belegt.")
+    else:
+        reference_lines = re.findall(r"(?im)^Benchmark-Referenzposition:\s*(.+)$", benchmark)
+        if len(reference_lines) != int(reference_count[0]):
+            errors.append("B44: Anzahl der ausgeschlossenen EUNL.DE-Referenzzeilen stimmt nicht mit dem Referenzzähler überein.")
+        for line in reference_lines:
+            fields = {}
+            for part in line.split("; "):
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    fields[key.strip()] = value.strip()
+            try:
+                source_row = int(fields.get("source_row", ""))
+                if source_row < 0 or source_row in source_rows:
+                    errors.append("B44: EUNL.DE-Referenz besitzt einen ungültigen oder doppelt verwendeten Quellzeilenindex.")
+                source_rows.add(source_row)
+            except (TypeError, ValueError):
+                errors.append("B44: EUNL.DE-Referenz besitzt keinen gültigen Quellzeilenindex.")
+            if (
+                fields.get("ticker") != "EUNL.DE"
+                or fields.get("status") != "excluded"
+                or fields.get("reason") != "benchmark_reference_not_system_trade"
+            ):
+                errors.append("B44: EUNL.DE-Referenzposition besitzt keinen eindeutigen Ausschlussgrund.")
+
+    if status == "failed":
+        for label in ("Ø System-Performance", "Ø MSCI-World-Performance im jeweils gleichen Zeitraum", "Out-/Underperformance"):
+            if not re.search(rf"(?im)^{re.escape(label)}:\s*n/a\s*$", benchmark):
+                errors.append(f"B44: failed-Benchmark darf keinen Zahlenwert für '{label}' ausweisen.")
+    elif calculated <= 0:
+        errors.append("B44: Numerische Benchmarkausgabe ohne berechnete Positionen.")
+
+
 def _validate_m05_m10(text: str, errors: list[str]) -> None:
     """Check concrete M-05..M-10 report evidence; reject blank placeholders."""
     status_markers = re.findall(
@@ -2802,6 +3143,9 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 f"M-09-SZENARIO: {label} ist wegen einer ausgewiesenen Datenlücke nicht ableitbar; "
                 "ein solcher Bericht darf nicht FINAL sein."
             )
+
+    _validate_live_benchmark_completeness(benchmark, errors)
+
 
 # M-02 source calendars are intentionally independent of the host's local
 # timezone. Cboe VIX RTH ends at 16:15 ET; the published 2026/2027 Cboe

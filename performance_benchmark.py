@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
+import hashlib
 import os
 from pathlib import Path
 
@@ -62,8 +64,9 @@ def _norm_num(value):
             text = text.replace(".", "").replace(",", ".")
         elif "," in text:
             text = text.replace(",", ".")
-        return float(text)
-    except (TypeError, ValueError):
+        number = float(text)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -79,6 +82,16 @@ def _parse_date(value):
         except Exception:
             pass
     return None
+
+
+def _unavailable_close_series(ticker: str, reason_code: str) -> pd.Series:
+    series = pd.Series(dtype=float)
+    series.attrs["ohlcv_quality"] = {
+        "ticker": str(ticker).strip().upper(),
+        "quality_status": "UNAVAILABLE",
+        "reason_codes": [str(reason_code).strip().upper()],
+    }
+    return series
 
 
 def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
@@ -98,7 +111,7 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
         threads=False,
     )
     if data is None or data.empty:
-        return pd.Series(dtype=float)
+        return _unavailable_close_series(ticker, "MARKET_DATA_EMPTY")
 
     if isinstance(data.columns, pd.MultiIndex):
         if ticker in data.columns.get_level_values(0):
@@ -106,7 +119,7 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
         elif ticker in data.columns.get_level_values(1):
             frame = data.xs(ticker, axis=1, level=1, drop_level=True).copy()
         else:
-            return pd.Series(dtype=float)
+            return _unavailable_close_series(ticker, "TICKER_NOT_PRESENT_IN_DOWNLOAD")
     else:
         frame = data.copy()
 
@@ -120,8 +133,15 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     frame.index = pd.to_datetime(frame.index, errors="coerce")
     frame = frame.loc[~frame.index.isna()].sort_index()
     frame = frame.loc[(frame.index.date >= start) & (frame.index.date <= end)].copy()
-    as_of = pd.Timestamp(end) + pd.Timedelta(days=1, hours=12)
-    as_of = as_of.tz_localize("UTC")
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    if end >= now_utc.date():
+        # A pre-close workflow run must use the last session actually completed
+        # at retrieval time, not the current calendar date's unfinished bar.
+        as_of = pd.Timestamp(now_utc)
+    else:
+        # Historical windows are evaluated after their requested end date.
+        as_of = pd.Timestamp(end) + pd.Timedelta(days=1, hours=12)
+        as_of = as_of.tz_localize("UTC")
     completed_end = _last_completed_session_date(ticker, as_of=as_of)
     expected = (
         _calendar_sessions(ticker, start.isoformat(), completed_end)
@@ -152,12 +172,19 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     return series
 
 
+def _valid_price(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and number > 0
+
+
 def _price_on_or_after(series: pd.Series, date: dt.date):
     if series.empty:
         return None, None
-    mask = series.index.date >= date
-    candidates = series.loc[mask]
-    if candidates.empty or pd.isna(candidates.iloc[0]):
+    candidates = series.loc[series.index.date >= date]
+    if candidates.empty or not _valid_price(candidates.iloc[0]):
         return None, None
     idx = candidates.index[0]
     return float(candidates.iloc[0]), idx.date()
@@ -166,20 +193,60 @@ def _price_on_or_after(series: pd.Series, date: dt.date):
 def _price_on_or_before(series: pd.Series, date: dt.date):
     if series.empty:
         return None, None
-    mask = series.index.date <= date
-    candidates = series.loc[mask]
-    if candidates.empty or pd.isna(candidates.iloc[-1]):
+    candidates = series.loc[series.index.date <= date]
+    if candidates.empty or not _valid_price(candidates.iloc[-1]):
         return None, None
     idx = candidates.index[-1]
     return float(candidates.iloc[-1]), idx.date()
 
 
 def _system_return(start_price, end_price, short=False):
-    if start_price is None or end_price is None or start_price <= 0 or end_price <= 0:
+    if not _valid_price(start_price) or not _valid_price(end_price):
         return None
-    if short:
-        return (start_price / end_price - 1.0) * 100.0
-    return (end_price / start_price - 1.0) * 100.0
+    value = ((float(start_price) / float(end_price) - 1.0) if short
+             else (float(end_price) / float(start_price) - 1.0)) * 100.0
+    return value if math.isfinite(value) else None
+
+
+def _ohlcv_quality_info(series):
+    quality = series.attrs.get("ohlcv_quality") if hasattr(series, "attrs") else None
+    if not isinstance(quality, dict):
+        status = "UNAVAILABLE" if getattr(series, "empty", True) else "UNVERIFIABLE"
+        return status, ["QUALITY_METADATA_UNAVAILABLE"]
+    status = str(quality.get("quality_status", "UNVERIFIABLE")).strip().upper()
+    reasons = quality.get("reason_codes", [])
+    if not isinstance(reasons, (list, tuple)):
+        reasons = [str(reasons)]
+    return status, [str(reason).strip().upper() for reason in reasons if str(reason).strip()]
+
+
+def _is_options_position(row):
+    def _cell_text(value):
+        if value is None:
+            return ""
+        try:
+            if bool(pd.isna(value)):
+                return ""
+        except (TypeError, ValueError):
+            pass
+        return str(value).strip()
+
+    product_type = _cell_text(row.get("Produkt_Typ", "")).casefold()
+    option_wkn = _cell_text(row.get("OS_WKN", ""))
+
+    # A populated OS_WKN is the strongest instrument-specific indicator.
+    # Do not let a conflicting/NaN Produkt_Typ override it: otherwise the
+    # underlying ticker could be mistaken for an independently priced asset.
+    if option_wkn:
+        return True
+    return any(token in product_type for token in ("optionsschein", "option", "warrant", "hebelprodukt"))
+
+
+def _position_identity(ticker, entry_date, entry_price, direction, status, exit_date):
+    raw = "|".join((ticker, entry_date.isoformat() if entry_date else "",
+                    f"{entry_price:.12g}" if _valid_price(entry_price) else "",
+                    direction, status, exit_date.isoformat() if exit_date else ""))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _fmt(value):
@@ -326,203 +393,338 @@ def _load_positions():
 
 def calculate_benchmark():
     df = _load_positions()
-    if df.empty:
-        return {"text": "Benchmark: keine Positionen vorhanden.", "ok": True}
+    valuation_date = max(dt.datetime.now().date(), STICHTAG)
+    empty_history = pd.Series(dtype=float)
+    expected = []
+    benchmark_rows = []
+    seen = set()
 
-    today = dt.datetime.now().date()
-    # Für die Benchmark niemals einen Endzeitpunkt vor dem Stichtag verwenden.
-    today = max(today, STICHTAG)
-
-    status = df.get("Status", pd.Series("", index=df.index)).astype(str).str.strip().str.lower()
-    benchmark_excluded = df.get("Ticker", pd.Series("", index=df.index)).astype(str).str.strip().str.upper() == BENCHMARK_TICKER
-
-    # Nur Positionen, die am/seit Stichtag aktiv waren.
-    eligible = []
-    for idx, row in df.iterrows():
-        ticker = str(row.get("Ticker", "")).strip().upper()
-        if not ticker or ticker == "NAN" or ticker == BENCHMARK_TICKER:
+    for source_index, row in df.iterrows():
+        ticker = str(row.get("Ticker", "") or "").strip().upper()
+        if ticker == BENCHMARK_TICKER:
+            benchmark_rows.append({
+                "ticker": ticker, "source_index": str(source_index),
+                "reason": "benchmark_reference_not_system_trade",
+            })
             continue
+        status = str(row.get("Status", "") or "").strip().casefold()
+        direction = str(row.get("Richtung", "") or "").strip().casefold()
         entry_date = _parse_date(row.get("Einstiegsdatum"))
-        if entry_date is None:
-            continue
         exit_date = _parse_date(row.get("Ausstiegsdatum"))
-        if exit_date is not None and exit_date < STICHTAG:
-            continue
-        if entry_date > today:
-            continue
+        entry_raw = row.get("Einstieg")
+        entry = _norm_num(entry_raw)
+        identity_seed = _position_identity(ticker, entry_date, entry, direction, status, exit_date)
+        identity = hashlib.sha256(f"{identity_seed}|{source_index}".encode("utf-8")).hexdigest()[:16]
+        item = {
+            "source_index": str(source_index), "ticker": ticker,
+            "name": str(row.get("Name", ticker or "[ohne Ticker]")).strip(),
+            "entry_date": entry_date, "exit_date": exit_date, "entry": entry,
+            "status": status, "direction": direction, "identity": identity,
+            "quelle": str(row.get("Ideen_Quelle", "") or "").strip() or str(row.get("Steuerungsart", "") or "").strip() or "Nicht angegeben",
+            "row": row, "reasons": [], "out_of_scope": False,
+        }
+        reasons = item["reasons"]
+        if not ticker or ticker == "NAN": reasons.append("missing_or_invalid_ticker")
+        if entry_date is None: reasons.append("missing_or_invalid_entry_date")
+        if entry_raw is not None and str(entry_raw).strip() and not _valid_price(entry):
+            reasons.append("invalid_entry_price")
+        if status not in {"offen", "gestoppt", "verkauft"}: reasons.append("missing_or_invalid_position_status")
+        if direction not in {"long", "short"}: reasons.append("missing_or_invalid_direction")
+        exit_raw = row.get("Ausstiegskurs")
+        if status in {"gestoppt", "verkauft"} and exit_date is None: reasons.append("missing_or_invalid_exit_date")
+        if status in {"gestoppt", "verkauft"} and exit_raw is not None and str(exit_raw).strip() and not _valid_price(_norm_num(exit_raw)):
+            reasons.append("invalid_exit_price")
+        if entry_date and entry_date > valuation_date:
+            reasons.append("entry_date_after_valuation_date")
+            item["out_of_scope"] = True
+        if exit_date and exit_date > valuation_date: reasons.append("exit_date_after_valuation_date")
+        if exit_date and exit_date < STICHTAG:
+            reasons.append("position_closed_before_benchmark_start")
+            if status in {"gestoppt", "verkauft"}:
+                item["out_of_scope"] = True
+        if _is_options_position(row):
+            reasons.append("optionsschein_without_time_compatible_own_close_series")
+        key = (ticker, entry_date, entry, direction, status, exit_date)
+        if key in seen: reasons.append("duplicate_position_identity")
+        else: seen.add(key)
+        if entry_date and exit_date and exit_date < max(entry_date, STICHTAG):
+            reasons.append("invalid_position_date_order")
+        if not reasons:
+            active_from = max(entry_date, STICHTAG)
+            active_to = exit_date if status in {"gestoppt", "verkauft"} else valuation_date
+            if active_to < active_from:
+                reasons.append("position_outside_benchmark_period")
+            else:
+                item["active_from"], item["active_to"] = active_from, active_to
+                item["short"] = direction == "short"
+        expected.append(item)
 
-        active_from = max(entry_date, STICHTAG)
-        active_to = exit_date if exit_date is not None else today
-        if active_to < active_from:
-            continue
-
-        eligible.append((idx, row, ticker, entry_date, exit_date, active_from, active_to))
-
-    # Nur tatsächlich benötigte Ticker laden.
-    tickers = sorted({BENCHMARK_TICKER} | {item[2] for item in eligible})
+    eligible_tickers = sorted({x["ticker"] for x in expected if not x["reasons"] and x["ticker"]})
     histories = {}
-    for ticker in tickers:
-        try:
-            histories[ticker] = _download_close(ticker, STICHTAG - dt.timedelta(days=5), today + dt.timedelta(days=3))
-        except Exception as exc:
-            print(f"WARNUNG: Benchmark-Kursdaten für {ticker} nicht ladbar: {exc}")
-            histories[ticker] = pd.Series(dtype=float)
+    if eligible_tickers:
+        for ticker in sorted(set(eligible_tickers) | {BENCHMARK_TICKER}):
+            try:
+                histories[ticker] = _download_close(
+                    ticker, STICHTAG - dt.timedelta(days=5), valuation_date
+                )
+            except Exception as exc:
+                print(f"WARNUNG: Benchmark-Kursdaten für {ticker} nicht ladbar: {exc}")
+                histories[ticker] = empty_history.copy()
+    benchmark_hist = histories.get(BENCHMARK_TICKER, empty_history)
 
-    benchmark_hist = histories.get(BENCHMARK_TICKER, pd.Series(dtype=float))
-
+    missing_start, missing_end, missing_bench_start, missing_bench_end = [], [], [], []
     trade_results = []
-    for idx, row, ticker, entry_date, exit_date, active_from, active_to in eligible:
-        hist = histories.get(ticker, pd.Series(dtype=float))
-        if hist.empty:
+    for item in expected:
+        if item["reasons"]:
             continue
+        row, ticker = item["row"], item["ticker"]
+        hist = histories.get(ticker, empty_history)
+        entry_date, exit_date = item["entry_date"], item["exit_date"]
+        system_quality_status, system_quality_reasons = _ohlcv_quality_info(hist)
+        benchmark_quality_status, benchmark_quality_reasons = _ohlcv_quality_info(benchmark_hist)
+        item["system_quality_status"] = system_quality_status
+        item["system_quality_reasons"] = system_quality_reasons
+        item["benchmark_quality_status"] = benchmark_quality_status
+        item["benchmark_quality_reasons"] = benchmark_quality_reasons
+        if system_quality_status not in {"PASS", "PASS_WITH_EXCLUSIONS"}:
+            item["reasons"].append(f"system_quality_{system_quality_status.lower()}")
+            item["reasons"].extend(
+                f"system_quality_{code.lower()}" for code in system_quality_reasons
+            )
+        if benchmark_quality_status not in {"PASS", "PASS_WITH_EXCLUSIONS"}:
+            item["reasons"].append(f"benchmark_quality_{benchmark_quality_status.lower()}")
+            item["reasons"].extend(
+                f"benchmark_quality_{code.lower()}" for code in benchmark_quality_reasons
+            )
 
-        # Für Positionen, die am Stichtag schon offen waren, verwenden wir den
-        # ersten verfügbaren Schlusskurs am/kurz nach dem Stichtag.
         if entry_date < STICHTAG:
-            system_start, system_start_date = _price_on_or_after(hist, STICHTAG)
+            start_price, start_date = _price_on_or_after(hist, STICHTAG)
         else:
-            system_start = _norm_num(row.get("Einstieg"))
-            system_start_date = entry_date
-            if system_start is None:
-                system_start, system_start_date = _price_on_or_after(hist, entry_date)
+            start_price = item["entry"]
+            start_date = entry_date if _valid_price(start_price) else None
+            if not _valid_price(start_price):
+                start_price, start_date = _price_on_or_after(hist, entry_date)
 
-        if exit_date is not None and str(row.get("Status", "")).strip().lower() in {"gestoppt", "verkauft"}:
-            system_end = _norm_num(row.get("Ausstiegskurs"))
-            system_end_date = exit_date
-            if system_end is None:
-                system_end, system_end_date = _price_on_or_before(hist, exit_date)
+        if item["status"] in {"gestoppt", "verkauft"}:
+            end_price = _norm_num(row.get("Ausstiegskurs"))
+            end_date = exit_date if _valid_price(end_price) else None
+            if not _valid_price(end_price):
+                end_price, end_date = _price_on_or_before(hist, exit_date)
         else:
-            system_end = _norm_num(row.get("Aktueller_Kurs"))
-            system_end_date = today
-            if system_end is None:
-                system_end, system_end_date = _price_on_or_before(hist, today)
+            # Uses the last close returned by the instrument's completed-session calendar.
+            end_price, end_date = _price_on_or_before(hist, valuation_date)
 
-        if system_start is None or system_end is None:
+        if not _valid_price(start_price) or start_date is None:
+            missing_start.append(item["identity"])
+            item["reasons"].append("missing_system_start_price")
+        if not _valid_price(end_price) or end_date is None:
+            missing_end.append(item["identity"])
+            item["reasons"].append("missing_system_end_price")
+
+        # Check benchmark endpoints independently, even when the instrument
+        # endpoint is missing. This keeps system and benchmark data gaps separate.
+        benchmark_start_target = start_date or item["active_from"]
+        benchmark_end_target = end_date or item["active_to"]
+        bench_start, bench_start_date = _price_on_or_after(benchmark_hist, benchmark_start_target)
+        if not _valid_price(bench_start) or bench_start_date is None:
+            missing_bench_start.append(item["identity"])
+            item["reasons"].append("missing_benchmark_start_price")
+        bench_end, bench_end_date = _price_on_or_before(benchmark_hist, benchmark_end_target)
+        if not _valid_price(bench_end) or bench_end_date is None:
+            missing_bench_end.append(item["identity"])
+            item["reasons"].append("missing_benchmark_end_price")
+        if bench_start_date and bench_end_date and bench_start_date > bench_end_date:
+            item["reasons"].append("benchmark_dates_not_chronological")
+        if item["reasons"]:
             continue
 
-        short = str(row.get("Richtung", "")).strip().lower() == "short"
-        system_perf = _system_return(system_start, system_end, short=short)
-
-        # EUNL.DE wird für denselben Zeitraum als Buy-&-Hold-Referenz verwendet.
-        bench_start, bench_start_date = _price_on_or_after(benchmark_hist, system_start_date or active_from)
-        bench_end, bench_end_date = _price_on_or_before(benchmark_hist, system_end_date or active_to)
-        bench_perf = _system_return(bench_start, bench_end, short=False)
-
-        if system_perf is None or bench_perf is None:
+        system_return = _system_return(start_price, end_price, short=item["short"])
+        benchmark_return = _system_return(bench_start, bench_end)
+        if system_return is None: item["reasons"].append("invalid_system_return")
+        if benchmark_return is None: item["reasons"].append("invalid_benchmark_return")
+        if item["reasons"]:
             continue
-
-        trade_results.append({
-            "ticker": ticker,
-            "name": str(row.get("Name", ticker)).strip(),
-            "richtung": "Short" if short else "Long",
-            "quelle": str(row.get("Ideen_Quelle", "")).strip()
-                or (
-                    f"Steuerungsart: {str(row.get('Steuerungsart', '')).strip()}"
-                    if str(row.get("Steuerungsart", "")).strip()
-                    else "Nicht angegeben"
-                ),
-            "status": str(row.get("Status", "")).strip(),
-            "from": system_start_date,
-            "to": system_end_date,
-            "system": system_perf,
-            "benchmark": bench_perf,
-            "delta": system_perf - bench_perf,
+        item.update({
+            "system_start": float(start_price), "system_end": float(end_price),
+            "system_start_date": start_date, "system_end_date": end_date,
+            "benchmark_start": float(bench_start), "benchmark_end": float(bench_end),
+            "benchmark_start_date": bench_start_date, "benchmark_end_date": bench_end_date,
+            "system": system_return, "benchmark": benchmark_return,
+            "delta": system_return - benchmark_return,
         })
+        trade_results.append(item)
 
-    # Aktueller offener Korb: bestehende Portfolio-Performance, aber EUNL.DE
-    # selbst wird ausgeschlossen, sonst wäre der Benchmark in seinem eigenen
-    # Vergleich enthalten.
+    out_of_scope_positions = [x for x in expected if x["out_of_scope"]]
+    out_of_scope_count = len(out_of_scope_positions)
+    expected_count = len(expected) - out_of_scope_count
+    calculated_count = len(trade_results)
+    excluded = [x for x in expected if not x["out_of_scope"] and x["reasons"]]
+    excluded_count = len(excluded)
+    if expected_count > 0 and calculated_count == expected_count and excluded_count == 0:
+        status = "fully"
+    elif calculated_count > 0:
+        status = "partial"
+    else:
+        status = "failed"
+    ok = status == "fully"
+
+    # Separate open basket; OS values may only come from OS-specific fields.
     offene = []
     for _, row in df.iterrows():
-        ticker = str(row.get("Ticker", "")).strip().upper()
-        if ticker in {"", "NAN", BENCHMARK_TICKER}:
+        ticker = str(row.get("Ticker", "") or "").strip().upper()
+        if ticker in {"", "NAN", BENCHMARK_TICKER} or str(row.get("Status", "") or "").strip().casefold() != "offen":
             continue
-        if str(row.get("Status", "")).strip().lower() != "offen":
-            continue
-
-        perf = _norm_num(row.get("Performance_Seit_Einstieg%"))
-        if perf is None:
-            # Fallback: Falls der Tracker ausnahmsweise keinen aktuellen
-            # Performance-Wert geschrieben hat, wird der Wert hier direkt
-            # aus Einstieg + aktuellem Kurs rekonstruiert. So bleibt der
-            # Benchmark unabhängig von einem einzelnen Tracker-Ausfall.
-            entry = _norm_num(row.get("Einstieg"))
-            current = _norm_num(row.get("Aktueller_Kurs"))
-            if current is None:
-                hist = histories.get(ticker, pd.Series(dtype=float))
-                current, _ = _price_on_or_before(hist, today)
-            if entry is not None and current is not None:
-                perf = _system_return(
-                    entry, current,
-                    short=str(row.get("Richtung", "")).strip().lower() == "short"
-                )
-        if perf is not None:
+        if _is_options_position(row):
+            perf = _norm_num(row.get("OS_Performance%"))
+            if perf is None:
+                os_entry, os_mark = _norm_num(row.get("OS_Einstiegskurs")), _norm_num(row.get("OS_Aktueller_Kurs"))
+                if _valid_price(os_entry) and _valid_price(os_mark):
+                    perf = _system_return(os_entry, os_mark)
+        else:
+            perf = _norm_num(row.get("Performance_Seit_Einstieg%"))
+            if perf is None:
+                entry = _norm_num(row.get("Einstieg"))
+                current, _ = _price_on_or_before(histories.get(ticker, empty_history), valuation_date)
+                if _valid_price(entry) and _valid_price(current):
+                    perf = _system_return(entry, current, short=str(row.get("Richtung", "")).strip().lower() == "short")
+        if perf is not None and math.isfinite(perf):
             offene.append((ticker, str(row.get("Name", ticker)).strip(), perf))
-
-    offener_schnitt = sum(x[2] for x in offene) / len(offene) if offene else None
+    open_avg = sum(x[2] for x in offene) / len(offene) if offene else None
 
     if trade_results:
-        system_avg = sum(x["system"] for x in trade_results) / len(trade_results)
-        benchmark_avg = sum(x["benchmark"] for x in trade_results) / len(trade_results)
+        system_avg = sum(x["system"] for x in trade_results) / calculated_count
+        benchmark_avg = sum(x["benchmark"] for x in trade_results) / calculated_count
         delta_avg = system_avg - benchmark_avg
-        beat_count = sum(1 for x in trade_results if x["delta"] > 0)
-        tie_count = sum(1 for x in trade_results if abs(x["delta"]) < 1e-9)
-        loss_count = len(trade_results) - beat_count - tie_count
+        beat = sum(x["delta"] > 0 for x in trade_results)
+        tied = sum(abs(x["delta"]) < 1e-9 for x in trade_results)
+        loss = calculated_count - beat - tied
     else:
         system_avg = benchmark_avg = delta_avg = None
-        beat_count = tie_count = loss_count = 0
+        beat = tied = loss = 0
 
     lines = [
-        "LIVE-BENCHMARK vs. MSCI WORLD",
-        "=" * 60,
+        "LIVE-BENCHMARK vs. MSCI WORLD", "=" * 60,
+        f"Bewertungsstichtag: {valuation_date.isoformat()}",
         f"Start der Systemrechnung / Trading-Engine: {STICHTAG.strftime('%d.%m.%Y')}",
+        f"Benchmark-Start: {STICHTAG.isoformat()}",
         f"Benchmark: {BENCHMARK_NAME} | Ticker: {BENCHMARK_TICKER}",
-        "Methode: gleichgewichteter Trade-/Signalvergleich; kein Backtest.",
+        "Methode: gleichgewichteter Trade-/Signalvergleich; arithmetischer Mittelwert der Einzelrenditen; kein Backtest.",
         "EUNL.DE selbst ist aus dem Systemkorb ausgeschlossen, damit der Benchmark nicht mit sich selbst verglichen wird.",
-        "",
-        "AKTUELLER OFFENER KORB",
-        "-" * 60,
-    ]
-
-    if offener_schnitt is None:
-        lines.append("Ø Performance aktuell offener Positionen: n/a")
-    else:
-        lines.append(f"Ø Performance aktuell offener Positionen (ohne EUNL.DE): {_fmt(offener_schnitt)}")
-        lines.append(f"Anzahl berücksichtigter offener Positionen: {len(offene)}")
-
-    lines += [
-        "",
-        "LIVE-SYSTEM SEIT 07.08.2026",
-        "-" * 60,
+        f"Benchmark-Vollständigkeit: status={status}; expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",
+        f"Benchmark-Status: {status}",
+        f"Benchmark-ok: {'true' if ok else 'false'}",
+        f"Benchmark-Bewertungsstichtag: {valuation_date.isoformat()}",
+        f"Benchmark-Positionen: expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",
+        f"Benchmark-Außerhalb-Bewertungszeitraum: {out_of_scope_count}",
+        f"Benchmark-Referenzpositionen ausgeschlossen: {len(benchmark_rows)} (EUNL.DE bleibt ausschließlich Benchmark)",
+        "", "AKTUELLER OFFENER KORB", "-" * 60,
+        f"Ø Performance aktuell offener Positionen (ohne EUNL.DE): {_fmt(open_avg)}",
+        f"Anzahl berücksichtigter offener Positionen: {len(offene)}",
+        "", "LIVE-SYSTEM SEIT 07.08.2026", "-" * 60,
         f"Ø System-Performance: {_fmt(system_avg)}",
         f"Ø MSCI-World-Performance im jeweils gleichen Zeitraum: {_fmt(benchmark_avg)}",
         f"Out-/Underperformance: {_fmt(delta_avg)}",
-        f"Positionen besser als MSCI World: {beat_count}/{len(trade_results)}",
-        f"Positionen schlechter als MSCI World: {loss_count}/{len(trade_results)}",
-        f"Positionen gleichauf: {tie_count}/{len(trade_results)}",
+        f"Positionen besser als MSCI World: {beat}/{calculated_count}",
+        f"Positionen schlechter als MSCI World: {loss}/{calculated_count}",
+        f"Positionen gleichauf: {tied}/{calculated_count}",
+        "", "FEHLENDE PREISNACHWEISE", "-" * 60,
+        "Benchmark-Fehlende-Startpreise: " + (",".join(missing_start) if missing_start else "KEINE"),
+        "Benchmark-Fehlende-Endpreise: " + (",".join(missing_end) if missing_end else "KEINE"),
+        "Benchmark-Fehlende-Benchmark-Startpreise: " + (",".join(missing_bench_start) if missing_bench_start else "KEINE"),
+        "Benchmark-Fehlende-Benchmark-Endpreise: " + (",".join(missing_bench_end) if missing_bench_end else "KEINE"),
+        "", "POSITIONSNACHWEIS", "-" * 60,
     ]
-
+    for item in expected:
+        row_status = (
+            "out_of_scope" if item["out_of_scope"]
+            else "calculated" if not item["reasons"] else "excluded"
+        )
+        reason = ",".join(item["reasons"]) if item["reasons"] else "none"
+        date_fields = [
+            ("system_start_date", "system_start_date"),
+            ("system_end_date", "system_end_date"),
+            ("benchmark_start_date", "benchmark_start_date"),
+            ("benchmark_end_date", "benchmark_end_date"),
+        ]
+        date_text = "".join(
+            f"; {label}={item[field].isoformat() if item.get(field) else 'n/a'}"
+            for label, field in date_fields
+        )
+        quality_text = ""
+        if item.get("system_quality_status"):
+            quality_text = (
+                f"; system_quality_status={item['system_quality_status']}"
+                f"; system_quality_reasons={','.join(item['system_quality_reasons']) if item['system_quality_reasons'] else 'none'}"
+                f"; benchmark_quality_status={item['benchmark_quality_status']}"
+                f"; benchmark_quality_reasons={','.join(item['benchmark_quality_reasons']) if item['benchmark_quality_reasons'] else 'none'}"
+            )
+        price_text = ""
+        if row_status == "calculated":
+            price_text = (
+                f"; direction={'SHORT' if item['short'] else 'LONG'}"
+                f"; system_start_price={item['system_start']:.10f}"
+                f"; system_end_price={item['system_end']:.10f}"
+                f"; benchmark_start_price={item['benchmark_start']:.10f}"
+                f"; benchmark_end_price={item['benchmark_end']:.10f}"
+                f"; system_return={item['system']:.10f}"
+                f"; benchmark_return={item['benchmark']:.10f}"
+                f"; delta={item['delta']:.10f}"
+            )
+        lines.append(
+            f"Benchmark-Position: ticker={item['ticker'] or '[ohne Ticker]'}; "
+            f"entry={item['entry_date'].isoformat() if item['entry_date'] else 'n/a'}; "
+            f"exit={item['exit_date'].isoformat() if item['exit_date'] else 'n/a'}; "
+            f"position_status={item['status']}; source_row={item['source_index']}; identity={item['identity']}; "
+            f"status={row_status}; reason={reason}{date_text}{quality_text}{price_text}"
+        )
+    for item in benchmark_rows:
+        lines.append(
+            f"Benchmark-Referenzposition: ticker={item['ticker']}; "
+            f"source_row={item['source_index']}; status=excluded; reason={item['reason']}"
+        )
     if trade_results:
         lines += ["", "TRADE-DETAILS", "-" * 60]
         for item in trade_results:
             lines.append(
-                f"{item['ticker']} | {item['richtung']} | {item['quelle']} | "
-                f"{item['from'].strftime('%d.%m.%Y')}–{item['to'].strftime('%d.%m.%Y')} | "
-                f"System {_fmt(item['system'])} | MSCI {_fmt(item['benchmark'])} | "
-                f"Delta {_fmt(item['delta'])}"
+                f"{item['ticker']} | {item['direction'].title()} | {item['quelle']} | "
+                f"{item['system_start_date'].strftime('%d.%m.%Y')}–{item['system_end_date'].strftime('%d.%m.%Y')} | "
+                f"System {_fmt(item['system'])} | MSCI {_fmt(item['benchmark'])} | Delta {_fmt(item['delta'])}"
             )
 
-    text = "\n".join(lines) + "\n"
-    OUTPUT_FILE.write_text(text, encoding="utf-8")
+    output_text = "\n".join(lines) + "\n"
+    if OUTPUT_FILE:
+        OUTPUT_FILE.write_text(output_text, encoding="utf-8")
     return {
-        "text": text,
-        "ok": True,
-        "open_count": len(offene),
-        "trade_count": len(trade_results),
-        "open_avg": offener_schnitt,
-        "system_avg": system_avg,
-        "benchmark_avg": benchmark_avg,
-        "delta": delta_avg,
+        "text": output_text, "ok": ok, "status": status,
+        "expected_count": expected_count, "calculated_count": calculated_count,
+        "excluded_count": excluded_count,
+        "out_of_scope_count": out_of_scope_count,
+        "out_of_scope_positions": [
+            {"ticker": x["ticker"], "entry_date": x["entry_date"].isoformat() if x["entry_date"] else None,
+             "identity": x["identity"], "reasons": list(x["reasons"])} for x in out_of_scope_positions
+        ],
+        "excluded_positions": [
+            {"ticker": x["ticker"], "entry_date": x["entry_date"].isoformat() if x["entry_date"] else None,
+             "identity": x["identity"], "reasons": list(x["reasons"])} for x in excluded
+        ],
+        "benchmark_excluded_count": len(benchmark_rows),
+        "missing_system_start_prices": list(missing_start),
+        "missing_system_end_prices": list(missing_end),
+        "missing_benchmark_start_prices": list(missing_bench_start),
+        "missing_benchmark_end_prices": list(missing_bench_end),
+        "valuation_date": valuation_date.isoformat(),
+        "open_count": len(offene), "trade_count": calculated_count,
+        "open_avg": open_avg, "system_avg": system_avg,
+        "benchmark_avg": benchmark_avg, "delta": delta_avg,
+        "records": [
+            {"ticker": x["ticker"], "identity": x["identity"],
+             "system_start_date": x["system_start_date"].isoformat(),
+             "system_end_date": x["system_end_date"].isoformat(),
+             "benchmark_start_date": x["benchmark_start_date"].isoformat(),
+             "benchmark_end_date": x["benchmark_end_date"].isoformat(),
+             "system": x["system"], "benchmark": x["benchmark"]}
+            for x in trade_results
+        ],
     }
 
 
