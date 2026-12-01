@@ -10,6 +10,7 @@ underlying prices for an option's own quote.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import csv
 import datetime as dt
 import json
@@ -127,7 +128,9 @@ def read_prices(db_path: Path, tickers: list[str], start: dt.date, end: dt.date)
         return [], []
     placeholders = ",".join("?" for _ in tickers)
     uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
-    with sqlite3.connect(uri, uri=True, timeout=60) as conn:
+    # sqlite3.Connection.__exit__ commits/rolls back but does not close.
+    # Keep that transaction behavior and close the handle deterministically.
+    with closing(sqlite3.connect(uri, uri=True, timeout=60)) as conn, conn:
         conn.execute("PRAGMA query_only=ON")
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"bars", "instruments"}.issubset(tables):

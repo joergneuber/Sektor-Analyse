@@ -8,6 +8,7 @@ through SQLite's backup API before packaging and checked with integrity_check.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -103,15 +104,15 @@ def create_bundle(db_path: Path, universe_path: Path, output_path: Path) -> dict
         temp_root = Path(temp_dir)
         snapshot_db = temp_root / DB_NAME
         source_uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
-        source = sqlite3.connect(source_uri, uri=True)
-        target = sqlite3.connect(snapshot_db)
-        try:
-            source.backup(target, pages=1000, sleep=0.1)
-        except sqlite3.DatabaseError as exc:
-            raise ValueError(f"SQLite-Datenbank ist nicht lesbar oder beschaedigt: {exc}") from exc
-        finally:
-            target.close()
-            source.close()
+        # Nest the close guards so the source is closed even if opening the
+        # target connection itself fails. Connection context managers alone
+        # do not close SQLite handles.
+        with closing(sqlite3.connect(source_uri, uri=True)) as source:
+            with closing(sqlite3.connect(snapshot_db)) as target:
+                try:
+                    source.backup(target, pages=1000, sleep=0.1)
+                except sqlite3.DatabaseError as exc:
+                    raise ValueError(f"SQLite-Datenbank ist nicht lesbar oder beschaedigt: {exc}") from exc
         # The archived snapshot is checked once below by verify_bundle();
         # that check runs integrity_check against the exact database bytes
         # contained in the upload artifact.
