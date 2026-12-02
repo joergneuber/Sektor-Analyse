@@ -1,0 +1,544 @@
+from datetime import date, timedelta
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import Trading_Radar_Alleinauswertung as radar
+
+
+def report(delta_lines, *, markdown=False, delta_heading="Wichtigste Veränderungen seit dem letzten Bericht:"):
+    prefix = "### " if markdown else ""
+    bullets = "\n".join(delta_lines)
+    return f"""{prefix}1. Trading-Radar
+
+{prefix}EXECUTIVE ENTSCHEIDUNG
+Haupthese: Beispielhafte Markteinschätzung.
+Zeithorizont: Mittel- bis langfristig
+Konfidenz: mittel
+{delta_heading}
+{bullets}
+Stärkste Belege: ISM Manufacturing PMI.
+
+{prefix}2. Thesen-Update
+These: Beispiel.
+
+{prefix}3. Ereignisradar
+Keine relevanten Ereignisse.
+
+{prefix}4. Assetklassenvergleich
+Beispiel.
+
+{prefix}5. Technische Kandidaten
+Keine Kandidaten.
+
+{prefix}6. Portfolio & Risiko
+Beispiel.
+
+{prefix}7. MSCI-Vergleich
+Beispiel.
+
+{prefix}8. Daten-/Prüfanhang
+Beispiel.
+"""
+
+
+def test_no_predecessor_is_explicitly_not_verifiable():
+    current = report(["1. ISM Manufacturing PMI bei 55.5."])
+    result = radar.vergleiche_trading_radar_vorberichte(None, current)
+    assert result["status"] == "NICHT_VERIFIZIERBAR"
+    assert not result["neu"] and not result["geaendert"]
+
+
+def test_identical_report_classifies_all_statements_unchanged():
+    current = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. US 10Y Treasury bei 4.85 %.",
+    ])
+    result = radar.vergleiche_trading_radar_vorberichte(current, current)
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["unveraendert"]) == 2
+    assert result["neu"] == []
+    assert result["geaendert"] == []
+    assert result["entfallen"] == []
+
+
+def test_format_variation_and_alternate_delta_heading_are_supported():
+    old = report(["1. ISM Manufacturing PMI bei 55.5."], markdown=False)
+    new = report(
+        ["1) ISM Manufacturing PMI bei 55.5."],
+        markdown=True,
+        delta_heading="2–4 wichtigste Veränderungen seit dem letzten Bericht:",
+    )
+    assert radar._trading_radar_vorbericht_text_gueltig(old)
+    assert radar._trading_radar_vorbericht_text_gueltig(new)
+    result = radar.vergleiche_trading_radar_vorberichte(old, new)
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["unveraendert"]) == 1
+
+
+def test_changed_ism_value_is_classified_as_changed_and_new_removed_are_separate():
+    old = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. VIX bei 23.81.",
+    ])
+    new = report([
+        "1. ISM Manufacturing PMI bei 56.0.",
+        "2. Fed Funds Effective Rate bei 3.88 %.",
+    ])
+    result = radar.vergleiche_trading_radar_vorberichte(old, new)
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["geaendert"]) == 1
+    assert "55.5" in result["geaendert"][0]["vorher"]
+    assert "56.0" in result["geaendert"][0]["nachher"]
+    assert result["neu"] == ["Fed Funds Effective Rate bei 3.88 %."]
+    assert result["entfallen"] == ["VIX bei 23.81."]
+
+
+def test_same_primary_ism_value_with_new_subindicator_is_classified_as_changed():
+    old = report(["1. Der ISM Manufacturing PMI verbleibt bei 55.5 im expansiven Bereich."])
+    new = report(["1. Der ISM Manufacturing PMI verbleibt bei 55.5; New Orders 55.5 und Prices 75.2."])
+    result = radar.vergleiche_trading_radar_vorberichte(old, new)
+    assert result["unveraendert"] == []
+    assert len(result["geaendert"]) == 1
+    assert "Prices 75.2" in result["geaendert"][0]["nachher"]
+
+
+def test_corrupt_report_with_matching_filename_is_rejected(tmp_path):
+    path = tmp_path / f"Trading_Radar({(date.today() - timedelta(days=1)).isoformat()}).txt"
+    path.write_text("Dies ist kein Trading-Radar-Bericht.", encoding="utf-8")
+    assert radar._lese_validen_trading_radar_vorbericht(path) is None
+
+
+def test_drive_pagination_finds_newest_report_and_ignores_today(tmp_path, monkeypatch):
+    today = date.today()
+    older = (today - timedelta(days=3)).isoformat()
+    newest = (today - timedelta(days=1)).isoformat()
+    current = today.isoformat()
+    older_text = report(["1. ISM Manufacturing PMI bei 54.0."])
+    newest_text = report(["1. ISM Manufacturing PMI bei 55.5."])
+    today_text = report(["1. ISM Manufacturing PMI bei 56.0."])
+
+    monkeypatch.chdir(tmp_path)
+    # Ein lokaler Tagesbericht darf nie als Vorgänger dienen.
+    (tmp_path / f"Trading_Radar({current}).txt").write_text(today_text, encoding="utf-8")
+
+    class Request:
+        def __init__(self, result):
+            self.result = result
+
+        def execute(self):
+            return self.result
+
+    class Files:
+        def __init__(self):
+            self.calls = []
+
+        def list(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs.get("pageToken") == "page-2":
+                return Request({"files": [{"id": "new", "name": f"Trading_Radar({newest}).txt", "modifiedTime": "2026-12-01T05:00:00Z"}]})
+            return Request({
+                "files": [{"id": "old", "name": f"Trading_Radar({older}).txt", "modifiedTime": "2026-11-29T05:00:00Z"}],
+                "nextPageToken": "page-2",
+            })
+
+    files = Files()
+
+    class Service:
+        def files(self):
+            return files
+
+    def download(_service, item, local_name):
+        content = {"old": older_text, "new": newest_text}[item["id"]]
+        Path(local_name).write_text(content, encoding="utf-8")
+        return local_name
+
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+    monkeypatch.setattr(radar, "_download_drive_text_file", download)
+    result = radar.lade_letzten_trading_radar_von_drive()
+    assert result == f"Trading_Radar({newest}).txt"
+    assert len(files.calls) == 2
+    assert files.calls[1]["pageToken"] == "page-2"
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "VERIFIZIERT"
+
+
+def test_corrupt_newest_drive_report_falls_back_to_older_valid_report(tmp_path, monkeypatch):
+    today = date.today()
+    newest = (today - timedelta(days=1)).isoformat()
+    older = (today - timedelta(days=2)).isoformat()
+    valid_text = report(["1. ISM Manufacturing PMI bei 54.5."])
+
+    class Request:
+        def execute(self):
+            return {"files": [
+                {"id": "bad", "name": f"Trading_Radar({newest}).txt", "modifiedTime": "2026-12-01T06:00:00Z"},
+                {"id": "good", "name": f"Trading_Radar({older}).txt", "modifiedTime": "2026-11-30T06:00:00Z"},
+            ]}
+
+    class Files:
+        def list(self, **kwargs):
+            return Request()
+
+    class Service:
+        def files(self):
+            return Files()
+
+    monkeypatch.chdir(tmp_path)
+
+    def download(_service, item, local_name):
+        text = "broken" if item["id"] == "bad" else valid_text
+        Path(local_name).write_text(text, encoding="utf-8")
+        return local_name
+
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+    monkeypatch.setattr(radar, "_download_drive_text_file", download)
+    result = radar.lade_letzten_trading_radar_von_drive()
+    assert result == f"Trading_Radar({older}).txt"
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "VERIFIZIERT"
+
+
+def test_drive_error_does_not_claim_local_report_is_the_latest(tmp_path, monkeypatch):
+    today = date.today()
+    local = tmp_path / f"Trading_Radar({(today - timedelta(days=1)).isoformat()}).txt"
+    local.write_text(report(["1. ISM Manufacturing PMI bei 55.5."]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "get_drive_service", lambda: None)
+    assert radar.lade_letzten_trading_radar_von_drive() is None
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
+
+
+def test_auswertung_file_is_never_used_as_trading_radar_predecessor(tmp_path, monkeypatch):
+    today = date.today()
+    fake_previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    (tmp_path / f"Auswertung({(today - timedelta(days=1)).isoformat()}).txt").write_text(
+        fake_previous, encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    class Request:
+        def execute(self):
+            return {"files": []}
+
+    class Files:
+        def list(self, **kwargs):
+            return Request()
+
+    class Service:
+        def files(self):
+            return Files()
+
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+    assert radar.lade_letzten_trading_radar_von_drive() is None
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
+
+
+def test_drive_download_failure_is_not_mistaken_for_an_older_valid_predecessor(tmp_path, monkeypatch):
+    today = date.today()
+    newest = (today - timedelta(days=1)).isoformat()
+    older = (today - timedelta(days=2)).isoformat()
+    older_local = tmp_path / f"Trading_Radar({older}).txt"
+    older_local.write_text(report(["1. ISM Manufacturing PMI bei 54.5."]), encoding="utf-8")
+
+    class Request:
+        def execute(self):
+            return {"files": [{
+                "id": "newest", "name": f"Trading_Radar({newest}).txt",
+                "modifiedTime": "2026-12-01T06:00:00Z",
+            }]}
+
+    class Files:
+        def list(self, **kwargs):
+            return Request()
+
+    class Service:
+        def files(self):
+            return Files()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+
+    def fail_download(*_args, **_kwargs):
+        raise OSError("temporary download failure")
+
+    monkeypatch.setattr(radar, "_download_drive_text_file", fail_download)
+    assert radar.lade_letzten_trading_radar_von_drive() is None
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_DRIVE_DOWNLOAD_FEHLER"
+
+
+def test_newer_local_report_wins_over_older_drive_report(tmp_path, monkeypatch):
+    today = date.today()
+    local_date = (today - timedelta(days=1)).isoformat()
+    drive_date = (today - timedelta(days=2)).isoformat()
+    local_path = tmp_path / f"Trading_Radar({local_date}).txt"
+    local_path.write_text(report(["1. ISM Manufacturing PMI bei 55.5."]), encoding="utf-8")
+
+    class Request:
+        def execute(self):
+            return {"files": [{
+                "id": "drive-old", "name": f"Trading_Radar({drive_date}).txt",
+                "modifiedTime": "2026-11-30T06:00:00Z",
+            }]}
+
+    class Files:
+        def list(self, **kwargs):
+            return Request()
+
+    class Service:
+        def files(self):
+            return Files()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+    monkeypatch.setattr(
+        radar, "_download_drive_text_file",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("older Drive file must not be downloaded")),
+    )
+    assert radar.lade_letzten_trading_radar_von_drive() == local_path.name
+
+
+def test_invalid_newer_local_report_does_not_hide_older_valid_local_report(tmp_path, monkeypatch):
+    today = date.today()
+    newest = tmp_path / f"Trading_Radar({(today - timedelta(days=1)).isoformat()}).txt"
+    older = tmp_path / f"Trading_Radar({(today - timedelta(days=2)).isoformat()}).txt"
+    newest.write_text("corrupt", encoding="utf-8")
+    older.write_text(report(["1. ISM Manufacturing PMI bei 54.5."]), encoding="utf-8")
+
+    class Request:
+        def execute(self):
+            return {"files": []}
+
+    class Files:
+        def list(self, **kwargs):
+            return Request()
+
+    class Service:
+        def files(self):
+            return Files()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "get_drive_service", lambda: Service())
+    assert radar.lade_letzten_trading_radar_von_drive() == older.name
+
+
+def test_unchanged_metric_in_previous_report_body_is_not_marked_new():
+    old = report(["1. ISM Manufacturing PMI bei 55.5."])
+    old = old.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. Fed Funds Effective Rate 3.8800 % (Datenstand 2026-11-24).",
+    )
+    new = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. Fed Funds Effective Rate liegt unverändert bei 3,8800 %.",
+    ])
+    result = radar.vergleiche_trading_radar_vorberichte(old, new)
+    assert result["neu"] == []
+    assert any("Fed Funds Effective Rate" in item["aussage"] for item in result["unveraendert"])
+
+
+def test_output_gate_requires_verified_classifications_and_before_after_evidence():
+    previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    current = report([
+        "1. [GEÄNDERT] ISM Manufacturing PMI bei 56.0 (Vorher: 55.5 → Nachher: 56.0).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
+
+    missing_evidence = current.replace("Vorher: 55.5 → Nachher: 56.0", "Wert aktuell 56.0")
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(missing_evidence, previous)
+    assert any("Vorher-/Nachher-Beleg" in error for error in errors)
+
+
+def test_output_gate_requires_not_verifiable_without_predecessor():
+    current = report([])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: NICHT VERIFIZIERBAR",
+    )
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, None) == []
+
+    unsupported_claim = report(["1. ISM Manufacturing PMI bei 55.5."])
+    unsupported_claim = unsupported_claim.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: NICHT VERIFIZIERBAR",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(unsupported_claim, None)
+    assert any("Delta-Liste leer bleiben" in error for error in errors)
+
+
+def test_output_gate_rejects_unchanged_claim_without_predecessor():
+    current = report(["1. [UNVERÄNDERT] ISM Manufacturing PMI bei 55.5."])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: NICHT VERIFIZIERBAR",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, None)
+    assert any("UNVERÄNDERT" in error for error in errors)
+
+
+def test_output_gate_rejects_duplicate_predecessor_status():
+    previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    current = report(["1. [UNVERÄNDERT] ISM Manufacturing PMI bei 55.5."])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "Vorberichtvergleich: VERIFIZIERT\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("genau einmal" in error for error in errors)
+
+
+def test_drive_service_initialization_exception_is_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        radar, "get_drive_service",
+        lambda: (_ for _ in ()).throw(RuntimeError("auth init failed")),
+    )
+    assert radar.lade_letzten_trading_radar_von_drive() is None
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
+
+
+def test_output_gate_rejects_neu_statement_already_present_elsewhere_in_full_report():
+    previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. Chicago Fed NFCI -0.4440 bleibt negativ.",
+    )
+    current = report(["1. [NEU] Chicago Fed NFCI -0.4440 bleibt negativ."])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("vollständigen Vorbericht bereits enthalten" in error for error in errors)
+
+
+def test_output_gate_requires_every_removed_delta_statement_to_be_listed():
+    previous = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. VIX bei 23.81.",
+    ])
+    current = report(["1. [UNVERÄNDERT] ISM Manufacturing PMI bei 55.5."])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("ENTFALLEN-Liste ist unvollständig" in error for error in errors)
+
+
+def test_output_gate_rejects_fabricated_before_after_numbers():
+    previous = report(["1. US10Y_NOMINAL beträgt 4.85 %."])
+    current = report([
+        "1. [GEÄNDERT] US10Y Treasury beträgt 4.94 % (Vorher: 9.00 % → Nachher: 4.94 %)."
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+
+
+def test_legacy_mode_does_not_query_trading_radar_predecessor(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "DATEIMUSTER", {})
+    monkeypatch.setattr(radar, "PFLICHT_DATEIEN", [])
+    monkeypatch.setattr(radar, "_GEMINI_TRADING_RADAR_ONLY_MODE", False, raising=False)
+    monkeypatch.setattr(radar, "finde_datei", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(radar, "lade_beobachtungsliste_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_letzte_auswertung_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_gemini_historie_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_short_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "lade_langfrist_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "write_trade_story_universe", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        radar, "lade_letzten_trading_radar_von_drive",
+        lambda: (_ for _ in ()).throw(AssertionError("legacy path must not query Trading_Radar")),
+    )
+    result = radar.sammle_eingabedateien()
+    assert "Letzter_Trading_Radar(...).txt" not in result
+
+
+def test_radar_only_mode_uses_trading_radar_selector_not_legacy_selector(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(radar, "DATEIMUSTER", {})
+    monkeypatch.setattr(radar, "PFLICHT_DATEIEN", [])
+    monkeypatch.setattr(radar, "_GEMINI_TRADING_RADAR_ONLY_MODE", True, raising=False)
+    monkeypatch.setattr(radar, "finde_datei", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(radar, "lade_beobachtungsliste_von_drive", lambda: None)
+    monkeypatch.setattr(
+        radar, "lade_letzte_auswertung_von_drive",
+        lambda: (_ for _ in ()).throw(AssertionError("Radar mode must not load Auswertung")),
+    )
+    monkeypatch.setattr(radar, "lade_gemini_historie_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_short_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "lade_langfrist_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "write_trade_story_universe", lambda *_args, **_kwargs: None)
+    expected = "Trading_Radar(2026-12-01).txt"
+    monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: expected)
+    result = radar.sammle_eingabedateien()
+    assert result["Letzter_Trading_Radar(...).txt"] == expected
+    assert "Letzte_Auswertung(...).txt" not in result
+
+
+def test_output_gate_rejects_semantic_paraphrase_as_new_when_prior_report_already_says_it():
+    previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. Chicago Fed NFCI bleibt mit -0.4440 im negativen Bereich.",
+    )
+    current = report(["1. [NEU] Der Chicago Fed NFCI liegt mit -0.4440 weiterhin unter null."])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    ).replace(
+        "Stärkste Belege:",
+        "ENTFALLEN AUS DER DELTA-LISTE:\n- ISM Manufacturing PMI bei 55.5.\nStärkste Belege:",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Neuheit ist nicht belegt" in error for error in errors)
+
+
+def test_output_gate_rejects_duplicate_delta_claims():
+    previous = report(["1. ISM Manufacturing PMI bei 55.5."])
+    current = report([
+        "1. [UNVERÄNDERT] ISM Manufacturing PMI bei 55.5.",
+        "2. [UNVERÄNDERT] ISM Manufacturing PMI bei 55.5.",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("doppelt aufgeführt" in error for error in errors)
+
+
+
+def test_output_gate_accepts_grounded_non_primary_metric_change():
+    previous = report(["1. VIX bei 23.81."])
+    current = report([
+        "1. [GEÄNDERT] VIX bei 21.96 (Vorher: VIX bei 23.81 → Nachher: VIX bei 21.96).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
+
+
+
+def test_report_with_duplicate_or_reordered_section_is_rejected():
+    valid = report(["1. ISM Manufacturing PMI bei 55.5."])
+    duplicate = valid.replace(
+        "2. Thesen-Update",
+        "2. Thesen-Update\n2. Thesen-Update",
+    )
+    reordered = valid.replace(
+        "3. Ereignisradar",
+        "4. Ereignisradar",
+    )
+    assert not radar._trading_radar_vorbericht_text_gueltig(duplicate)
+    assert not radar._trading_radar_vorbericht_text_gueltig(reordered)
