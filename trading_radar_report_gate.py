@@ -3432,10 +3432,16 @@ def validate_report(text: str) -> list[str]:
     # Bound the block at chapter 11, not only at the final status marker.
     # Otherwise method/data-appendix lines are accidentally included in the
     # export digest and a correct SHA-256 appears invalid.
+    # The canonical 10.5 block may sit before portfolio row 11. Stop at the
+    # first subsequent numbered portfolio row (11+) OR at the semantic
+    # methodology heading; otherwise rows 11+ contaminate the Tab-2 digest.
+    next_numbered_heading = (
+        r"^[ \t]*(?:#{1,6}\s*)?(?:1[1-9]|[2-9]\d)"
+        r"(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
+    )
     closed_pattern = re.compile(
         r"(?ims)^[ \t]*(?:#{1,6}\s*)?10\.5[.]?\s+Geschlossene Positionen[^\r\n]*\r?\n(.*?)"
-        r"(?=^[ \t]*(?:#{1,6}\s*)?11(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
-        r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=|\Z)"
+        r"(?=" + next_numbered_heading + r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=|\Z)"
     )
     closed_sections = list(closed_pattern.finditer(text))
     if len(closed_sections) > 1:
