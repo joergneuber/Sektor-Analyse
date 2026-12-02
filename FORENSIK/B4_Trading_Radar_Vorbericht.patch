@@ -1,0 +1,911 @@
+diff --git a/Trading_Radar_Alleinauswertung.py b/Trading_Radar_Alleinauswertung.py
+index a7ae6f8..6b49706 100644
+--- a/Trading_Radar_Alleinauswertung.py
++++ b/Trading_Radar_Alleinauswertung.py
+@@ -45,6 +45,7 @@ import sys
+ import glob
+ import re
+ import csv
++import difflib
+ from trade_story_universum import write_trade_story_universe
+ import time
+ import hashlib
+@@ -373,8 +374,11 @@ DATEIMUSTER = {
+     "Benchmark_Live.txt": ["Benchmark_Live.txt"],
+     "Trade_Story_Universum(...).json": ["Trade_Story_Universum(*).json"],
+     "Trade_Story_Aktienuniversum(...).csv": ["Trade_Story_Aktienuniversum(*).csv"],
+-    # Optional: letzter fertiger Gemini-Report fuer den expliziten Laufvergleich.
++    # Legacy-Auswertung bleibt ausschließlich für den alten 11-Abschnitts-Pfad.
+     "Letzte_Auswertung(...).txt": ["Auswertung(*).txt"],
++    # Ausschließlich der tatsächlich veröffentlichte Trading-Radar-Bericht ist
++    # Vorgänger für den Delta-Vergleich in Abschnitt 1.1.
++    "Letzter_Trading_Radar(...).txt": ["Trading_Radar(*).txt"],
+     # Persistenter Langzeit-Kontext fuer Gemini: rollierende Historie der
+     # investmentrelevanten Auswertungsteile. Wird nach jedem erfolgreichen
+     # Lauf erzeugt und vom Drive-Upload-Skript als TXT-Datei persistiert.
+@@ -1683,6 +1687,426 @@ def _download_drive_text_file(service, item, local_name):
+     return local_name
+ 
+ 
++_TRADING_RADAR_VORBERICHT_STATUS = "NICHT_GEPRUEFT"
++_TRADING_RADAR_VORBERICHT_DETAIL = ""
++_TRADING_RADAR_VORBERICHT_KEY = "Letzter_Trading_Radar(...).txt"
++
++
++def _trading_radar_datum_aus_dateiname(name):
++    """Liefert das ISO-Datum nur für den verbindlichen Trading-Radar-Dateinamen."""
++    match = re.fullmatch(r"Trading_Radar\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(str(name or "")))
++    if not match:
++        return None
++    try:
++        return datetime.date.fromisoformat(match.group(1))
++    except ValueError:
++        return None
++
++
++def _trading_radar_vorbericht_text_gueltig(text):
++    """Prüft, ob der Inhalt ein vollständiger Trading-Radar-Bericht ist.
++
++    Der Dateiname allein ist ausdrücklich kein Gültigkeitsnachweis. Die
++    Abschnittsstruktur entspricht dem eigenständigen 8-Abschnitts-Radar.
++    Die Executive-Überschrift und das Delta-Feld müssen vorhanden sein.
++    """
++    inhalt = str(text or "").lstrip("\ufeff\r\n \t")
++    if not inhalt or not re.search(r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$", inhalt):
++        return False
++    if not re.search(r"(?i)EXECUTIVE\s+ENTSCHEIDUNG", inhalt):
++        return False
++    if not re.search(
++        r"(?i)(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:",
++        inhalt,
++    ):
++        return False
++    required = (
++        r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?3[.·]\s*Ereignisradar\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?4[.·]\s*Assetklassenvergleich\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?5[.·]\s*Technische Kandidaten\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?6[.·]\s*Portfolio\s*&\s*Risiko\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?7[.·]\s*MSCI-Vergleich\s*$",
++        r"(?im)^\s*(?:#{1,6}\s*)?8[.·]\s*Daten-/Prüfanhang\s*$",
++    )
++    positions = []
++    for pattern in required:
++        matches = list(re.finditer(pattern, inhalt))
++        if len(matches) != 1:
++            return False
++        positions.append(matches[0].start())
++    return positions == sorted(positions)
++
++
++def _lese_validen_trading_radar_vorbericht(pfad):
++    """Liest einen Vorgänger strikt und lehnt leere/defekte/falsche Reports ab."""
++    try:
++        text = Path(pfad).read_text(encoding="utf-8-sig")
++    except (OSError, UnicodeError):
++        return None
++    return text if _trading_radar_vorbericht_text_gueltig(text) else None
++
++
++def _trading_radar_vorgaenger_kandidaten_lokal(heute):
++    kandidaten = []
++    for pfad in glob.glob("Trading_Radar(*).txt"):
++        datum = _trading_radar_datum_aus_dateiname(pfad)
++        if datum is None or datum >= heute:
++            continue
++        text = _lese_validen_trading_radar_vorbericht(pfad)
++        if text is not None:
++            kandidaten.append((datum, "local", pfad, None, text))
++    return kandidaten
++
++
++def lade_letzten_trading_radar_von_drive():
++    """Wählt den jüngsten gültigen Trading-Radar-Vorbericht aus Drive.
++
++    Es werden alle Drive-Seiten gelesen. Die Reihenfolge folgt ausschließlich
++    dem Datum im Dateinamen; modifiedTime dient nur als Tie-Breaker bei
++    mehrfach vorhandenen Dateien desselben Tages. Fehler beim Drive-Listing
++    führen fail-closed zu NICHT VERIFIZIERBAR.
++    """
++    global _TRADING_RADAR_VORBERICHT_STATUS, _TRADING_RADAR_VORBERICHT_DETAIL
++    heute = datetime.date.today()
++    lokale = _trading_radar_vorgaenger_kandidaten_lokal(heute)
++    try:
++        service = get_drive_service()
++    except Exception as exc:
++        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
++        _TRADING_RADAR_VORBERICHT_DETAIL = (
++            f"Drive-Service konnte nicht initialisiert werden: {type(exc).__name__}: {exc}"
++        )
++        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
++        return None
++    if service is None:
++        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
++        _TRADING_RADAR_VORBERICHT_DETAIL = "Drive konnte nicht abgefragt werden; Aktualität lokaler Dateien ist nicht belegbar."
++        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: Google Drive nicht verfügbar.")
++        return None
++
++    drive_kandidaten = []
++    try:
++        page_token = None
++        bereits_gesehene_tokens = set()
++        while True:
++            kwargs = {
++                "q": f"name contains 'Trading_Radar(' and '{DRIVE_FOLDER_ID}' in parents and trashed=false",
++                "spaces": "drive",
++                "fields": "nextPageToken,files(id,name,modifiedTime,mimeType)",
++                "orderBy": "modifiedTime desc",
++                "pageSize": 100,
++            }
++            if page_token:
++                kwargs["pageToken"] = page_token
++            result = service.files().list(**kwargs).execute()
++            for item in result.get("files", []):
++                name = str(item.get("name", ""))
++                datum = _trading_radar_datum_aus_dateiname(name)
++                if datum is None or datum >= heute or not item.get("id"):
++                    continue
++                drive_kandidaten.append((datum, "drive", name, item, None))
++            next_token = result.get("nextPageToken")
++            if not next_token:
++                break
++            if next_token in bereits_gesehene_tokens:
++                raise RuntimeError("Google Drive lieferte einen wiederholten nextPageToken.")
++            bereits_gesehene_tokens.add(next_token)
++            page_token = next_token
++    except Exception as exc:
++        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_LIST_FEHLER"
++        _TRADING_RADAR_VORBERICHT_DETAIL = f"Drive-Vorberichtssuche fehlgeschlagen: {type(exc).__name__}: {exc}"
++        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
++        return None
++
++    # Drive-Versionen haben bei gleichem Berichtsdatum Vorrang; lokale Kopien
++    # bleiben Fallback, falls die Drive-Datei inhaltlich beschädigt ist.
++    kandidaten = drive_kandidaten + lokale
++    kandidaten.sort(
++        key=lambda item: (
++            item[0],
++            str((item[3] or {}).get("modifiedTime", "")),
++            1 if item[1] == "drive" else 0,
++        ),
++        reverse=True,
++    )
++    for _datum, quelle, pfad_oder_name, item, lokaler_text in kandidaten:
++        if quelle == "local":
++            _TRADING_RADAR_VORBERICHT_STATUS = "VERIFIZIERT"
++            _TRADING_RADAR_VORBERICHT_DETAIL = f"Lokaler gültiger Vorgänger: {os.path.basename(pfad_oder_name)}"
++            print("INFO: Letzter gültiger Trading-Radar-Vorbericht lokal gefunden: " + os.path.basename(pfad_oder_name))
++            return pfad_oder_name
++        try:
++            local_name = str(item["name"])
++            _download_drive_text_file(service, item, local_name)
++            if _lese_validen_trading_radar_vorbericht(local_name) is None:
++                print(f"WARNUNG: Ungültiger Trading-Radar-Inhalt in Drive-Datei verworfen: {local_name}")
++                continue
++            _TRADING_RADAR_VORBERICHT_STATUS = "VERIFIZIERT"
++            _TRADING_RADAR_VORBERICHT_DETAIL = f"Drive-Vorgänger: {local_name}"
++            print(f"INFO: Letzter gültiger Trading-Radar-Vorbericht aus Drive geladen: {local_name}")
++            return local_name
++        except Exception as exc:
++            _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_DOWNLOAD_FEHLER"
++            _TRADING_RADAR_VORBERICHT_DETAIL = (
++                f"Jüngster Drive-Kandidat {pfad_oder_name} konnte nicht gelesen werden: "
++                f"{type(exc).__name__}: {exc}"
++            )
++            print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
++            return None
++
++    _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
++    _TRADING_RADAR_VORBERICHT_DETAIL = "Kein gültiger Trading_Radar-Bericht vor dem heutigen Datum gefunden."
++    print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
++    return None
++
++
++def _extrahiere_trading_radar_delta_aussagen(report_text):
++    """Extrahiert nur die nummerierten Aussagen aus Executive-Abschnitt 1.1."""
++    text = str(report_text or "")
++    if not _trading_radar_vorbericht_text_gueltig(text):
++        return None
++    section = re.search(
++        r"(?is)EXECUTIVE\s+ENTSCHEIDUNG(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
++        text,
++        re.MULTILINE,
++    )
++    if not section:
++        return None
++    body = section.group(1)
++    heading = re.search(
++        r"(?i)(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:",
++        body,
++    )
++    if not heading:
++        return None
++    tail = body[heading.end():]
++    statements = []
++    for line in tail.splitlines():
++        stripped = line.strip()
++        if not stripped:
++            if statements:
++                break
++            continue
++        if re.match(r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Verlierer-Kandidaten|Nächste beobachtbare)", stripped):
++            break
++        match = re.match(r"^(?:[-*•]\s*)?(?:\d+[.)]\s*)(.+?)\s*$", stripped)
++        if match:
++            value = re.sub(r"\s+", " ", match.group(1)).strip()
++            if value:
++                statements.append(value)
++        elif statements:
++            break
++    return statements
++
++
++def _normalisiere_trading_radar_delta_aussage(value):
++    value = str(value or "").casefold()
++    value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
++    return re.sub(r"\s+", " ", value).strip()
++
++
++def _trading_radar_hauptkennzahl(value):
++    """Erkennt wenige klar definierte Kennzahlanker für einen prüfbaren Delta-Abgleich."""
++    patterns = (
++        ("ISM_MANUFACTURING_PMI", r"ISM(?:\s+Manufacturing)?\s+PMI.{0,100}?(\d+(?:[.,]\d+)?)"),
++        ("US10Y_NOMINAL", r"(?:US10Y(?:_NOMINAL)?|10[- ]?jährige(?:\s+US)?\s+Staatsanleihenrendite|10Y\s+Treasury).{0,120}?(\d+(?:[.,]\d+)?)"),
++        ("FED_FUNDS_EFFECTIVE_RATE", r"Fed Funds Effective Rate.{0,100}?(\d+(?:[.,]\d+)?)"),
++        ("CME_FEDWATCH_PROBABILITY", r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%"),
++    )
++    clean_value = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(value or ""))
++    for key, pattern in patterns:
++        match = re.search(pattern, clean_value, flags=re.IGNORECASE)
++        if match:
++            number = match.group(1).replace(",", ".")
++            try:
++                return key, float(number)
++            except ValueError:
++                return key, number
++    return None
++
++
++def _trading_radar_numerische_werte(value):
++    """Extrahiert normalisierte Zahlen aus einer Aussage; ISO-Daten werden ignoriert."""
++    text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(value or ""))
++    werte = []
++    for raw in re.findall(r"(?<![A-Za-z])[-+]?\d+(?:[.,]\d+)?", text):
++        try:
++            werte.append(float(raw.replace(",", ".")))
++        except ValueError:
++            continue
++    return werte
++
++
++def _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key=None):
++    """True, wenn alle Zahlen der Delta-Aussage im passenden Kennzahlkontext belegt sind."""
++    aktuelle_werte = _trading_radar_numerische_werte(aussage)
++    if not aktuelle_werte:
++        return False
++    relevante_zeilen = [
++        line for line in str(vorbericht or "").splitlines()
++        if key and _trading_radar_kennzahlwerte(line, key)
++    ]
++    vorheriger_kontext = "\n".join(relevante_zeilen) if relevante_zeilen else str(vorbericht or "")
++    vorherige_werte = _trading_radar_numerische_werte(vorheriger_kontext)
++    return all(vorherige_werte.count(wert) >= aktuelle_werte.count(wert)
++               for wert in set(aktuelle_werte))
++
++
++def _trading_radar_kennzahlwerte(text, key):
++    """Liefert belegte Vorkommen ausgewählter, im Gesamtbericht eindeutiger Kennzahlen."""
++    patterns = {
++        "ISM_MANUFACTURING_PMI": r"ISM(?:\s+Manufacturing)?\s+PMI.{0,100}?(\d+(?:[.,]\d+)?)",
++        "FED_FUNDS_EFFECTIVE_RATE": r"Fed Funds Effective Rate.{0,100}?(\d+(?:[.,]\d+)?)",
++        "CME_FEDWATCH_PROBABILITY": r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%",
++    }
++    pattern = patterns.get(key)
++    if not pattern:
++        return []
++    clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
++    values = []
++    for match in re.finditer(pattern, clean_text, flags=re.IGNORECASE):
++        try:
++            values.append(float(match.group(1).replace(",", ".")))
++        except ValueError:
++            continue
++    return values
++
++
++def _trading_radar_kennzahlzeile(text, key, value):
++    """Findet eine Originalzeile des Vorberichts mit dem gesuchten Kennzahlwert."""
++    for line in str(text or "").splitlines():
++        if value in _trading_radar_kennzahlwerte(line, key):
++            return line.strip()
++    return None
++
++
++def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
++    """Klassifiziert 1.1-Aussagen deterministisch anhand zweier echter Reports.
++
++    Identische Aussagen werden zuerst exakt zugeordnet. Übrig gebliebene
++    Aussagen werden nur bei hinreichender Text-/Tokenähnlichkeit als geändert
++    gepaart; sonst gelten sie als neu bzw. entfallen. Kein Vorgänger oder ein
++    nicht unterstütztes Reportformat ergibt ausdrücklich NICHT VERIFIZIERBAR.
++    """
++    alt = _extrahiere_trading_radar_delta_aussagen(vorbericht)
++    neu = _extrahiere_trading_radar_delta_aussagen(aktueller_bericht)
++    if alt is None or neu is None:
++        return {
++            "status": "NICHT_VERIFIZIERBAR",
++            "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
++        }
++
++    alt_rest = list(alt)
++    neu_rest = list(neu)
++    unveraendert = []
++    for aussage in list(neu_rest):
++        norm = _normalisiere_trading_radar_delta_aussage(aussage)
++        index = next((i for i, candidate in enumerate(alt_rest)
++                      if _normalisiere_trading_radar_delta_aussage(candidate) == norm), None)
++        if index is not None:
++            unveraendert.append({"aussage": aussage, "vorher": alt_rest.pop(index)})
++            neu_rest.remove(aussage)
++
++    geaendert = []
++    moegliche_paare = []
++    stopwoerter = {"der", "die", "das", "ein", "eine", "einer", "einem", "einen", "und", "oder", "bei", "mit", "im", "in", "auf", "aus", "von", "zu", "den", "dem", "des", "sowie", "weiterhin", "aktuell", "liegt", "steht", "bleibt", "bleiben", "verbleibt", "zeigt", "sich", "ist", "sind", "wird", "werden"}
++
++    def _tokens(value):
++        canonical = _normalisiere_trading_radar_delta_aussage(value)
++        canonical = re.sub(r"\bus10y\b|\b10 jahrige\b|\b10 jahrigen\b|\b10y\b", "tenyear", canonical)
++        canonical = re.sub(r"staatsanleihenrendite|staatsanleihe", "treasury", canonical)
++        canonical = re.sub(r"nominale?", "nominal", canonical)
++        return {
++            token for token in canonical.split()
++            if len(token) > 2 and token not in stopwoerter
++            and not re.fullmatch(r"\d+(?:[.,]\d+)?", token)
++        }
++
++    def _hauptkennzahl(value):
++        return _trading_radar_hauptkennzahl(value)
++
++
++    for i, alt_text in enumerate(alt_rest):
++        alt_norm = _normalisiere_trading_radar_delta_aussage(alt_text)
++        alt_tokens = _tokens(alt_text)
++        for j, neu_text in enumerate(neu_rest):
++            neu_norm = _normalisiere_trading_radar_delta_aussage(neu_text)
++            neu_tokens = _tokens(neu_text)
++            alt_metric = _hauptkennzahl(alt_text)
++            neu_metric = _hauptkennzahl(neu_text)
++            if alt_metric and neu_metric and alt_metric[0] != neu_metric[0]:
++                continue
++            shared = len(alt_tokens & neu_tokens)
++            union = len(alt_tokens | neu_tokens) or 1
++            jaccard = shared / union
++            ratio = difflib.SequenceMatcher(None, alt_norm, neu_norm).ratio()
++            if (
++                (shared >= 2 and (jaccard >= 0.15 or ratio >= 0.40))
++                or (shared >= 1 and ratio >= 0.55)
++            ):
++                moegliche_paare.append((0.65 * jaccard + 0.35 * ratio, i, j))
++    verwendete_alt = set()
++    verwendete_neu = set()
++    for score, i, j in sorted(moegliche_paare, reverse=True):
++        if i in verwendete_alt or j in verwendete_neu:
++            continue
++        verwendete_alt.add(i)
++        verwendete_neu.add(j)
++        alt_metric = _hauptkennzahl(alt_rest[i])
++        neu_metric = _hauptkennzahl(neu_rest[j])
++        gleiche_kennzahl = bool(
++            alt_metric and neu_metric
++            and alt_metric[0] == neu_metric[0]
++            and alt_metric[1] == neu_metric[1]
++        )
++        gleiche_zahlenbasis = (
++            _trading_radar_numerische_werte(alt_rest[i])
++            == _trading_radar_numerische_werte(neu_rest[j])
++        )
++        if gleiche_kennzahl and gleiche_zahlenbasis:
++            unveraendert.append({"aussage": neu_rest[j], "vorher": alt_rest[i]})
++        else:
++            geaendert.append({"vorher": alt_rest[i], "nachher": neu_rest[j]})
++
++    neu_aussagen = [value for i, value in enumerate(neu_rest) if i not in verwendete_neu]
++    entfallen = [value for i, value in enumerate(alt_rest) if i not in verwendete_alt]
++
++    # Kennzahlen können im vorherigen Gesamtbericht bereits belegt sein,
++    # obwohl sie nicht in dessen Executive-Delta-Liste standen. Für eindeutige
++    # Kennzahlenanker wird deshalb der vollständige Vorbericht geprüft.
++    for aussage in list(neu_aussagen):
++        metric = _hauptkennzahl(aussage)
++        if not metric:
++            continue
++        key, value = metric
++        previous_values = _trading_radar_kennzahlwerte(vorbericht, key)
++        if previous_values and value in previous_values:
++            if _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key):
++                unveraendert.append({
++                    "aussage": aussage,
++                    "vorher": _trading_radar_kennzahlzeile(vorbericht, key, value)
++                    or f"{key} mit identischem Messwert im vorherigen Gesamtbericht",
++                })
++                neu_aussagen.remove(aussage)
++            else:
++                neu_aussagen.remove(aussage)
++                geaendert.append({
++                    "vorher": _trading_radar_kennzahlzeile(vorbericht, key, value)
++                    or f"{key} vorher: {previous_values[-1]}",
++                    "nachher": aussage,
++                })
++
++    return {
++        "status": "VERIFIZIERT",
++        "neu": neu_aussagen,
++        "geaendert": geaendert,
++        "unveraendert": unveraendert,
++        "entfallen": entfallen,
++    }
++
++
+ def lade_letzte_auswertung_von_drive():
+     """Laedt die chronologisch letzte fertige Auswertung vor heute.
+ 
+@@ -1730,6 +2154,269 @@ def lade_letzte_auswertung_von_drive():
+     return None
+ 
+ 
++def _trading_radar_vorbericht_status_ergänzen(bericht, status):
++    """Ergänzt einen fehlenden, deterministischen Vorberichtstatus im Delta-Block."""
++    text = str(bericht or "")
++    section = re.search(
++        r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b",
++        text,
++    )
++    if not section:
++        return text
++    section_end_match = re.search(
++        r"(?im)^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$",
++        text[section.end():],
++    )
++    end = section.end() + section_end_match.start() if section_end_match else len(text)
++    body = text[section.start():end]
++    if re.search(r"(?im)^\s*Vorberichtvergleich\s*:", body):
++        return text
++    heading = re.search(
++        r"(?im)^(?P<line>\s*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*)$",
++        body,
++    )
++    if heading:
++        insert_at = section.start() + heading.end()
++    else:
++        section_heading_end = re.search(r"(?m)^.*1[.·]\s*Trading-Radar.*$", body)
++        if not section_heading_end:
++            return text
++        insert_at = section.start() + section_heading_end.end()
++    return text[:insert_at] + f"\nVorberichtvergleich: {status}" + text[insert_at:]
++
++
++def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbericht):
++    """Prüft Status und jede Delta-Klassifikation gegen beide vollständigen Reports."""
++    text = str(aktueller_bericht or "")
++    section = re.search(
++        r"(?is)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
++        text,
++        re.MULTILINE,
++    )
++    if not section:
++        return ["Vorberichtvergleich: Abschnitt 1 konnte nicht eindeutig abgegrenzt werden."]
++    body = section.group(1)
++    statuses = re.findall(
++        r"(?im)^\s*Vorberichtvergleich\s*:\s*(VERIFIZIERT|NICHT VERIFIZIERBAR)\s*$",
++        body,
++    )
++    previous_valid = _trading_radar_vorbericht_text_gueltig(vorheriger_vorbericht)
++    errors = []
++    if len(statuses) != 1:
++        return ["Vorberichtvergleich: Status muss genau einmal und eindeutig ausgewiesen sein."]
++
++    if not previous_valid:
++        if statuses[0].upper() != "NICHT VERIFIZIERBAR":
++            errors.append("Vorberichtvergleich: ohne gültigen Vorgänger muss NICHT VERIFIZIERBAR ausgewiesen werden.")
++        if re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|ENTFALLEN AUS DER DELTA-LISTE\s*:", body):
++            errors.append(
++                "Vorberichtvergleich: ohne gültigen Vorgänger sind weder NEU, GEÄNDERT, "
++                "UNVERÄNDERT noch ENTFALLEN-Klassifikationen zulässig."
++            )
++        unverified_statements = _extrahiere_trading_radar_delta_aussagen(text)
++        if unverified_statements:
++            errors.append(
++                "Vorberichtvergleich: ohne gültigen Vorgänger muss die Delta-Liste leer bleiben; "
++                "unbelegte nummerierte Aussagen sind unzulässig."
++            )
++        return errors
++
++    if statuses[0].upper() != "VERIFIZIERT":
++        return ["Vorberichtvergleich: gültiger Vorgänger vorhanden, aber Status VERIFIZIERT fehlt."]
++
++    statements = _extrahiere_trading_radar_delta_aussagen(text)
++    if statements is None:
++        return ["Vorberichtvergleich: Executive-Delta-Liste fehlt oder hat ein nicht unterstütztes Format."]
++
++    # Modell-Labels und Vorher/Nachher-Klammern entfernen, dann die Aussage
++    # erneut deterministisch mit exakt derselben Vergleichslogik klassifizieren.
++    bereinigter_bericht = re.sub(
++        r"(?im)^(\s*(?:[-*•]\s*)?\d+[.)]\s*)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]\s*",
++        r"\1",
++        text,
++    )
++    bereinigter_bericht = re.sub(
++        r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*.*?\)",
++        "",
++        bereinigter_bericht,
++    )
++    erwartung = vergleiche_trading_radar_vorberichte(vorheriger_vorbericht, bereinigter_bericht)
++    if erwartung["status"] != "VERIFIZIERT":
++        return ["Vorberichtvergleich: deterministische Gegenprüfung konnte nicht durchgeführt werden."]
++
++    def norm(value):
++        return _normalisiere_trading_radar_delta_aussage(value)
++
++    erwartete_kategorien = {
++        "NEU": {norm(value) for value in erwartung["neu"]},
++        "GEÄNDERT": {norm(value["nachher"]) for value in erwartung["geaendert"]},
++        "UNVERÄNDERT": {norm(value["aussage"]) for value in erwartung["unveraendert"]},
++    }
++    erkannte = {"NEU": set(), "GEÄNDERT": set(), "UNVERÄNDERT": set()}
++    alle_erkannten_claims = set()
++    vorherige_fragmente = [
++        norm(fragment)
++        for fragment in re.split(r"(?<=[.!?])\s+|[\r\n]+", str(vorheriger_vorbericht or ""))
++        if len(norm(fragment)) >= 24
++    ]
++    for statement in statements:
++        match = re.match(r"^\[(NEU|GEÄNDERT|UNVERÄNDERT)\]\s*(.+)$", statement, flags=re.IGNORECASE)
++        if not match:
++            errors.append(
++                "Vorberichtvergleich: eine Delta-Aussage ist nicht als NEU/GEÄNDERT/UNVERÄNDERT klassifiziert."
++            )
++            continue
++        category = match.group(1).upper()
++        claim = match.group(2).strip()
++        claim_without_evidence = re.sub(
++            r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*.*?\)",
++            "",
++            claim,
++        ).strip()
++        normalized_claim = norm(claim_without_evidence)
++        if normalized_claim in alle_erkannten_claims:
++            errors.append("Vorberichtvergleich: eine Delta-Aussage ist im aktuellen Bericht doppelt aufgeführt.")
++        alle_erkannten_claims.add(normalized_claim)
++        if normalized_claim not in erwartete_kategorien[category]:
++            errors.append(
++                f"Vorberichtvergleich: Klassifikation {category} ist durch den deterministischen "
++                "Vergleich der beiden vollständigen Berichte nicht gedeckt."
++            )
++        if category == "NEU":
++            previous_normalized = norm(vorheriger_vorbericht)
++            exact_present = bool(normalized_claim and normalized_claim in previous_normalized)
++            claim_tokens = {
++                token for token in normalized_claim.split()
++                if len(token) >= 3 and token not in {"der", "die", "das", "mit", "bei", "und", "oder", "ist", "im", "in"}
++            }
++            similar_present = any(
++                difflib.SequenceMatcher(None, normalized_claim, fragment).ratio() >= 0.60
++                and len(
++                    claim_tokens
++                    & {
++                        token for token in fragment.split()
++                        if len(token) >= 3 and token not in {"der", "die", "das", "mit", "bei", "und", "oder", "ist", "im", "in"}
++                    }
++                ) >= 3
++                for fragment in vorherige_fragmente
++            )
++            if exact_present or similar_present:
++                errors.append(
++                    "Vorberichtvergleich: als NEU markierte Aussage ist im vollständigen Vorbericht "
++                    "bereits enthalten oder ihm zu ähnlich; Neuheit ist nicht belegt."
++                )
++        erkannte[category].add(normalized_claim)
++
++        if category == "GEÄNDERT":
++            evidence = re.search(
++                r"(?i)Vorher\s*:\s*(.+?)\s*(?:→|->)\s*Nachher\s*:\s*(.+?)(?:[.)]\s*$|$)",
++                claim,
++            )
++            if not evidence:
++                errors.append(
++                    "Vorberichtvergleich: GEÄNDERT-Aussage enthält keinen expliziten Vorher-/Nachher-Beleg."
++                )
++            else:
++                before_value = evidence.group(1).strip(" \t().")
++                after_value = evidence.group(2).strip(" \t().")
++                if not before_value or not after_value:
++                    errors.append("Vorberichtvergleich: Vorher-/Nachher-Beleg ist leer.")
++                else:
++                    expected_change = next(
++                        (
++                            item for item in erwartung["geaendert"]
++                            if norm(item["nachher"]) == normalized_claim
++                        ),
++                        None,
++                    )
++                    old_statement = expected_change["vorher"] if expected_change else ""
++                    new_statement = expected_change["nachher"] if expected_change else ""
++                    old_metric = _trading_radar_hauptkennzahl(old_statement)
++                    new_metric = _trading_radar_hauptkennzahl(new_statement)
++
++                    def evidence_is_grounded(fragment, source_statement):
++                        fragment_numbers = _trading_radar_numerische_werte(fragment)
++                        source_numbers = _trading_radar_numerische_werte(source_statement)
++                        if fragment_numbers:
++                            return all(
++                                source_numbers.count(number) >= fragment_numbers.count(number)
++                                for number in set(fragment_numbers)
++                            )
++                        fragment_tokens = {
++                            token for token in _normalisiere_trading_radar_delta_aussage(fragment).split()
++                            if len(token) >= 3
++                        }
++                        source_tokens = set(
++                            _normalisiere_trading_radar_delta_aussage(source_statement).split()
++                        )
++                        return len(fragment_tokens) >= 2 and fragment_tokens.issubset(source_tokens)
++
++                    evidence_valid = bool(expected_change) and (
++                        evidence_is_grounded(before_value, old_statement)
++                        and evidence_is_grounded(after_value, new_statement)
++                    )
++                    if old_metric and new_metric and old_metric[0] == new_metric[0]:
++                        before_number = _trading_radar_numerische_werte(before_value)
++                        after_number = _trading_radar_numerische_werte(after_value)
++                        evidence_valid = (
++                            evidence_valid
++                            and old_metric[1] in before_number
++                            and new_metric[1] in after_number
++                        )
++                    if not evidence_valid:
++                        errors.append(
++                            "Vorberichtvergleich: Vorher-/Nachher-Belege sind nicht vollständig "
++                            "durch die jeweiligen Originalaussagen gedeckt."
++                        )
++
++    for category, expected_claims in erwartete_kategorien.items():
++        missing_claims = expected_claims - erkannte[category]
++        if missing_claims:
++            errors.append(
++                f"Vorberichtvergleich: erwartete {category}-Aussagen fehlen in der Delta-Liste "
++                f"({len(missing_claims)} nicht ausgewiesen)."
++            )
++
++    # Alle erwarteten entfallenen Aussagen müssen im Bericht explizit erscheinen.
++    removed_heading = re.search(
++        r"(?im)^\s*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*$",
++        body,
++    )
++    removed_items = []
++    if removed_heading:
++        tail = body[removed_heading.end():]
++        for line in tail.splitlines():
++            stripped = line.strip()
++            if not stripped:
++                if removed_items:
++                    break
++                continue
++            if re.match(
++                r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|"
++                r"Verlierer-Kandidaten|Nächste beobachtbare)",
++                stripped,
++            ):
++                break
++            item = re.match(r"^(?:[-*•]\s*)?(?:\d+[.)]\s*)?(.+?)\s*$", stripped)
++            if item and item.group(1):
++                removed_items.append(item.group(1))
++            else:
++                break
++    expected_removed = {norm(value) for value in erwartung["entfallen"]}
++    actual_removed = {norm(value) for value in removed_items}
++    if expected_removed != actual_removed:
++        errors.append(
++            "Vorberichtvergleich: ENTFALLEN-Liste ist unvollständig oder enthält nicht belegte Aussagen."
++        )
++
++    if re.search(r"(?im)^\s*ENTFALLEN\s*:", body) and not removed_heading:
++        errors.append(
++            "Vorberichtvergleich: entfallene Punkte müssen als "
++            "ENTFALLEN AUS DER DELTA-LISTE gekennzeichnet sein."
++        )
++    return errors
++
++
+ def lade_gemini_historie_von_drive():
+     """Laedt die persistente rollierende Gemini-Investment-Historie.
+ 
+@@ -1840,31 +2527,48 @@ def sammle_eingabedateien():
+     if "Einzel-Check-Beobachtungsliste" not in gefunden:
+         gefunden["Einzel-Check-Beobachtungsliste"] = None
+ 
+-    # Letzte Auswertung: lokaler Treffer hat Vorrang, aber die heutige
+-    # Ausgabedatei darf niemals als "vorheriger Lauf" verwendet werden.
+-    heute_auswertung = f"Auswertung({datetime.date.today().isoformat()}).txt"
+-    lokale_auswertungen = [
+-        p for p in sorted(glob.glob("Auswertung(*).txt"))
+-        if os.path.basename(p) != heute_auswertung
+-    ]
+-    if lokale_auswertungen:
+-        # Das Datum im Dateinamen ist autoritativ fuer die Reihenfolge; so wird
+-        # auch am Montag die Freitag-Auswertung als direkter Vorgaenger erkannt.
+-        datierte = []
+-        for pfad in lokale_auswertungen:
+-            match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(pfad))
+-            if match:
+-                try:
+-                    datierte.append((datetime.date.fromisoformat(match.group(1)), pfad))
+-                except ValueError:
+-                    pass
+-        if datierte:
+-            passende = [d for d in datierte if d[0] < datetime.date.today()]
+-            gefunden["Letzte_Auswertung(...).txt"] = max(passende, key=lambda x: x[0])[1] if passende else None
+-        else:
+-            gefunden["Letzte_Auswertung(...).txt"] = None
+-    if gefunden.get("Letzte_Auswertung(...).txt") is None:
+-        gefunden["Letzte_Auswertung(...).txt"] = lade_letzte_auswertung_von_drive()
++    if globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE"):
++        # Im produktiven eigenständigen Radar-Lauf ist Auswertung(*).txt weder
++        # Vergleichsbasis noch Ersatzquelle. Die Legacy-Auswertung wird hier
++        # bewusst nicht geladen; nur der separate Trading_Radar-Selector folgt.
++        gefunden["Letzte_Auswertung(...).txt"] = None
++    else:
++        # Letzte Auswertung: lokaler Treffer hat Vorrang, aber die heutige
++        # Ausgabedatei darf niemals als "vorheriger Lauf" verwendet werden.
++        heute_auswertung = f"Auswertung({datetime.date.today().isoformat()}).txt"
++        lokale_auswertungen = [
++            p for p in sorted(glob.glob("Auswertung(*).txt"))
++            if os.path.basename(p) != heute_auswertung
++        ]
++        if lokale_auswertungen:
++            # Das Datum im Dateinamen ist autoritativ fuer die Reihenfolge; so wird
++            # auch am Montag die Freitag-Auswertung als direkter Vorgaenger erkannt.
++            datierte = []
++            for pfad in lokale_auswertungen:
++                match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(pfad))
++                if match:
++                    try:
++                        datierte.append((datetime.date.fromisoformat(match.group(1)), pfad))
++                    except ValueError:
++                        pass
++            if datierte:
++                passende = [d for d in datierte if d[0] < datetime.date.today()]
++                gefunden["Letzte_Auswertung(...).txt"] = max(passende, key=lambda x: x[0])[1] if passende else None
++            else:
++                gefunden["Letzte_Auswertung(...).txt"] = None
++        if gefunden.get("Letzte_Auswertung(...).txt") is None:
++            gefunden["Letzte_Auswertung(...).txt"] = lade_letzte_auswertung_von_drive()
++
++
++    # Vorberichtvergleich: ausschließlich tatsächlich veröffentlichte
++    # Trading_Radar-Berichte. Auswertung(*).txt ist ein anderer Reporttyp und
++    # darf niemals als Vorgänger des E-Mail-Trading-Radars dienen.
++    if globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE"):
++        gefunden[_TRADING_RADAR_VORBERICHT_KEY] = lade_letzten_trading_radar_von_drive()
++    else:
++        # Der Legacy-Auswertungslauf verwendet weiterhin ausschließlich
++        # Auswertung(*).txt und darf keine zusätzliche Trading-Radar-Drive-Suche auslösen.
++        gefunden[_TRADING_RADAR_VORBERICHT_KEY] = None
+ 
+     # Zusaetzlich zum unmittelbaren Vorgaenger immer die persistente Langzeit-
+     # Historie laden. Sie ist besonders am Montag/Feiertag wichtig, weil dort
+@@ -4787,6 +5491,7 @@ def _gemini_mehrstufige_gesamtanalyse(client, modell, hochgeladene_teile, anweis
+         "Offene Positionen+Check.csv",
+         "Offene_Positionen.csv",
+         "Letzte_Auswertung(...).txt",
++        "Letzter_Trading_Radar(...).txt",
+         "Gemini_Auswertung_Historie.txt",
+         "Finale-Autoritative-Fakten",
+     }
+@@ -4818,6 +5523,7 @@ def _gemini_mehrstufige_gesamtanalyse(client, modell, hochgeladene_teile, anweis
+     # werden (sonst entstuende ein zirkulaerer Final-Input).
+     final_exclude_from_full_handoff = {
+         "Letzte_Auswertung(...).txt",
++        "Letzter_Trading_Radar(...).txt",
+         "Gemini_Auswertung_Historie.txt",
+         "Einzel-Check-Technikhistorie",
+         "Finale-Autoritative-Fakten",
+@@ -5707,6 +6413,8 @@ def _gemini_trading_radar_eigenstaendig(client, preferred_modell, eingabedateien
+     quellen = []
+     cutoff = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+     for name, path in sorted((eingabedateien or {}).items(), key=lambda item: str(item[0])):
++        if name in {_TRADING_RADAR_VORBERICHT_KEY, "Letzte_Auswertung(...).txt"}:
++            continue  # Radar folgt separat unter ALTBERICHT; Legacy-Auswertung ist kein Radar-Vorbericht
+         try:
+             if not path or not os.path.isfile(path):
+                 continue
+@@ -5742,7 +6450,7 @@ Nicht bloß Daten paraphrasieren: Delta zur letzten Version, konkrete Evidenz un
+ Nutze bereitgestellte Python-Quellen und den Altbericht nur als Fakten-/Historienkontext. Analysiere neu; kopiere den Altbericht nicht. Keine Daten nach dem Cutoff verwenden. Die fünf fachlichen Schritte sind in genau dieser Reihenfolge abzuarbeiten; das Portfolio darf weder Marktregime noch Thesen noch Kandidaten vorgeben.
+ TRENNUNG: Kennzeichne Datenfakten mit Quelle/Zeitraum, daraus abgeleitete Interpretation und unbestätigte Hypothesen ausdrücklich getrennt. Erfinde weder Zahlen noch Kausalität oder technische Werte. Wenn Daten fehlen, benenne exakt, welche Schlussfolgerung dadurch nicht möglich ist und welche Quelle/Bestätigung fehlt.
+ KERNFRAGE: Was ist angesichts der gelieferten Daten die wahrscheinlichste Marktbewegung im relevanten Zeithorizont, welche Assetklassen/Segmente sind relativ am attraktivsten bzw. schwächsten, wodurch wird die Einschätzung gestützt und wodurch widerlegt? Wenn keine belastbare Richtung ableitbar ist, sage das ausdrücklich und erkläre, welche Daten widersprüchlich oder unzureichend sind.
+-ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), 2–4 wichtigste Veränderungen seit dem letzten Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
++ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), die wichtigsten Veränderungen seit dem letzten Trading-Radar-Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. VORBERICHTSVERGLEICH IST VERBINDLICH: Verwende ausschließlich den unter ALTBERICHT bereitgestellten, datierten und inhaltlich validierten Trading_Radar-Bericht als unmittelbaren Vorgänger. Beginne die Delta-Liste mit "Vorberichtvergleich: VERIFIZIERT" und kennzeichne jede nummerierte Aussage ausdrücklich mit [NEU], [GEÄNDERT] oder [UNVERÄNDERT]; aus der Executive-Delta-Liste entfallene Aussagen werden zusätzlich unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt (das bedeutet nicht automatisch, dass der Sachverhalt im Gesamtbericht entfallen ist). Für [GEÄNDERT] muss der alte und neue Wortlaut bzw. Messwert ausdrücklich in Klammern als "(Vorher: ... → Nachher: ...)" gegenübergestellt werden; für [NEU]/ENTFALLEN muss die Abwesenheit im jeweiligen Gegenbericht geprüft sein. Eine unveränderte Kennzahl oder Aussage darf nicht als Veränderung ausgegeben werden (z. B. ISM 55.5 in beiden Berichten = UNVERÄNDERT, sofern keine andere belegte Komponente neu ist). Jede behauptete Änderung muss durch konkrete Inhalte aus beiden Berichten belegt sein. Wenn ALTBERICHT ausdrücklich NICHT VERIFIZIERBAR ist oder kein gültiger Vorgänger vorliegt, schreibe "Vorberichtvergleich: NICHT VERIFIZIERBAR" und behaupte keine neuen/geänderten/entfallenen Punkte; leite keine Vergleichsbasis aus Auswertung(*).txt, Thesenregister oder Langzeithistorie ab. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
+ ABSCHNITT 2 – THESENKONTINUITÄT: Vergleiche jede relevante bestehende These mit dem letzten Register: BESTÄTIGT, ABGESCHWÄCHT, WARTET AUF EREIGNIS, INVALIDIERT, ERSETZT oder NEU. Für JEDE einzelne These müssen die Felder Gegenbelege, Alternative, Bestätigungstrigger und Invalidierungstrigger ausdrücklich im selben Thesenblock stehen; nutze nur belegbare Inhalte, andernfalls nenne konkret, was aus den Quellen nicht ableitbar ist und lasse die Freigabe scheitern statt Werte zu erfinden. Erkläre konkret, welche neuen Zahlen/Beobachtungen die Statusänderung auslösen. JEDE aktive Vorregister-These muss im JSON-Block mit IDENTISCHER thesis_id fortgeführt werden. Eine neue ID darf nur für eine tatsächlich neue, zusätzliche These verwendet werden. Eine bestehende aktive These darf nicht allein deshalb verschwinden, weil sie im Modelltext ausgelassen wurde. Beende eine These nur unter derselben ID mit explizitem Status INVALIDIERT oder ERSETZT; bei ERSETZT ist replaced_by mit der im selben JSON-Block vorhandenen Nachfolger-ID verpflichtend. Eine bereits archivierte thesis_id ist endgültig gesperrt und darf niemals reaktiviert oder erneut für einen aktiven Datensatz verwendet werden. Taucht ein Thema nach abgeschlossener Archivierung erneut als eigenständige belastbare These auf, muss es mit einer neuen deterministischen thesis_id, Status NEU und Version 1 beginnen; die alte ID bleibt unverändert archiviert. Wenn eine These mangels neuer Daten nicht neu bewertet werden kann, unter stabiler ID mit Status WARTET AUF EREIGNIS fortführen. IDs/Versionen niemals erfinden. Schreibe diese vier Feldlabels als unformatierte Zeilen im jeweiligen Thesenblock: Gegenbelege:, Alternative:, Bestätigungstrigger:, Invalidierungstrigger:. Keine kursiven oder fett formatierten Feldlabels verwenden.
+ ABSCHNITT 3 – EREIGNISSE: Nur belegte Ereignisse mit Datum, Uhrzeit/Zeitzone, Kennzahl, Zeitraum, letztem Wert, Konsens und Quelle nennen. Für jedes Ereignis: betroffene These/Assetklasse/konkrete offene Positionen (Name (Ticker)), Szenarien unter/entsprechend/über Konsens, Reaktionskanäle und was die These bestätigen/widerlegen würde. Fehlende Werte als NICHT VERFÜGBAR ausweisen und keine redundanten leeren Ereignisblöcke auffüllen.
+ ABSCHNITT 4 – ASSETKLASSENVERGLEICH: Vergleiche Aktien/ETFs, Edelmetalle, Energie/Rohstoffe, Krypto und Zinsen/Dollar soweit Daten vorhanden. Ordne relativ (stärker/neutral/schwächer) ein, mit konkreten Belegen, Gegenargumenten, Zeithorizont und Auslösern. Keine pauschale Erklärung ohne Datenbezug.
+@@ -5809,7 +6517,7 @@ für ein anderes Ereignis mitverwenden.
+ - Abschnitt 10.5 wird ausschließlich danach deterministisch aus dem geladenen
+   Tab-2-Quellblock ergänzt; dort keine freie Gemini-Zählung verwenden.
+ 
+-ALTBERICHT (nur Kontext, nicht kopieren):
++ALTBERICHT (ausschließlich letzter gültiger Trading_Radar-Bericht; nur Vergleichsbasis für Abschnitt 1, nicht kopieren):
+ __ALTBERICHT__
+ 
+ AUTORITATIVE OFFENE POSITIONEN (vollständig und unverändert, jede Zeile ist
+@@ -6381,8 +7089,24 @@ def gemini_auswertung_starten():
+     # diesem Punkt nicht mehr ausgefuehrt. Die vorhandenen Projektquellen,
+     # einschliesslich der vorbereiteten A3-Technikhistorie, gehen in den
+     # eigenstaendigen quota-sicheren Radar-Request.
++    vorbericht_pfad = eingabedateien.get(_TRADING_RADAR_VORBERICHT_KEY)
++    vorbericht_text = None
++    if vorbericht_pfad and os.path.isfile(vorbericht_pfad):
++        vorbericht_text = _lese_validen_trading_radar_vorbericht(vorbericht_pfad)
++    if vorbericht_text:
++        bestehende_auswertung = (
++            "VORBERICHTSTATUS=VERIFIZIERT\n"
++            f"VORBERICHT_DATEI={os.path.basename(vorbericht_pfad)}\n"
++            + vorbericht_text
++        )
++    else:
++        bestehende_auswertung = (
++            "VORBERICHTSTATUS=NICHT VERIFIZIERBAR\n"
++            + str(_TRADING_RADAR_VORBERICHT_DETAIL or _TRADING_RADAR_VORBERICHT_STATUS)
++            + "\nKeine Vergleichsbasis verfügbar."
++        )
+     radar_text = _gemini_trading_radar_eigenstaendig(
+-        client, MODELL, eingabedateien_gemini, bestehende_auswertung=""
++        client, MODELL, eingabedateien_gemini, bestehende_auswertung=bestehende_auswertung
+     )
+     if not isinstance(radar_text, str) or not radar_text.strip():
+         raise RuntimeError(
+@@ -21661,6 +22385,20 @@ def speichere_ergebnis(text, eingabedateien=None):
+         validation_errors.extend(
+             f"Report-Gate: {finding}" for finding in report_gate_findings
+         )
++        vorheriger_vorbericht_pfad = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
++        vorheriger_vorbericht_text = (
++            _lese_validen_trading_radar_vorbericht(vorheriger_vorbericht_pfad)
++            if vorheriger_vorbericht_pfad and os.path.isfile(vorheriger_vorbericht_pfad)
++            else None
++        )
++        if vorheriger_vorbericht_text is None:
++            text = _trading_radar_vorbericht_status_ergänzen(
++                text, "NICHT VERIFIZIERBAR"
++            )
++        validation_errors.extend(
++            "Vorbericht-Gate: " + finding
++            for finding in _pruefe_trading_radar_vorberichtsausgabe(text, vorheriger_vorbericht_text)
++        )
+         # Genau ein Statusmarker, stets als letzte Zeile. Ohne eindeutigen FINAL-
+         # Marker bleibt der Bericht gesperrt; der Report-Gate entscheidet separat.
+         # Der vom Sprachmodell gelieferte Statusmarker ist kein Beleg fuer die
+@@ -21705,6 +22443,24 @@ def speichere_ergebnis(text, eingabedateien=None):
+         # Fachlichen Status ausschließlich aus einem eindeutigen Reportmarker
+         # übernehmen. Ohne Marker ist der Bericht technisch erzeugt, aber nicht
+         # fachlich freigegeben; niemals aus Dateiexistenz FINAL ableiten.
++        # Deterministischer Laufnachweis: Delta-Aussagen werden nochmals
++        # ausschließlich gegen den tatsächlich verwendeten Trading-Radar-Vorbericht
++        # klassifiziert. Dies ändert den Berichtstext nicht und ersetzt nicht die
++        # separate Thesenregisterprüfung.
++        vorbericht_pfad = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
++        vorbericht_text = (
++            _lese_validen_trading_radar_vorbericht(vorbericht_pfad)
++            if vorbericht_pfad and os.path.isfile(vorbericht_pfad) else None
++        )
++        delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
++        if delta_audit["status"] == "VERIFIZIERT":
++            print(
++                "TRADING_RADAR_VORBERICHTSVERGLEICH=VERIFIZIERT | "
++                f"neu={len(delta_audit['neu'])} | geaendert={len(delta_audit['geaendert'])} | "
++                f"unveraendert={len(delta_audit['unveraendert'])} | entfallen={len(delta_audit['entfallen'])}"
++            )
++        else:
++            print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
+         status_matches = re.findall(
+             r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$", text
+         )
