@@ -1,0 +1,260 @@
+--- GITHUB_MAIN/Trading_Radar_Alleinauswertung.py
++++ B55_FINAL/Trading_Radar_Alleinauswertung.py
+@@ -96,10 +96,46 @@
+     _treasury_observation_has_complete_provenance,
+ )
+ 
+ # Findings from the report-save validation stage are carried to post-save gates.
+ _TRADING_RADAR_FINALITY_FINDINGS = []
++
++# Chapter 11 is the methodology section. Requiring its semantic title avoids
++# treating portfolio item "11. American Lithium ..." as a chapter boundary.
++_TRADING_RADAR_CHAPTER_11_HEADING_PATTERN = (
++    r"^[ \t]*(?:#{1,6}\s*)?11(?:\s*[.·](?!\d)|\s+)\s*"
++    r"(?:Methodik|Methodische Hinweise)\b[^\r\n]*$"
++)
++
++# Cleanup of a legacy 10.5 block must stop at the next numbered portfolio row
++# as well as at the actual methodology chapter. This preserves rows 11+ when
++# an old Gemini block was inserted in the middle of the portfolio list.
++_TRADING_RADAR_NEXT_NUMBERED_HEADING_PATTERN = (
++    r"^[ \t]*(?:#{1,6}\s*)?(?:1[1-9]|[2-9]\d)(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
++)
++
++
++def _trading_radar_report_text_with_final_status_at_eof(report_text, status):
++    """Return one authoritative finality marker as the final report line."""
++    final_status = status if status in {"FINAL", "NICHT_FINAL"} else "NICHT_FINAL"
++    without_status = re.sub(
++        r"(?m)^[ \t]*TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)[ \t]*$",
++        "",
++        str(report_text or ""),
++    ).rstrip()
++    return f"{without_status}\nTRADING_RADAR_FACHLICH_FINAL={final_status}\n"
++
++def _trading_radar_remove_legacy_closed_section(report_text):
++    """Remove a stale Gemini 10.5 block without swallowing following portfolio rows."""
++    pattern = re.compile(
++        r"^[ \t]*(?:#{1,6}\s*)?10\.5[.]?\s+Geschlossene Positionen[^\r\n]*\r?\n.*?"
++        r"(?=" + _TRADING_RADAR_NEXT_NUMBERED_HEADING_PATTERN +
++        r"|" + _TRADING_RADAR_CHAPTER_11_HEADING_PATTERN +
++        r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)[ \t]*$|\Z)",
++        re.IGNORECASE | re.MULTILINE | re.DOTALL,
++    )
++    return pattern.sub("", str(report_text or ""))
+ 
+ 
+ def _ohlcv_pre_scan_findings(environ=None):
+     """Return mandatory pre-scanner OHLCV failures from GitHub step outcomes."""
+     environ = os.environ if environ is None else environ
+@@ -21863,20 +21899,14 @@
+             )
+         # M-01: Den gesamten alten Gemini-Abschnitt 10.5 entfernen, nicht nur
+         # seine Überschrift. Andernfalls bleiben alte/ungeprüfte Positionszeilen
+         # im Bericht stehen und vermischen sich mit dem deterministischen Tab-2-Block.
+         # Abschnitt 10.5 endet an der Methodik (11), am Statusmarker oder am Dateiende.
+-        # Abschnittsgrenzen robust über die Kapitelnummer erkennen. Gemini darf
+-        # die Überschrift von Kapitel 11 variieren; der alte Abschnitt 10.5 endet
+-        # deshalb an jeder eigenständigen 11er-Kapitelüberschrift, nicht nur an
+-        # einem exakten Wortlaut.
+-        old_closed_section = re.compile(
+-            r"(?ims)^[ \t]*(?:#{1,6}\s*)?10\.5[.]?\s+Geschlossene Positionen[^\r\n]*\r?\n.*?"
+-            r"(?=^[ \t]*(?:#{1,6}\s*)?11(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
+-            r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)[ \t]*$|\Z)"
+-        )
+-        text = old_closed_section.sub("", text)
++        # Einen alten Gemini-Block 10.5 entfernen. Falls er mitten in der
++        # Portfolio-Liste steht, endet die Bereinigung bereits vor der nächsten
++        # nummerierten Position; so bleiben alle folgenden Positionen erhalten.
++        text = _trading_radar_remove_legacy_closed_section(text)
+         # Alte, frei formulierte Tab-2-Fehlerzeilen aus Gemini ebenfalls entfernen.
+         text = re.sub(r"(?im)^TAB-2-QUELLE NICHT VERIFIZIERBAR:.*(?:\r?\n|$)", "", text)
+         closed_block = (geschlossene_positionen_fakten or "TAB-2-QUELLE NICHT VERIFIZIERBAR: Quellenblock fehlt")
+         # M-01/M-12: Den vollstaendigen Quellenblock vor der Freigabe validieren.
+         # Bei Fehlern bleiben alle Positionszeilen als Diagnosebeleg erhalten,
+@@ -22123,16 +22153,17 @@
+         text = re.sub(r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)\s*$", "", text)
+         canonical_closed = (
+             "\n10.5 Geschlossene Positionen (Quelle: Tab 2 / Geschlossene Positionen)\n"
+             + closed_block.rstrip() + "\n\n"
+         )
+-        # Für die Einfügestelle zählt die Kapitelnummer, nicht der exakte
+-        # Titel. Damit funktionieren auch Varianten wie "11. Methodische
+-        # Hinweise und Datenqualität". Ein echtes Kapitel 11 wird bevorzugt.
++        # Den kanonischen Tab-2-Block unmittelbar vor dem Methodik-Kapitel
++        # einfügen. Ein nummerierter Portfolio-Eintrag wie "11. American Lithium"
++        # ist ausdrücklich keine Kapitelgrenze.
+         section11 = re.search(
+-            r"(?im)^[ \t]*(?:#{1,6}\s*)?11(?:\s*[.·](?!\d)|\s+)[^\r\n]*$",
++            _TRADING_RADAR_CHAPTER_11_HEADING_PATTERN,
+             text,
++            re.IGNORECASE | re.MULTILINE,
+         )
+         if section11:
+             text = text[:section11.start()].rstrip() + "\n\n" + canonical_closed.lstrip("\n") + text[section11.start():]
+         else:
+             text = text.rstrip() + "\n\n" + canonical_closed.lstrip("\n")
+@@ -23286,10 +23317,17 @@
+                 print("TRADING_RADAR_MARKET_FIRST_FINDING=" + finding)
+                 finality_findings.append("Market-First: " + str(finding))
+         else:
+             market_first_gate_status = "PASS"
+             print("TRADING_RADAR_MARKET_FIRST_GATE=PASS")
++        # All post-save audits have now completed and may have appended content
++        # or downgraded the status. Persist the single authoritative marker last.
++        report_text = _trading_radar_report_text_with_final_status_at_eof(
++            report_text, fachlich_final
++        )
++        with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++            report_handle.write(report_text)
+         _TRADING_RADAR_FINALITY_FINDINGS = list(finality_findings)
+         print(f"TRADING_RADAR_FINALITY_FINDINGS_COUNT={len(finality_findings)}")
+         for finding in finality_findings:
+             safe_finding = re.sub(r"[\r\n]+", " ", str(finding)).strip()
+             print("TRADING_RADAR_FINALITY_FINDING=" + safe_finding)
+
+--- GITHUB_MAIN/trading_radar_report_gate.py
++++ B55_FINAL/trading_radar_report_gate.py
+@@ -3430,14 +3430,20 @@
+     # Tab 2 muss im Bericht als deterministischer Quellenblock vorkommen und
+     # die ausgewiesene Zeilenzahl muss mit den exportierten Datensätzen stimmen.
+     # Bound the block at chapter 11, not only at the final status marker.
+     # Otherwise method/data-appendix lines are accidentally included in the
+     # export digest and a correct SHA-256 appears invalid.
++    # The canonical 10.5 block may sit before portfolio row 11. Stop at the
++    # first subsequent numbered portfolio row (11+) OR at the semantic
++    # methodology heading; otherwise rows 11+ contaminate the Tab-2 digest.
++    next_numbered_heading = (
++        r"^[ \t]*(?:#{1,6}\s*)?(?:1[1-9]|[2-9]\d)"
++        r"(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
++    )
+     closed_pattern = re.compile(
+         r"(?ims)^[ \t]*(?:#{1,6}\s*)?10\.5[.]?\s+Geschlossene Positionen[^\r\n]*\r?\n(.*?)"
+-        r"(?=^[ \t]*(?:#{1,6}\s*)?11(?:\s*[.·](?!\d)|\s+)[^\r\n]*$"
+-        r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=|\Z)"
++        r"(?=" + next_numbered_heading + r"|^[ \t]*TRADING_RADAR_FACHLICH_FINAL=|\Z)"
+     )
+     closed_sections = list(closed_pattern.finditer(text))
+     if len(closed_sections) > 1:
+         errors.append("Mehrere Abschnitte 10.5 Geschlossene Positionen gefunden")
+     canonical_sections = [
+
+--- GITHUB_MAIN/tests/test_trading_radar_data_contract.py
++++ B55_FINAL/tests/test_trading_radar_data_contract.py
+@@ -594,10 +594,69 @@
+ 
+     def test_finality_findings_are_written_to_github_log(self):
+         self.assertIn("TRADING_RADAR_FINALITY_FINDINGS_COUNT=", self.radar_source)
+         self.assertIn("TRADING_RADAR_FINALITY_FINDING=", self.radar_source)
+ 
++    def test_report_finality_marker_is_unique_and_last_after_post_save_audits(self):
++        radar = load_radar_module()
++        report = (
++            "Reportinhalt\n"
++            "TRADING_RADAR_FACHLICH_FINAL=FINAL\n"
++            "### Audit: OHLCV-Pending-Queue\n- Importstatus: COMPLETE\n"
++        )
++        finalized = radar._trading_radar_report_text_with_final_status_at_eof(
++            report, "FINAL"
++        )
++        self.assertEqual(finalized.count("TRADING_RADAR_FACHLICH_FINAL="), 1)
++        self.assertTrue(finalized.endswith("TRADING_RADAR_FACHLICH_FINAL=FINAL\n"))
++        self.assertLess(
++            finalized.index("### Audit: OHLCV-Pending-Queue"),
++            finalized.index("TRADING_RADAR_FACHLICH_FINAL="),
++        )
++        downgraded = radar._trading_radar_report_text_with_final_status_at_eof(
++            finalized, "NICHT_FINAL"
++        )
++        self.assertEqual(downgraded.count("TRADING_RADAR_FACHLICH_FINAL="), 1)
++        self.assertTrue(downgraded.endswith("TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"))
++
++    def test_legacy_closed_section_cleanup_preserves_portfolio_rows_starting_at_12(self):
++        radar = load_radar_module()
++        report = (
++            "10.5 Geschlossene Positionen\n"
++            "TAB-2-ANZAHL=1\n"
++            "12. American Lithium Corp. (5LA1.F) | Position\n"
++            "13. Weitere Position\n"
++            "11. Methodische Hinweise und Datenqualität\n"
++        )
++        cleaned = radar._trading_radar_remove_legacy_closed_section(report)
++        self.assertNotIn("TAB-2-ANZAHL=1", cleaned)
++        self.assertIn("12. American Lithium", cleaned)
++        self.assertIn("13. Weitere Position", cleaned)
++
++    def test_chapter_11_boundary_does_not_match_portfolio_position_eleven(self):
++        radar = load_radar_module()
++        pattern = re.compile(
++            radar._TRADING_RADAR_CHAPTER_11_HEADING_PATTERN,
++            re.IGNORECASE | re.MULTILINE,
++        )
++        report = (
++            "10.5 Geschlossene Positionen\n"
++            "TAB-2-ANZAHL=1\n"
++            "11. American Lithium Corp. (5LA1.F) | Position\n"
++            "12. Weitere Position\n"
++            "11. Methodische Hinweise und Datenqualität\n"
++            "11.1 Datenstatus\n"
++        )
++        matches = list(pattern.finditer(report))
++        self.assertEqual(len(matches), 1)
++        self.assertIn("11. Methodische Hinweise", matches[0].group(0))
++
++        cleaned = radar._trading_radar_remove_legacy_closed_section(report)
++        self.assertNotIn("TAB-2-ANZAHL=1", cleaned)
++        self.assertIn("11. American Lithium", cleaned)
++        self.assertIn("12. Weitere Position", cleaned)
++
+     def test_independent_radar_retries_missing_section_and_writes_fallback_status(self):
+         source = RADAR.read_text(encoding="utf-8")
+         start = source.index("def _gemini_trading_radar_eigenstaendig(")
+         end = source.index("\ndef gemini_auswertung_starten(", start)
+         function = source[start:end]
+
+--- GITHUB_MAIN/tests/test_trading_radar_report_gate.py
++++ B55_FINAL/tests/test_trading_radar_report_gate.py
+@@ -77,10 +77,43 @@
+ 
+ class ReportGateTests(unittest.TestCase):
+     def test_m05_accepts_report_without_quantities_or_fees(self):
+         self.assertEqual(gate.validate_report(report_fixture()), [])
+ 
++    def test_tab2_digest_boundary_ignores_portfolio_rows_after_closed_block(self):
++        text = report_fixture()
++        text = text.replace(
++            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
++            "11. American Lithium Corp. (5LA1.F) | Portfolio-Position 11\n"
++            "Ticker: AMERICAN_LITHIUM | Einstiegsdatum: 01.08.2026 | Quellzeile: 999\n"
++            "12. Weitere Portfolio-Position | Portfolio-Position 12\n"
++            "11. Methodische Hinweise und Datenqualität\n"
++            "Methodik-Inhalt bleibt erhalten.\n"
++            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
++            1,
++        )
++        errors = gate.validate_report(text)
++        self.assertFalse(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
++        self.assertFalse(any("Tab-2-Export-Fingerprint" in e for e in errors), errors)
++
++    def test_tab2_digest_boundary_ignores_portfolio_rows_starting_at_12(self):
++        text = report_fixture()
++        text = text.replace(
++            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
++            "12. American Lithium Corp. (5LA1.F) | Portfolio-Position 12\n"
++            "Ticker: AMERICAN_LITHIUM | Einstiegsdatum: 01.08.2026 | Quellzeile: 999\n"
++            "13. Weitere Portfolio-Position | Portfolio-Position 13\n"
++            "11. Methodische Hinweise und Datenqualität\n"
++            "Methodik-Inhalt bleibt erhalten.\n"
++            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
++            1,
++        )
++        errors = gate.validate_report(text)
++        self.assertFalse(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
++        self.assertFalse(any("Tab-2-Export-Fingerprint" in e for e in errors), errors)
++
++
+     def test_m05_rejects_tab2_count_mismatch(self):
+         errors = gate.validate_report(report_fixture(tab2_count=3))
+         self.assertTrue(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
+ 
+     def test_m05_rejects_nonempty_but_invalid_tab2_entry_date(self):

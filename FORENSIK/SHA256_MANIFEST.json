@@ -1,0 +1,54 @@
+[
+  {
+    "path": "Trading_Radar_Alleinauswertung.py",
+    "baseline_bytes": 1216815,
+    "new_bytes": 1218616,
+    "baseline_sha256": "69e487e42104b1bd9e9a38cd25c17bc8e00534fded65cb35028101eb8a8667de",
+    "new_sha256": "0ac08bcca571fb33eb81b51984b6ae797c07812c2c59954789969342f8fb7e4a",
+    "baseline_git_blob_sha": "6b49706da3f78d87d593c73cbc0430771e7e7fd3",
+    "github_live_blob_sha": "6b49706da3f78d87d593c73cbc0430771e7e7fd3",
+    "new_git_blob_sha": "2dfe17f700d3ef42f976c0e1c7dc80fa715966d9",
+    "added_lines": 52,
+    "removed_lines": 14,
+    "changed": true
+  },
+  {
+    "path": "trading_radar_report_gate.py",
+    "baseline_bytes": 191491,
+    "new_bytes": 191808,
+    "baseline_sha256": "7bceff27d6409ae298f5d0a6f7f80e417bfa31a24d10c443fa0e9cd92e0d2d29",
+    "new_sha256": "f8107a32dea2e537053681c656a1e0ba2b48f006fb014706d26f48ee16b489a4",
+    "baseline_git_blob_sha": "9a7f259a35da12705944fcb056815d3a7f7f795f",
+    "github_live_blob_sha": "9a7f259a35da12705944fcb056815d3a7f7f795f",
+    "new_git_blob_sha": "5ae68172f8a589128fc2037b46eb4884591f524d",
+    "added_lines": 8,
+    "removed_lines": 2,
+    "changed": true
+  },
+  {
+    "path": "tests/test_trading_radar_data_contract.py",
+    "baseline_bytes": 62471,
+    "new_bytes": 65101,
+    "baseline_sha256": "dad51d461c7365a937cde81e355687664f44a0332ac2b72e57a850608bca192c",
+    "new_sha256": "55d9be5b65cc201d57c89756a4e53b0d513a6d3c5c83fe00cc64d91e7f4d4744",
+    "baseline_git_blob_sha": "9315fb249d08e78aae217ac166cd713efacfd429",
+    "github_live_blob_sha": "9315fb249d08e78aae217ac166cd713efacfd429",
+    "new_git_blob_sha": "a4260329c929550653abfb8258e71b8c64977d3a",
+    "added_lines": 59,
+    "removed_lines": 0,
+    "changed": true
+  },
+  {
+    "path": "tests/test_trading_radar_report_gate.py",
+    "baseline_bytes": 113321,
+    "new_bytes": 114988,
+    "baseline_sha256": "061d4075c528028fb887b96d60b87527624f459e06f1620c7f26b9f5f5152012",
+    "new_sha256": "ea93a00ed189a46e60b4847069ece3ec40bda888595b8f1e5b8f927000db4a18",
+    "baseline_git_blob_sha": "92fc53e4e75dbfa5707c3d49c1c7c62f117a751e",
+    "github_live_blob_sha": "92fc53e4e75dbfa5707c3d49c1c7c62f117a751e",
+    "new_git_blob_sha": "66c52873c9c4e45ec3fe439d8eaba6f120f67305",
+    "added_lines": 33,
+    "removed_lines": 0,
+    "changed": true
+  }
+]
