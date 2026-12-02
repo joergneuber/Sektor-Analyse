@@ -596,6 +596,65 @@ class TradingRadarDataContractTests(unittest.TestCase):
         self.assertIn("TRADING_RADAR_FINALITY_FINDINGS_COUNT=", self.radar_source)
         self.assertIn("TRADING_RADAR_FINALITY_FINDING=", self.radar_source)
 
+    def test_report_finality_marker_is_unique_and_last_after_post_save_audits(self):
+        radar = load_radar_module()
+        report = (
+            "Reportinhalt\n"
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+            "### Audit: OHLCV-Pending-Queue\n- Importstatus: COMPLETE\n"
+        )
+        finalized = radar._trading_radar_report_text_with_final_status_at_eof(
+            report, "FINAL"
+        )
+        self.assertEqual(finalized.count("TRADING_RADAR_FACHLICH_FINAL="), 1)
+        self.assertTrue(finalized.endswith("TRADING_RADAR_FACHLICH_FINAL=FINAL\n"))
+        self.assertLess(
+            finalized.index("### Audit: OHLCV-Pending-Queue"),
+            finalized.index("TRADING_RADAR_FACHLICH_FINAL="),
+        )
+        downgraded = radar._trading_radar_report_text_with_final_status_at_eof(
+            finalized, "NICHT_FINAL"
+        )
+        self.assertEqual(downgraded.count("TRADING_RADAR_FACHLICH_FINAL="), 1)
+        self.assertTrue(downgraded.endswith("TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"))
+
+    def test_legacy_closed_section_cleanup_preserves_portfolio_rows_starting_at_12(self):
+        radar = load_radar_module()
+        report = (
+            "10.5 Geschlossene Positionen\n"
+            "TAB-2-ANZAHL=1\n"
+            "12. American Lithium Corp. (5LA1.F) | Position\n"
+            "13. Weitere Position\n"
+            "11. Methodische Hinweise und Datenqualität\n"
+        )
+        cleaned = radar._trading_radar_remove_legacy_closed_section(report)
+        self.assertNotIn("TAB-2-ANZAHL=1", cleaned)
+        self.assertIn("12. American Lithium", cleaned)
+        self.assertIn("13. Weitere Position", cleaned)
+
+    def test_chapter_11_boundary_does_not_match_portfolio_position_eleven(self):
+        radar = load_radar_module()
+        pattern = re.compile(
+            radar._TRADING_RADAR_CHAPTER_11_HEADING_PATTERN,
+            re.IGNORECASE | re.MULTILINE,
+        )
+        report = (
+            "10.5 Geschlossene Positionen\n"
+            "TAB-2-ANZAHL=1\n"
+            "11. American Lithium Corp. (5LA1.F) | Position\n"
+            "12. Weitere Position\n"
+            "11. Methodische Hinweise und Datenqualität\n"
+            "11.1 Datenstatus\n"
+        )
+        matches = list(pattern.finditer(report))
+        self.assertEqual(len(matches), 1)
+        self.assertIn("11. Methodische Hinweise", matches[0].group(0))
+
+        cleaned = radar._trading_radar_remove_legacy_closed_section(report)
+        self.assertNotIn("TAB-2-ANZAHL=1", cleaned)
+        self.assertIn("11. American Lithium", cleaned)
+        self.assertIn("12. Weitere Position", cleaned)
+
     def test_independent_radar_retries_missing_section_and_writes_fallback_status(self):
         source = RADAR.read_text(encoding="utf-8")
         start = source.index("def _gemini_trading_radar_eigenstaendig(")

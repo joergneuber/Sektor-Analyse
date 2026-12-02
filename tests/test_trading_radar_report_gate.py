@@ -79,6 +79,39 @@ class ReportGateTests(unittest.TestCase):
     def test_m05_accepts_report_without_quantities_or_fees(self):
         self.assertEqual(gate.validate_report(report_fixture()), [])
 
+    def test_tab2_digest_boundary_ignores_portfolio_rows_after_closed_block(self):
+        text = report_fixture()
+        text = text.replace(
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+            "11. American Lithium Corp. (5LA1.F) | Portfolio-Position 11\n"
+            "Ticker: AMERICAN_LITHIUM | Einstiegsdatum: 01.08.2026 | Quellzeile: 999\n"
+            "12. Weitere Portfolio-Position | Portfolio-Position 12\n"
+            "11. Methodische Hinweise und Datenqualität\n"
+            "Methodik-Inhalt bleibt erhalten.\n"
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+            1,
+        )
+        errors = gate.validate_report(text)
+        self.assertFalse(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
+        self.assertFalse(any("Tab-2-Export-Fingerprint" in e for e in errors), errors)
+
+    def test_tab2_digest_boundary_ignores_portfolio_rows_starting_at_12(self):
+        text = report_fixture()
+        text = text.replace(
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+            "12. American Lithium Corp. (5LA1.F) | Portfolio-Position 12\n"
+            "Ticker: AMERICAN_LITHIUM | Einstiegsdatum: 01.08.2026 | Quellzeile: 999\n"
+            "13. Weitere Portfolio-Position | Portfolio-Position 13\n"
+            "11. Methodische Hinweise und Datenqualität\n"
+            "Methodik-Inhalt bleibt erhalten.\n"
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+            1,
+        )
+        errors = gate.validate_report(text)
+        self.assertFalse(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
+        self.assertFalse(any("Tab-2-Export-Fingerprint" in e for e in errors), errors)
+
+
     def test_m05_rejects_tab2_count_mismatch(self):
         errors = gate.validate_report(report_fixture(tab2_count=3))
         self.assertTrue(any("Tab-2-Zählung widerspricht" in e for e in errors), errors)
