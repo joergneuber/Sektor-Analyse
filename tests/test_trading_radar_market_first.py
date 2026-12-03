@@ -269,7 +269,16 @@ def test_fomc_event_is_not_marked_verified_when_official_source_is_unavailable(t
     result = _enrich_fomc_event(body, report, calendar, source_requester=lambda *a, **k: (_ for _ in ()).throw(TimeoutError("offline")))
     assert "Quellenprüfung: NICHT VERIFIZIERT" in result
     whole = report + result + "\n### 4. Assetklassenvergleich\n"
-    _, findings = normalize_event_section(whole)
+
+    # The test models an unavailable official source. Keep the second
+    # normalization pass offline as well; otherwise a successful real Fed
+    # request can legitimately upgrade the event and make this test flaky.
+    def offline_fed_requester(*args, **kwargs):
+        raise TimeoutError("offline test fixture")
+
+    _, findings = normalize_event_section(
+        whole, fomc_requester=offline_fed_requester
+    )
     assert any("nicht live" in finding.lower() for finding in findings)
 
 

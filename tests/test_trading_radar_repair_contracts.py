@@ -21,13 +21,23 @@ def load_name_normalizer(tmpdir):
     tree = ast.parse(source)
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                 and n.name == "_trading_radar_name_ticker_normalisieren")
+    combination_findings_node = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef)
+        and n.name == "_trading_radar_name_ticker_kombinations_findings"
+    )
     namespace = {"os": os, "json": json, "re": __import__("re"), "__file__": str(Path(tmpdir) / "module.py")}
     Path(tmpdir, ".firma_name_cache.json").write_text(json.dumps({
         "GC=F": {"name": "Royal Gold Future", "missing": False},
         "RGLD": {"name": "Royal Gold Future, Inc.", "missing": False},
         "FRED": {"name": "FRED Fake Security", "missing": False},
     }), encoding="utf-8")
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "normalizer.py", "exec"), namespace)
+    # The production normalizer delegates issuer/ticker consistency checks
+    # to this helper. Execute both definitions in their original dependency
+    # order so the isolated test mirrors the production module namespace.
+    exec(compile(
+        ast.Module(body=[combination_findings_node, node], type_ignores=[]),
+        "normalizer.py", "exec",
+    ), namespace)
     return namespace[node.name]
 
 

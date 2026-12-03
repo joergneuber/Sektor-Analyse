@@ -65,7 +65,15 @@ def test_run430071_generic_json_fence_can_be_persisted_and_version_synchronized(
 
 
 def test_run430071_event_placeholders_and_cache_sources_are_not_verified():
-    report, findings = normalize_event_section(_report())
+    # The fixture deliberately represents CACHE-only sources. Prevent a live
+    # ForexFactory response from upgrading one of them during the regression
+    # test; production live verification remains covered by dedicated tests.
+    def offline_forexfactory_requester(*args, **kwargs):
+        raise TimeoutError("offline test fixture")
+
+    report, findings = normalize_event_section(
+        _report(), forexfactory_requester=offline_forexfactory_requester
+    )
     assert "Ereignis ohne Datum" in findings
     assert "Ereignis ohne verifizierte Quelle" in findings
     section = report.split("3. Ereignisradar", 1)[1].split("4. Assetklassenvergleich", 1)[0]
