@@ -542,3 +542,245 @@ def test_report_with_duplicate_or_reordered_section_is_rejected():
     )
     assert not radar._trading_radar_vorbericht_text_gueltig(duplicate)
     assert not radar._trading_radar_vorbericht_text_gueltig(reordered)
+
+
+def test_us10y_value_in_full_predecessor_report_body_is_paired_as_changed():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. US10Y nominal yield: 4.8500 %.",
+    )
+    current = report([
+        "1. [GEÄNDERT] US10Y nominal yield: 5.0600 % "
+        "(Vorher: 4.8500 % → Nachher: 5.0600 %).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    ).replace(
+        "Stärkste Belege:",
+        "ENTFALLEN AUS DER DELTA-LISTE:\n- VIX bei 23.81.\nStärkste Belege:",
+    )
+
+    comparison_input = current.replace("[GEÄNDERT] ", "").replace(
+        " (Vorher: 4.8500 % → Nachher: 5.0600 %)", ""
+    )
+    result = radar.vergleiche_trading_radar_vorberichte(previous, comparison_input)
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["geaendert"]) == 1
+    assert result["geaendert"][0]["vorher"].endswith("US10Y nominal yield: 4.8500 %.")
+    assert result["entfallen"] == ["VIX bei 23.81."]
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
+
+
+def test_output_gate_rejects_multiple_measurements_in_one_before_after_fragment():
+    previous = report(["1. Fed Funds Effective Rate bei 3.8800 %."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. "
+        "Fed Funds Effective Rate 3.8800 % und US2Y Treasury 4.6300 %.",
+    )
+    current = report([
+        "1. [GEÄNDERT] Fed Funds Effective Rate bei 3.8900 % "
+        "(Vorher: Fed Funds Effective Rate 3.8800 % und US2Y Treasury 4.6300 % "
+        "→ Nachher: Fed Funds Effective Rate 3.8900 %).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+
+
+def test_conflicting_full_report_values_make_metric_comparison_not_verifiable():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. "
+        "US10Y nominal yield: 4.8500 %. "
+        "US10Y nominal yield: 4.9000 %.",
+    )
+    current = report(["1. US10Y nominal yield: 5.0600 %."])
+
+    result = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert result["status"] == "NICHT_VERIFIZIERBAR"
+    assert result["neu"] == []
+    assert result["geaendert"] == []
+
+
+
+def test_fed_funds_and_tips_are_separately_paired_from_full_report_values():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. "
+        "Fed Funds Effective Rate: 3.8800 %. Realzins (10Y TIPS): 2.7900 %.",
+    )
+    current = report([
+        "1. [GEÄNDERT] Fed Funds Effective Rate: 3.8900 % "
+        "(Vorher: 3.8800 % → Nachher: 3.8900 %).",
+        "2. [GEÄNDERT] Realzins (10Y TIPS): 2.7800 % "
+        "(Vorher: 2.7900 % → Nachher: 2.7800 %).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    ).replace(
+        "Stärkste Belege:",
+        "ENTFALLEN AUS DER DELTA-LISTE:\n- VIX bei 23.81.\nStärkste Belege:",
+    )
+
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
+
+
+def test_tips_scenario_threshold_is_not_treated_as_observed_previous_value():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. Realzins (10Y TIPS) unter 2.50 %.",
+    )
+    assert radar._trading_radar_kennzahlwerte(
+        previous, "US10Y_TIPS_REAL_YIELD"
+    ) == []
+    assert radar._trading_radar_hauptkennzahl(
+        "Realzins (10Y TIPS) unter 2.50 %"
+    ) is None
+
+
+def test_tips_metric_requires_an_immediately_associated_observed_percentage():
+    assert radar._trading_radar_kennzahlwerte(
+        "Realzins (10Y TIPS): 2.7900 %", "US10Y_TIPS_REAL_YIELD"
+    ) == [2.79]
+    assert radar._trading_radar_kennzahlwerte(
+        "Realzins (10Y TIPS) Daten fehlen. VIX 22.50",
+        "US10Y_TIPS_REAL_YIELD",
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "10Y TIPS real yield not available; current VIX 22.50",
+        "US10Y_TIPS_REAL_YIELD",
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "Realzins (10Y TIPS) wird beobachtet; Schwelle 2.50 %, aktueller Wert fehlt",
+        "US10Y_TIPS_REAL_YIELD",
+    ) == []
+    assert radar._trading_radar_hauptkennzahl(
+        "Realzins (10Y TIPS) unter 2.50 %"
+    ) is None
+
+
+def test_us10y_metric_requires_an_immediately_associated_observed_percentage():
+    assert radar._trading_radar_kennzahlwerte(
+        "US10Y nominal yield: 4.8500 %", "US10Y_NOMINAL"
+    ) == [4.85]
+    assert radar._trading_radar_kennzahlwerte(
+        "US10Y nominal yield not available. VIX 22.50",
+        "US10Y_NOMINAL",
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "US10Y nominal yield threshold below 4.00%; current VIX 22.50",
+        "US10Y_NOMINAL",
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "10Y Treasury yield unavailable; S&P 500 6200",
+        "US10Y_NOMINAL",
+    ) == []
+    assert radar._trading_radar_hauptkennzahl(
+        "US10Y nominal yield not available. VIX 22.50"
+    ) is None
+
+
+def test_strict_yield_parsers_require_metric_label_word_boundaries():
+    assert radar._trading_radar_us10y_nominal_values(
+        "XUS10Y nominal yield 4.8500 %"
+    ) == []
+    assert radar._trading_radar_tips_real_yield_values(
+        "XRealzins (10Y TIPS) 2.7900 %"
+    ) == []
+
+
+def test_output_gate_rejects_multiple_strict_metrics_in_one_changed_claim():
+    previous = report(["1. US10Y nominal yield: 4.8500 %."])
+    current = report([
+        "1. [GEÄNDERT] US10Y nominal yield: 5.0600 % und "
+        "Realzins (10Y TIPS): 2.7800 % "
+        "(Vorher: 4.8500 % → Nachher: 5.0600 %).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+
+
+def test_output_gate_rejects_two_values_for_same_strict_metric_in_one_claim():
+    previous = report(["1. US10Y nominal yield: 4.8500 %."])
+    current = report([
+        "1. [GEÄNDERT] US10Y nominal yield: 5.0600 %; "
+        "US10Y nominal yield: 5.1000 % "
+        "(Vorher: 4.8500 % → Nachher: 5.0600 %).",
+    ])
+    current = current.replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+
+
+
+def test_fed_funds_threshold_is_not_misread_as_observed_rate():
+    text = (
+        "Fed Funds Effective Rate: Ziel unter 3.50 %. "
+        "Aktueller beobachteter Wert 3.75 %."
+    )
+    assert radar._trading_radar_kennzahlwerte(
+        text, "FED_FUNDS_EFFECTIVE_RATE"
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "Fed Funds Effective Rate liegt bei 3,88%.",
+        "FED_FUNDS_EFFECTIVE_RATE",
+    ) == [3.88]
+
+
+def test_ism_threshold_is_not_misread_as_observed_pmi():
+    text = (
+        "ISM Manufacturing PMI: Schwelle mindestens 50.0; "
+        "letzter Wert 52.3."
+    )
+    assert radar._trading_radar_kennzahlwerte(
+        text, "ISM_MANUFACTURING_PMI"
+    ) == []
+    assert radar._trading_radar_kennzahlwerte(
+        "ISM Manufacturing PMI bei 55.5.",
+        "ISM_MANUFACTURING_PMI",
+    ) == [55.5]
+
+
+def test_full_report_threshold_does_not_create_false_fed_funds_change():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. "
+        "Fed Funds Effective Rate: Ziel unter 3.50 %.",
+    )
+    current = report(["1. Fed Funds Effective Rate bei 3.75 %."])
+    result = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert result["status"] == "VERIFIZIERT"
+    assert result["neu"] == ["Fed Funds Effective Rate bei 3.75 %."]
+    assert result["geaendert"] == []
+
+
+def test_full_report_threshold_does_not_create_false_ism_change():
+    previous = report(["1. VIX bei 23.81."])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI: Schwelle mindestens 50.0.",
+    )
+    current = report(["1. ISM Manufacturing PMI bei 55.5."])
+    result = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert result["status"] == "VERIFIZIERT"
+    assert result["neu"] == ["ISM Manufacturing PMI bei 55.5."]
+    assert result["geaendert"] == []
