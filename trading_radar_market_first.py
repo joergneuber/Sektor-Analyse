@@ -6,7 +6,7 @@ canonical record and aggregate explicit source statuses without conflating them.
 from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import datetime, date, timezone, timedelta
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import html
 from pathlib import Path
@@ -65,6 +65,34 @@ def _register_verified_evidence(evidence: _EventVerificationEvidence):
 
 def _normalized_event_identity(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _fomc_source_identity(value: Any) -> tuple:
+    """Return a conservative source identity for FOMC provenance comparison.
+
+    Display labels may differ by language ("offizieller Kalender" versus
+    "official calendar") while pointing to the exact same official resource.
+    Compare the canonical HTTPS URL in that case; without a URL, retain a
+    normalized text identity so unrelated descriptions are never conflated.
+    """
+    source = str(value or "").strip()
+    urls = re.findall(r"https://[^\s)<>]+", source, flags=re.I)
+    if not urls:
+        return ("text", _normalized_event_identity(source))
+
+    identities = []
+    for raw_url in urls:
+        candidate = raw_url.rstrip(".,;:!?)]}>")
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            identities.append(("invalid-url", candidate.casefold()))
+            continue
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        path = re.sub(r"/+", "/", parsed.path or "/").rstrip("/").casefold()
+        query = re.sub(r"\s+", "", parsed.query).casefold()
+        identities.append((parsed.scheme.casefold(), host, path, query))
+    return ("url", tuple(sorted(set(identities))))
 
 
 def _is_forexfactory_source(value: Any) -> bool:
@@ -161,6 +189,53 @@ def _fomc_event_kind(value: Any) -> str | None:
     return None
 
 
+def _fomc_event_kind_from_record(value: Any) -> str | None:
+    """Resolve FOMC identity from explicit record fields, not descriptive prose.
+
+    A press-conference metric may legitimately say "Erläuterung des
+    Zinsentscheids". That phrase must not turn the press-conference record into
+    an ambiguous decision/press record. Explicit Event-ID and event headers
+    are identity fields; descriptive fields are only a fallback.
+    """
+    text = str(value or "")
+    id_matches = re.findall(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Event-ID(?:\*\*)?[ \t]*[:=][ \t]*(.*?)[ \t]*$",
+        text,
+    )
+    if any(not item.strip() for item in id_matches):
+        return None
+    id_values = [item.strip().upper() for item in id_matches]
+    id_kinds = {
+        "FOMC_DECISION": "DECISION",
+        "FOMC_PRESS_CONFERENCE": "PRESS_CONFERENCE",
+    }
+    # An explicit but unknown FOMC identity must not be silently ignored in
+    # favour of a matching prose header. Unknown IDs are ambiguous evidence.
+    if any(item not in id_kinds for item in id_values):
+        return None
+    mapped_ids = {id_kinds[item] for item in id_values}
+    if len(mapped_ids) > 1:
+        return None
+
+    header_values = re.findall(
+        r"(?im)^\s*(?:[-*•]\s*)?(?:Ereignis|Termin|Event)\s*[:=]\s*([^\r\n]+)",
+        text,
+    )
+    header_kinds = {
+        kind for kind in (_fomc_event_kind(header) for header in header_values)
+        if kind in {"DECISION", "PRESS_CONFERENCE"}
+    }
+    if len(header_kinds) > 1:
+        return None
+    if mapped_ids and header_kinds and mapped_ids != header_kinds:
+        return None
+    if mapped_ids:
+        return next(iter(mapped_ids))
+    if header_kinds:
+        return next(iter(header_kinds))
+    return _fomc_event_kind(text)
+
+
 def _is_trusted_event_evidence(
     evidence: Any, *, kind: str, event_name: Any, event_date: Any
 ) -> bool:
@@ -217,20 +292,40 @@ def _is_trusted_event_evidence(
             and "welcoming remarks" in _normalized_event_identity(evidence.event_name)
         )
     if kind == "FOMC":
-        event_kind = _fomc_event_kind(event_name)
+        event_kind = _fomc_event_kind_from_record(event_name)
         expected = {
-            "DECISION": ("FOMC_DECISION", "14:00"),
-            "PRESS_CONFERENCE": ("FOMC_PRESS_CONFERENCE", "14:30"),
+            "DECISION": ("FOMC_DECISION", "14:00", "fomc zinsentscheid"),
+            "PRESS_CONFERENCE": ("FOMC_PRESS_CONFERENCE", "14:30", "fomc press conference"),
         }.get(event_kind)
         if expected is None:
             return False
-        expected_id, expected_time = expected
+        expected_id, expected_time, expected_name = expected
+        final = urlsplit(evidence.final_url)
+        event_month = date.fromisoformat(evidence.event_date).month
+        month_name = (
+            "January February March April May June July August September October November December"
+            .split()[event_month - 1]
+        )
+        expected_path = f"/newsevents/{evidence.event_date[:4]}-{month_name.lower()}.htm"
+        if evidence.adapter == "federal_reserve_month_calendar_verifier":
+            source_url_valid = (
+                final.scheme.lower() == "https"
+                and (final.hostname or "").lower() == "www.federalreserve.gov"
+                and final.path.lower() == expected_path.lower()
+            )
+        elif evidence.adapter == "federal_reserve_month_calendar_text_fallback":
+            source_url_valid = (
+                final.scheme.lower() == "https"
+                and (final.hostname or "").lower() == "www.federalreserve.gov"
+                and final.path.lower() == expected_path.lower()
+            )
+        else:
+            source_url_valid = False
         return bool(
-            evidence.event_id == expected_id
+            source_url_valid
+            and evidence.event_id == expected_id
             and evidence.event_time == expected_time
-            and evidence.adapter == "federal_reserve_month_calendar_verifier"
-            and _normalized_event_identity(evidence.event_name)
-            == ("fomc zinsentscheid" if event_kind == "DECISION" else "fomc press conference")
+            and _normalized_event_identity(evidence.event_name) == expected_name
         )
     return False
 
@@ -1927,11 +2022,25 @@ def _contains_calendar_day_number(text: str, day: int) -> bool:
     return bool(re.search(rf"(?<!\d){int(day)}(?!\d)", without_clock_times))
 
 
+_FOMC_ENGLISH_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _fomc_english_month_name(month_number: int) -> str:
+    """Return the Federal Reserve calendar's English month name independent of locale."""
+    month_number = int(month_number)
+    if not 1 <= month_number <= 12:
+        raise ValueError(f"Ungültiger FOMC-Monat: {month_number}")
+    return _FOMC_ENGLISH_MONTH_NAMES[month_number - 1]
+
+
 def _fomc_calendar_date_match(
     text: str, event_date: date, *, page_context: str = ""
 ) -> bool:
     """Match a single day or final day of an explicit range, using page month/year only as context."""
-    month = event_date.strftime("%B")
+    month = _fomc_english_month_name(event_date.month)
     year = str(event_date.year)
     patterns = [
         re.compile(
@@ -1961,6 +2070,177 @@ def _fomc_calendar_date_match(
     return False
 
 
+def _verify_fomc_month_calendar_text_fallback(
+    event_date: date,
+    event_kind: str,
+    *,
+    page_html: str,
+    requested_url: str,
+    final_url: str,
+    status_code: int,
+    retrieved_at: str,
+) -> _EventVerificationEvidence:
+    """Verify FOMC events with an independent text-order parser on the Fed month page.
+
+    The Fed's News & Events landing page is a recent-news index, not a date-scoped
+    event calendar. This fallback therefore re-parses the already validated
+    official monthly calendar response, preserving its actual time/title/day
+    ordering without inventing a second calendar source.
+    """
+    event_kind = str(event_kind or "").strip().upper()
+    if event_kind not in {"DECISION", "PRESS_CONFERENCE"}:
+        raise ValueError("event_kind must be DECISION or PRESS_CONFERENCE")
+    expected_id, expected_name, expected_time, title_pattern = (
+        ("FOMC_DECISION", "FOMC Zinsentscheid", "14:00", re.compile(r"(?i)^\s*FOMC Meeting\s*$"))
+        if event_kind == "DECISION"
+        else (
+            "FOMC_PRESS_CONFERENCE", "FOMC Press Conference", "14:30",
+            re.compile(r"(?i)^\s*FOMC Press Conference\s*$"),
+        )
+    )
+    try:
+        final = urlsplit(final_url)
+        expected_month = _fomc_english_month_name(event_date.month)
+        expected_path = f"/newsevents/{event_date.year}-{expected_month.lower()}.htm"
+        if (
+            int(status_code) != 200
+            or final.scheme.lower() != "https"
+            or (final.hostname or "").lower() != "www.federalreserve.gov"
+            or final.path.lower() != expected_path
+        ):
+            raise ValueError(f"unzulässige Monatskalender-Antwort: HTTP {status_code}; {final_url}")
+
+        raw = str(page_html or "")
+        if not raw.strip():
+            raise ValueError("leere HTML-Antwort")
+        separated = re.sub(
+            r"(?is)<script\b.*?</script>|<style\b.*?</style>", "\n", raw
+        )
+        separated = re.sub(
+            r"(?i)</?(?:h[1-6]|p|div|li|article|section|tr|td|br|ul|ol)\b[^>]*>",
+            "\n", separated,
+        )
+        plain = html.unescape(re.sub(r"<[^>]+>", " ", separated))
+        page_lines = [
+            re.sub(r"\s+", " ", line).strip()
+            for line in plain.splitlines()
+            if line.strip()
+        ]
+        page_text = " ".join(page_lines).casefold()
+        if not re.search(
+            rf"\b{re.escape(expected_month.casefold())}\s+{event_date.year}\b",
+            page_text,
+        ):
+            raise ValueError("Monat/Jahr der offiziellen Fed-Kalenderseite stimmt nicht")
+
+        heading_indices = [
+            i for i, line in enumerate(page_lines)
+            if re.fullmatch(r"(?i)FOMC Meetings", line)
+        ]
+        if len(heading_indices) != 1:
+            raise ValueError(f"{len(heading_indices)} eindeutige FOMC-Meetings-Bereiche")
+        section_start = heading_indices[0] + 1
+        next_section = next(
+            (
+                i for i in range(section_start, len(page_lines))
+                if re.fullmatch(
+                    r"(?i)(?:Statistical Releases|Testimony|Speeches|Other|Press Releases)",
+                    page_lines[i],
+                )
+            ),
+            len(page_lines),
+        )
+        section_lines = page_lines[section_start:next_section]
+        if not section_lines:
+            raise ValueError("FOMC-Meetings-Bereich ist leer")
+
+        clock_pattern = re.compile(
+            r"(?i)\b(0?[1-9]|1[0-2]):([0-5]\d)\s*([ap])\.?\s*m\.?\b"
+        )
+        clock_indices = [
+            (i, clock_pattern.search(line))
+            for i, line in enumerate(section_lines)
+        ]
+        clock_indices = [(i, m) for i, m in clock_indices if m]
+        segments = []
+        for pos, (line_index, clock) in enumerate(clock_indices):
+            segment_end = (
+                clock_indices[pos + 1][0]
+                if pos + 1 < len(clock_indices)
+                else len(section_lines)
+            )
+            segment_lines = section_lines[line_index:segment_end]
+            segments.append((clock, segment_lines, " ".join(segment_lines)))
+
+        meeting_date_context = any(
+            int(clock.group(1)) % 12 + (12 if clock.group(3).casefold() == "p" else 0) == 14
+            and int(clock.group(2)) == 0
+            and any(re.fullmatch(r"(?i)FOMC Meeting", line) for line in segment_lines)
+            and _fomc_calendar_date_match(
+                segment_text, event_date, page_context=page_text
+            )
+            for clock, segment_lines, segment_text in segments
+        )
+
+        matches = []
+        expected_hour, expected_minute = map(int, expected_time.split(":"))
+        for clock, segment_lines, segment_text in segments:
+            hour = int(clock.group(1)) % 12
+            if clock.group(3).casefold() == "p":
+                hour += 12
+            minute = int(clock.group(2))
+            if (hour, minute) != (expected_hour, expected_minute):
+                continue
+            title_found = any(title_pattern.fullmatch(line) for line in segment_lines)
+            if not title_found:
+                continue
+            if event_kind == "DECISION":
+                date_matches = _fomc_calendar_date_match(
+                    segment_text, event_date, page_context=page_text
+                )
+            else:
+                date_matches = (
+                    meeting_date_context
+                    and _contains_calendar_day_number(segment_text, event_date.day)
+                )
+            if date_matches:
+                matches.append(segment_text)
+
+        if len(matches) != 1:
+            raise ValueError(
+                f"{len(matches)} exakte {expected_name}-Treffer am "
+                f"{event_date.isoformat()} um {expected_time}"
+            )
+
+        response_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        detail = (
+            f"HTTP 200; {expected_name}; Datum={event_date.isoformat()}; Zeit={expected_time} "
+            f"America/New_York; unabhängiger Textparser des offiziellen Fed-Monatskalenders; "
+            f"Final={final_url}; Abruf={requested_url}; Payload-SHA256={response_hash}"
+        )
+        evidence = _EventVerificationEvidence(
+            kind="FOMC", event_id=expected_id, event_name=expected_name,
+            event_date=event_date.isoformat(), event_time=expected_time,
+            timezone="America/New_York", requested_url=requested_url,
+            final_url=final_url, http_status=int(status_code),
+            retrieved_at=retrieved_at, content_match=True,
+            adapter="federal_reserve_month_calendar_text_fallback",
+            response_sha256=response_hash, verified=True, detail=detail,
+        )
+        return _register_verified_evidence(evidence)
+    except Exception as exc:
+        return _EventVerificationEvidence(
+            kind="FOMC", event_id=expected_id, event_name=expected_name,
+            event_date=event_date.isoformat(), event_time=expected_time,
+            timezone="America/New_York", requested_url=requested_url,
+            final_url=final_url, http_status=int(status_code or 0),
+            retrieved_at=retrieved_at, content_match=False,
+            adapter="federal_reserve_month_calendar_text_fallback",
+            response_sha256="", verified=False,
+            detail=f"Fed-Monatskalender-Textfallback fehlgeschlagen: {type(exc).__name__}: {exc}",
+        )
+
+
 def _verify_fomc_official_source(
     event_date: date, *, requester=None, event_kind: str = "DECISION"
 ) -> _EventVerificationEvidence:
@@ -1973,7 +2253,8 @@ def _verify_fomc_official_source(
         if event_kind == "DECISION"
         else ("FOMC_PRESS_CONFERENCE", "FOMC Press Conference", "14:30")
     )
-    month_slug = f"{event_date:%Y}-{event_date.strftime('%B').lower()}"
+    month_name = _fomc_english_month_name(event_date.month)
+    month_slug = f"{event_date.year}-{month_name.lower()}"
     urls = [
         f"https://www.federalreserve.gov/newsevents/{month_slug}.htm?view=calendar",
         f"https://www.federalreserve.gov/newsevents/{month_slug}.htm",
@@ -2027,7 +2308,8 @@ def _verify_fomc_official_source(
             )
             if group_match:
                 group_text = plain_text(group_match.group(1))
-                blocks = [group_match.group(1)]
+                # Keep the section only as date context. A section-wide text
+                # match must never bind a clock to a different event title.
         meeting_date_context = any(
             re.search(r"\bfomc\s+meeting\b", plain_text(block))
             and re.search(r"\b2\s*:\s*00\s*p\.?m\.?\b", plain_text(block))
@@ -2035,7 +2317,7 @@ def _verify_fomc_official_source(
             for block in blocks
         )
         page_month_year_ok = bool(
-            re.search(rf"\b{re.escape(event_date.strftime('%B'))}\s+{event_date.year}\b", page_text, re.I)
+            re.search(rf"\b{re.escape(month_name)}\s+{event_date.year}\b", page_text, re.I)
         )
         matching = []
         for block in blocks:
@@ -2066,21 +2348,9 @@ def _verify_fomc_official_source(
             if event_kind == "DECISION":
                 if has_fomc_meeting and re.search(r"\b2\s*:\s*00\s*p\.?m\.?\b", block_text):
                     matching.append(block_text)
-                elif group_text and _fomc_calendar_date_match(group_text, event_date, page_context=page_text) and re.search(
-                    r"\bfomc\s+meeting\b", group_text
-                ) and re.search(r"\b2\s*:\s*00\s*p\.?m\.?\b", group_text):
-                    matching.append(group_text)
             else:
                 if has_press_conference and re.search(r"\b2\s*:\s*30\s*p\.?m\.?\b", block_text):
                     matching.append(block_text)
-                elif group_text and _fomc_calendar_date_match(group_text, event_date, page_context=page_text):
-                    press_segment = re.search(
-                        r"(?is)(?:press\s+conference|fomc\s+press\s+conference)(.{0,180})",
-                        group_text,
-                    )
-                    if press_segment and re.search(r"\b2\s*:\s*30\s*p\.?m\.?\b", press_segment.group(0)):
-                        if _contains_calendar_day_number(press_segment.group(0), event_date.day):
-                            matching.append(press_segment.group(0))
         # Deduplicate the same logical row if both table and group parsing saw it.
         matching = list(dict.fromkeys(matching))
         if len(matching) == 1:
@@ -2103,6 +2373,35 @@ def _verify_fomc_official_source(
         errors.append(
             f"{requested_url} -> {len(matching)} passende {expected_name}-Einträge für {event_date.isoformat()}"
         )
+
+    # Some Fed monthly-calendar revisions render time, title and release day
+    # in adjacent non-table nodes. Re-parse the same validated official month
+    # page with a strict text-order parser; the News & Events landing page is
+    # only a recent-news index and is not a date-scoped event calendar.
+    if responses:
+        requested_url, final_url, raw_html, status_code, retrieved_at = responses[-1]
+        fallback_evidence = _verify_fomc_month_calendar_text_fallback(
+            event_date,
+            event_kind,
+            page_html=raw_html,
+            requested_url=requested_url,
+            final_url=final_url,
+            status_code=status_code,
+            retrieved_at=retrieved_at,
+        )
+        if fallback_evidence.verified:
+            if errors:
+                fallback_evidence = replace(
+                    fallback_evidence,
+                    detail=(
+                        fallback_evidence.detail
+                        + "; vorherige Abrufversuche fehlgeschlagen: "
+                        + " | ".join(errors)
+                    ),
+                )
+                return _register_verified_evidence(fallback_evidence)
+            return fallback_evidence
+        errors.append(fallback_evidence.detail)
 
     diagnostic = " | ".join(errors) if errors else "keine offizielle Kalenderantwort erhalten"
     return _EventVerificationEvidence(
@@ -2177,7 +2476,7 @@ def _enrich_fomc_event(
     today=None,
 ) -> str:
     """Enrich FOMC record, marking it verified only after a live official-source check."""
-    event_kind = _fomc_event_kind(body)
+    event_kind = _fomc_event_kind_from_record(body)
     if event_kind not in {"DECISION", "PRESS_CONFERENCE"}:
         return body
     try:
@@ -2334,7 +2633,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             r"(?is)\bFOMC\b.{0,1200}?^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
             body, re.MULTILINE,
         )
-        body_fomc_kind = _fomc_event_kind(body)
+        body_fomc_kind = _fomc_event_kind_from_record(body)
         fomc_kind = body_fomc_kind
         if fomc_kind is None:
             first_fomc_header = re.search(
@@ -2480,8 +2779,8 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         normalized = normalized.replace("**", "").replace("__", "")
         return bool(field.match(normalized))
     def fomc_event_kind(value: str) -> str | None:
-        """Use the canonical identity classifier; ambiguous labels never merge."""
-        return _fomc_event_kind(value)
+        """Use explicit FOMC identity fields before descriptive record prose."""
+        return _fomc_event_kind_from_record(value)
 
     starts = []
     has_event_clock_headers = any(
@@ -2519,16 +2818,41 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         is_same_fomc_event = False
         if m and starts:
             current_text = "\n".join(lines[starts[-1]:i])
+            candidate_end = next(
+                (
+                    candidate_index for candidate_index in range(i + 1, len(lines))
+                    if re.match(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)", lines[candidate_index])
+                    and not is_field_line(lines[candidate_index])
+                ),
+                len(lines),
+            )
+            candidate_text = "\n".join(lines[i:candidate_end])
             current_date = re.search(r"\b20\d{2}-\d{2}-\d{2}\b", current_text)
-            summary_date = re.search(r"\b20\d{2}-\d{2}-\d{2}\b", m.group(1))
+            summary_date = re.search(r"\b20\d{2}-\d{2}-\d{2}\b", candidate_text)
             current_kind = fomc_event_kind(current_text)
-            summary_kind = fomc_event_kind(m.group(1))
+            summary_kind = fomc_event_kind(candidate_text)
+            current_clock = re.search(
+                r"(?im)^\s*(?:[-*•]\s*)?Uhrzeit\s*[:=]\s*([0-2]?\d:[0-5]\d)", current_text
+            )
+            summary_clock = re.search(
+                r"(?im)^\s*(?:[-*•]\s*)?Uhrzeit\s*[:=]\s*([0-2]?\d:[0-5]\d)", candidate_text
+            )
+            clocks_compatible = not (
+                current_clock and summary_clock
+                and current_clock.group(1) != summary_clock.group(1)
+            )
             is_same_fomc_event = bool(
                 current_date and summary_date
                 and current_date.group(0) == summary_date.group(0)
-                and current_kind is not None
+                and current_kind in {"DECISION", "PRESS_CONFERENCE"}
                 and current_kind == summary_kind
+                and clocks_compatible
             )
+            if is_same_fomc_event:
+                # Drop only the repeated event header. Its following fields
+                # remain in the canonical record and are independently
+                # normalized/verified below.
+                lines[i] = ""
         if m and (is_event_header or is_date_record or not is_field_line(line)) and not is_same_fomc_event:
             starts.append(i)
     if not starts:
@@ -2551,7 +2875,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         normalized_records = []
         for rec_lines in records:
             record_text = _canonicalize_fomc_identity_fields("\n".join(rec_lines).strip())
-            record_kind = _fomc_event_kind(record_text)
+            record_kind = _fomc_event_kind_from_record(record_text)
             if record_kind in {"DECISION", "PRESS_CONFERENCE"}:
                 date_match = re.search(
                     r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
@@ -2791,7 +3115,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 f"{timezone_value} {header_zone}" if timezone_value else header_zone
             )
         evidence = None
-        event_fomc_kind = _fomc_event_kind(plain_rec)
+        event_fomc_kind = _fomc_event_kind_from_record(plain_rec)
         if _is_ecb_council_event(name):
             evidence, adapter_detail = _verify_ecb_governing_council_event(
                 name,
@@ -2947,8 +3271,46 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             )
             source_line_pattern = re.compile(r"(?im)^\s*(?:[-*•]\s*)?(?:Quelle|Source)\s*[:=].*$")
             inline_source_pattern = re.compile(r"(?i)(\|\s*(?:Quelle|Source)\s*[:=]\s*)[^|;\r\n]*")
-            if source_line_pattern.search(rec):
-                rec = source_line_pattern.sub("- Quelle: " + canonical_source, rec, count=1)
+            if evidence.kind == "FOMC":
+                source_values = [
+                    re.sub(
+                        r"(?i)^\s*(?:[-*•]\s*)?(?:Quelle|Source)\s*[:=]\s*",
+                        "",
+                        line,
+                    ).strip()
+                    for line in rec.splitlines()
+                    if source_line_pattern.match(line)
+                ]
+                source_values.extend(
+                    value.strip()
+                    for value in re.findall(
+                        r"(?i)\|\s*(?:Quelle|Source)\s*[:=]\s*([^|;\r\n]*)",
+                        rec,
+                    )
+                )
+                distinct_sources = {
+                    _fomc_source_identity(value)
+                    for value in source_values
+                }
+                if len(distinct_sources) > 1:
+                    findings.append(
+                        "FOMC-Datensatz enthält widersprüchliche Quellenangaben"
+                    )
+                else:
+                    if source_line_pattern.search(rec):
+                        rec = source_line_pattern.sub("- Quelle: " + canonical_source, rec)
+                    if inline_source_pattern.search(rec):
+                        rec = inline_source_pattern.sub(
+                            lambda match: match.group(1) + canonical_source, rec
+                        )
+                    if not source_values:
+                        rec = rec.rstrip() + "\n- Quelle: " + canonical_source
+            elif source_line_pattern.search(rec):
+                # Preserve the pre-existing single-source normalization for
+                # non-FOMC events; this change must not alter other adapters.
+                rec = source_line_pattern.sub(
+                    "- Quelle: " + canonical_source, rec, count=1
+                )
             elif inline_source_pattern.search(rec):
                 rec = inline_source_pattern.sub(lambda match: match.group(1) + canonical_source, rec, count=1)
             else:
@@ -3153,11 +3515,34 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         # Re-evaluate the normalized record, not the pre-normalization copy;
         # an earlier LIVE_VERIFIZIERT marker may have been downgraded above.
         plain_rec = re.sub(r"\*\*([^*]+)\*\*", r"\1", rec)
-        if _fomc_event_kind(plain_rec) and not re.search(
+        if _fomc_event_kind_from_record(plain_rec) and not re.search(
             r"(?im)^\s*(?:[-*•]\s*)?Quellenprüfung\s*[:=]\s*[^\r\n]*\bLIVE_VERIFIZIERT\b",
             plain_rec,
         ):
             findings.append("FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert")
+        if _fomc_event_kind_from_record(plain_rec):
+            # When repeated same-event blocks were merged, collapse only exact
+            # duplicate identity/source/status fields. Conflicting values are
+            # deliberately retained so the report remains fail-closed.
+            seen_fomc_fields = {}
+            cleaned_fomc_lines = []
+            for field_line in rec.splitlines():
+                field_match = re.match(
+                    r"(?i)^\s*(?:[-*•]\s*)?(Event-ID|Datum|Uhrzeit|Zeitzone|Kennzahl|Quelle|Quellenprüfung)\s*[:=]\s*(.*)$",
+                    field_line,
+                )
+                if field_match:
+                    field_key = field_match.group(1).casefold()
+                    field_value = re.sub(r"\s+", " ", field_match.group(2)).strip().casefold()
+                    if field_key in seen_fomc_fields:
+                        if seen_fomc_fields[field_key] == field_value:
+                            continue
+                        findings.append(
+                            f"FOMC-Datensatz enthält widersprüchliche Werte für Feld '{field_match.group(1)}'"
+                        )
+                    seen_fomc_fields[field_key] = field_value
+                cleaned_fomc_lines.append(field_line)
+            rec = "\n".join(cleaned_fomc_lines)
         unique.append(rec)
     rebuilt = "\n".join(intro + ([""] if intro and unique else []) + [r for r in unique])
     if not unique and body.strip():

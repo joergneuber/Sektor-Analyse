@@ -2033,6 +2033,24 @@ def _trading_radar_evidenz_messwerte(value):
     return _trading_radar_numerische_werte(text)
 
 
+def _trading_radar_delta_aussage_fuer_vergleich(value):
+    """Remove a Vorher/Nachher pair but retain its Nachher value exactly once."""
+    text = str(value or "")
+    pattern = re.compile(
+        r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*(.*?)\)"
+    )
+    match = pattern.search(text)
+    if not match:
+        return text.strip()
+    claim = (text[:match.start()] + text[match.end():]).strip()
+    after_value = match.group(1).strip(" \t().")
+    after_numbers = _trading_radar_evidenz_messwerte(after_value)
+    claim_numbers = _trading_radar_evidenz_messwerte(claim)
+    if after_numbers and all(claim_numbers.count(number) >= after_numbers.count(number) for number in set(after_numbers)):
+        return re.sub(r"\s+", " ", claim).strip()
+    return re.sub(r"\s+", " ", (claim + " " + after_value).strip()).strip()
+
+
 def _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key=None):
     """True, wenn alle Zahlen der Delta-Aussage im passenden Kennzahlkontext belegt sind."""
     aktuelle_werte = _trading_radar_numerische_werte(aussage)
@@ -2060,6 +2078,19 @@ def _trading_radar_kennzahlwerte(text, key):
     # Die frühere Suche über 100 Zeichen konnte Szenarioschwellen, Forecasts
     # oder andere Zahlen derselben Textpassage als Ist-Wert übernehmen.
     strict_patterns = {
+        "US2Y_TREASURY": (
+            r"(?<!\w)US\s*2Y\s+Treasury(?!\w)"
+            r"\s*(?:(?:liegt|steht|notiert|bleibt)\s+(?:unverändert\s+)?)?"
+            r"(?:(?:bei|at)\s+|(?:beträgt|betrug|is)\s+|[:=]\s*)?"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+        ),
+        "CPI_INDEX": (
+            r"(?<!Kern-)(?<!Kern )(?<!\w)VPI"
+            r"(?:\s*\(\s*CPI\s*\))?"
+            r"\s*(?:(?:liegt|steht|notiert)\s+)?"
+            r"(?:(?:bei|von|at)\s+|[:=]\s*)?"
+            r"(?P<value>\d{2,}(?:[.,]\d+)?)"
+        ),
         "ISM_MANUFACTURING_PMI": (
             r"(?<!\w)ISM(?:\s+Manufacturing)?\s+PMI(?!\w)"
             r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?)?"
@@ -2102,8 +2133,10 @@ def _trading_radar_erkannte_kennzahlen(text):
     """Liefert alle erkannten Kennzahlwerte einer einzelnen Delta-Aussage."""
     keys = (
         "ISM_MANUFACTURING_PMI",
+        "US2Y_TREASURY",
         "US10Y_NOMINAL",
         "US10Y_TIPS_REAL_YIELD",
+        "CPI_INDEX",
         "FED_FUNDS_EFFECTIVE_RATE",
         "CME_FEDWATCH_PROBABILITY",
     )
@@ -2202,9 +2235,11 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
             and alt_metric[0] == neu_metric[0]
             and alt_metric[1] == neu_metric[1]
         )
-        gleiche_zahlenbasis = (
-            _trading_radar_numerische_werte(alt_rest[i])
-            == _trading_radar_numerische_werte(neu_rest[j])
+        gleiche_zahlenbasis = bool(
+            gleiche_kennzahl
+            and _trading_radar_numerik_in_vorbericht_belegt(
+                neu_rest[j], vorbericht, alt_metric[0]
+            )
         )
         if gleiche_kennzahl and gleiche_zahlenbasis:
             unveraendert.append({"aussage": neu_rest[j], "vorher": alt_rest[i]})
@@ -2314,8 +2349,13 @@ def lade_letzte_auswertung_von_drive():
 
 
 def _trading_radar_vorbericht_status_ergänzen(bericht, status):
-    """Ergänzt einen fehlenden, deterministischen Vorberichtstatus im Delta-Block."""
+    """Sichert Überschrift und genau einen autoritativen Statusanker im Delta-Block."""
     text = str(bericht or "")
+    final_status = (
+        status if str(status or "").strip().upper()
+        in {"VERIFIZIERT", "NICHT VERIFIZIERBAR"}
+        else "NICHT VERIFIZIERBAR"
+    )
     section = re.search(
         r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b",
         text,
@@ -2328,20 +2368,81 @@ def _trading_radar_vorbericht_status_ergänzen(bericht, status):
     )
     end = section.end() + section_end_match.start() if section_end_match else len(text)
     body = text[section.start():end]
-    if re.search(r"(?im)^\s*Vorberichtvergleich\s*:", body):
-        return text
-    heading = re.search(
-        r"(?im)^(?P<line>\s*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*)$",
-        body,
+    heading_pattern = re.compile(
+        r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht[ \t]*:[ \t]*$"
     )
-    if heading:
+    heading = heading_pattern.search(body)
+    status_pattern = re.compile(
+        r"(?im)^(?P<prefix>\s*Vorberichtvergleich\s*:\s*)(?P<status>VERIFIZIERT|NICHT VERIFIZIERBAR)\s*$"
+    )
+    statuses = list(status_pattern.finditer(body))
+
+    if heading is None:
+        # The model can emit the status and numbered delta rows without the
+        # parser's required heading. Insert the heading immediately before the
+        # existing status; never place it above EXECUTIVE ENTSCHEIDUNG.
+        if statuses:
+            insert_at = section.start() + statuses[0].start()
+        else:
+            first_delta = re.search(
+                r"(?im)^\s*(?:[-*•]\s*)?\d+[.)]\s*\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]",
+                body,
+            )
+            if first_delta:
+                insert_at = section.start() + first_delta.start()
+            else:
+                confidence_line = re.search(r"(?im)^.*Konfidenz\s*:[^\r\n]*$", body)
+                if confidence_line:
+                    insert_at = section.start() + confidence_line.end()
+                else:
+                    executive_end = re.search(r"(?im)^.*EXECUTIVE\s+ENTSCHEIDUNG.*$", body)
+                    if executive_end:
+                        insert_at = section.start() + executive_end.end()
+                    else:
+                        # Minimal/legacy reports may omit the decorative
+                        # EXECUTIVE ENTSCHEIDUNG label. Preserve the baseline
+                        # fallback: anchor the required heading after the
+                        # actual section-1 title instead of silently skipping
+                        # the status contract.
+                        section_title = re.search(
+                            r"(?im)^.*1[.·]\s*Trading-Radar.*$", body
+                        )
+                        if not section_title:
+                            return text
+                        insert_at = section.start() + section_title.end()
+        prefix = "" if text[:insert_at].endswith("\n") else "\n"
+        text = (
+            text[:insert_at] + prefix
+            + "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+            + text[insert_at:]
+        )
+        # Recompute section bounds after insertion.
+        section_end_match = re.search(
+            r"(?im)^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$",
+            text[section.end():],
+        )
+        end = section.end() + section_end_match.start() if section_end_match else len(text)
+        body = text[section.start():end]
+        statuses = list(status_pattern.finditer(body))
+    elif not statuses:
         insert_at = section.start() + heading.end()
-    else:
-        section_heading_end = re.search(r"(?m)^.*1[.·]\s*Trading-Radar.*$", body)
-        if not section_heading_end:
-            return text
-        insert_at = section.start() + section_heading_end.end()
-    return text[:insert_at] + f"\nVorberichtvergleich: {status}" + text[insert_at:]
+        text = text[:insert_at] + f"\nVorberichtvergleich: {final_status}" + text[insert_at:]
+        return text
+
+    # A single model-supplied status is not authoritative: the actual
+    # predecessor validation determines the only permitted value. Keep
+    # duplicate markers intact so the downstream gate can still reject them.
+    if len(statuses) == 1:
+        match = statuses[0]
+        absolute_start = section.start() + match.start("status")
+        absolute_end = section.start() + match.end("status")
+        text = text[:absolute_start] + final_status + text[absolute_end:]
+    elif not statuses:
+        heading = heading_pattern.search(body)
+        if heading:
+            insert_at = section.start() + heading.end()
+            text = text[:insert_at] + f"\nVorberichtvergleich: {final_status}" + text[insert_at:]
+    return text
 
 
 def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbericht):
@@ -2355,12 +2456,20 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
     if not section:
         return ["Vorberichtvergleich: Abschnitt 1 konnte nicht eindeutig abgegrenzt werden."]
     body = section.group(1)
+    all_status_lines = re.findall(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Vorberichtvergleich(?:\*\*)?[ \t]*:[^\r\n]*$",
+        body,
+    )
     statuses = re.findall(
         r"(?im)^\s*Vorberichtvergleich\s*:\s*(VERIFIZIERT|NICHT VERIFIZIERBAR)\s*$",
         body,
     )
     previous_valid = _trading_radar_vorbericht_text_gueltig(vorheriger_vorbericht)
     errors = []
+    if len(all_status_lines) != len(statuses):
+        return [
+            "Vorberichtvergleich: Statuszeile enthält ein ungültiges oder nicht unterstütztes Format."
+        ]
     if len(statuses) != 1:
         return ["Vorberichtvergleich: Status muss genau einmal und eindeutig ausgewiesen sein."]
 
@@ -2394,10 +2503,9 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
         r"\1",
         text,
     )
-    bereinigter_bericht = re.sub(
-        r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*.*?\)",
-        "",
-        bereinigter_bericht,
+    bereinigter_bericht = "\n".join(
+        _trading_radar_delta_aussage_fuer_vergleich(line)
+        for line in bereinigter_bericht.splitlines()
     )
     erwartung = vergleiche_trading_radar_vorberichte(vorheriger_vorbericht, bereinigter_bericht)
     if erwartung["status"] != "VERIFIZIERT":
@@ -2427,12 +2535,25 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
             continue
         category = match.group(1).upper()
         claim = match.group(2).strip()
-        claim_without_evidence = re.sub(
-            r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*.*?\)",
-            "",
-            claim,
-        ).strip()
+        claim_without_evidence = _trading_radar_delta_aussage_fuer_vergleich(claim)
         normalized_claim = norm(claim_without_evidence)
+        recognized_metrics = _trading_radar_erkannte_kennzahlen(claim_without_evidence)
+        if category == "GEÄNDERT" and len(recognized_metrics) > 1:
+            errors.append(
+                "Vorberichtvergleich: eine nummerierte [GEÄNDERT]-Aussage enthält mehrere Kennzahlen; "
+                "jede Kennzahl muss separat mit eigenem Vorher-/Nachher-Paar ausgewiesen werden."
+            )
+        elif category == "NEU" and len(recognized_metrics) > 1:
+            already_observed = [
+                key for key, _value in recognized_metrics
+                if _trading_radar_kennzahlwerte(vorheriger_vorbericht, key)
+            ]
+            if already_observed:
+                errors.append(
+                    "Vorberichtvergleich: [NEU] enthält mehrere Kennzahlen, von denen mindestens eine "
+                    "bereits im vollständigen Vorbericht vorhanden ist; die Werte müssen getrennt "
+                    "und als geändert/unverändert geprüft werden."
+                )
         if normalized_claim in alle_erkannten_claims:
             errors.append("Vorberichtvergleich: eine Delta-Aussage ist im aktuellen Bericht doppelt aufgeführt.")
         alle_erkannten_claims.add(normalized_claim)
@@ -6635,7 +6756,7 @@ Nicht bloß Daten paraphrasieren: Delta zur letzten Version, konkrete Evidenz un
 Nutze bereitgestellte Python-Quellen und den Altbericht nur als Fakten-/Historienkontext. Analysiere neu; kopiere den Altbericht nicht. Keine Daten nach dem Cutoff verwenden. Die fünf fachlichen Schritte sind in genau dieser Reihenfolge abzuarbeiten; das Portfolio darf weder Marktregime noch Thesen noch Kandidaten vorgeben.
 TRENNUNG: Kennzeichne Datenfakten mit Quelle/Zeitraum, daraus abgeleitete Interpretation und unbestätigte Hypothesen ausdrücklich getrennt. Erfinde weder Zahlen noch Kausalität oder technische Werte. Wenn Daten fehlen, benenne exakt, welche Schlussfolgerung dadurch nicht möglich ist und welche Quelle/Bestätigung fehlt.
 KERNFRAGE: Was ist angesichts der gelieferten Daten die wahrscheinlichste Marktbewegung im relevanten Zeithorizont, welche Assetklassen/Segmente sind relativ am attraktivsten bzw. schwächsten, wodurch wird die Einschätzung gestützt und wodurch widerlegt? Wenn keine belastbare Richtung ableitbar ist, sage das ausdrücklich und erkläre, welche Daten widersprüchlich oder unzureichend sind.
-ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), die wichtigsten Veränderungen seit dem letzten Trading-Radar-Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. VORBERICHTSVERGLEICH IST VERBINDLICH: Verwende ausschließlich den unter ALTBERICHT bereitgestellten, datierten und inhaltlich validierten Trading_Radar-Bericht als unmittelbaren Vorgänger. Beginne die Delta-Liste mit "Vorberichtvergleich: VERIFIZIERT" und kennzeichne jede nummerierte Aussage ausdrücklich mit [NEU], [GEÄNDERT] oder [UNVERÄNDERT]; aus der Executive-Delta-Liste entfallene Aussagen werden zusätzlich unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt (das bedeutet nicht automatisch, dass der Sachverhalt im Gesamtbericht entfallen ist). Für [GEÄNDERT] muss der alte und neue Wortlaut bzw. Messwert ausdrücklich in Klammern als "(Vorher: ... → Nachher: ...)" gegenübergestellt werden; pro nummerierter [GEÄNDERT]-Aussage ist genau eine Kennzahl mit genau einem Vorher-/Nachher-Paar zulässig; unterschiedliche Kennzahlen sind als getrennte nummerierte Aussagen auszugeben. Für [NEU]/ENTFALLEN muss die Abwesenheit im jeweiligen Gegenbericht geprüft sein. Eine unveränderte Kennzahl oder Aussage darf nicht als Veränderung ausgegeben werden (z. B. ISM 55.5 in beiden Berichten = UNVERÄNDERT, sofern keine andere belegte Komponente neu ist). Jede behauptete Änderung muss durch konkrete Inhalte aus beiden Berichten belegt sein. Wenn ALTBERICHT ausdrücklich NICHT VERIFIZIERBAR ist oder kein gültiger Vorgänger vorliegt, schreibe "Vorberichtvergleich: NICHT VERIFIZIERBAR" und behaupte keine neuen/geänderten/entfallenen Punkte; leite keine Vergleichsbasis aus Auswertung(*).txt, Thesenregister oder Langzeithistorie ab. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
+ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), die wichtigsten Veränderungen seit dem letzten Trading-Radar-Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. VORBERICHTSVERGLEICH IST VERBINDLICH: Verwende ausschließlich den unter ALTBERICHT bereitgestellten, datierten und inhaltlich validierten Trading_Radar-Bericht als unmittelbaren Vorgänger. Gib unmittelbar vor der Delta-Liste die exakte Überschrift "Wichtigste Veränderungen seit dem letzten Bericht:" aus. Direkt darunter steht genau eine Statuszeile "Vorberichtvergleich: VERIFIZIERT"; kennzeichne danach jede nummerierte Aussage ausdrücklich mit [NEU], [GEÄNDERT] oder [UNVERÄNDERT]; aus der Executive-Delta-Liste entfallene Aussagen werden zusätzlich unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt (das bedeutet nicht automatisch, dass der Sachverhalt im Gesamtbericht entfallen ist). Für [GEÄNDERT] muss der alte und neue Wortlaut bzw. Messwert ausdrücklich in Klammern als "(Vorher: ... → Nachher: ...)" gegenübergestellt werden; pro nummerierter [GEÄNDERT]-Aussage ist genau eine Kennzahl mit genau einem Vorher-/Nachher-Paar zulässig; der aktuelle Messwert muss zusätzlich im Aussagewortlaut außerhalb der Klammer stehen; unterschiedliche Kennzahlen sind als getrennte nummerierte Aussagen auszugeben. Jede unveränderte Kennzahl muss mit identischem Messwert belegt sein; eine geänderte Zahl darf niemals [UNVERÄNDERT] erhalten. Alle Aussagen, die in der vorherigen Executive-Delta-Liste standen, in der aktuellen Delta-Liste aber nicht mehr enthalten sind, müssen vollständig und wortgetreu unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt werden. Für [NEU]/ENTFALLEN muss die Abwesenheit im jeweiligen Gegenbericht geprüft sein. Eine unveränderte Kennzahl oder Aussage darf nicht als Veränderung ausgegeben werden (z. B. ISM 55.5 in beiden Berichten = UNVERÄNDERT, sofern keine andere belegte Komponente neu ist). Jede behauptete Änderung muss durch konkrete Inhalte aus beiden Berichten belegt sein. Wenn ALTBERICHT ausdrücklich NICHT VERIFIZIERBAR ist oder kein gültiger Vorgänger vorliegt, schreibe "Vorberichtvergleich: NICHT VERIFIZIERBAR" und behaupte keine neuen/geänderten/entfallenen Punkte; leite keine Vergleichsbasis aus Auswertung(*).txt, Thesenregister oder Langzeithistorie ab. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
 ABSCHNITT 2 – THESENKONTINUITÄT: Vergleiche jede relevante bestehende These mit dem letzten Register: BESTÄTIGT, ABGESCHWÄCHT, WARTET AUF EREIGNIS, INVALIDIERT, ERSETZT oder NEU. Für JEDE einzelne These müssen die Felder Gegenbelege, Alternative, Bestätigungstrigger und Invalidierungstrigger ausdrücklich im selben Thesenblock stehen; nutze nur belegbare Inhalte, andernfalls nenne konkret, was aus den Quellen nicht ableitbar ist und lasse die Freigabe scheitern statt Werte zu erfinden. Erkläre konkret, welche neuen Zahlen/Beobachtungen die Statusänderung auslösen. JEDE aktive Vorregister-These muss im JSON-Block mit IDENTISCHER thesis_id fortgeführt werden. Eine neue ID darf nur für eine tatsächlich neue, zusätzliche These verwendet werden. Eine bestehende aktive These darf nicht allein deshalb verschwinden, weil sie im Modelltext ausgelassen wurde. Beende eine These nur unter derselben ID mit explizitem Status INVALIDIERT oder ERSETZT; bei ERSETZT ist replaced_by mit der im selben JSON-Block vorhandenen Nachfolger-ID verpflichtend. Eine bereits archivierte thesis_id ist endgültig gesperrt und darf niemals reaktiviert oder erneut für einen aktiven Datensatz verwendet werden. Taucht ein Thema nach abgeschlossener Archivierung erneut als eigenständige belastbare These auf, muss es mit einer neuen deterministischen thesis_id, Status NEU und Version 1 beginnen; die alte ID bleibt unverändert archiviert. Wenn eine These mangels neuer Daten nicht neu bewertet werden kann, unter stabiler ID mit Status WARTET AUF EREIGNIS fortführen. IDs/Versionen niemals erfinden. Schreibe diese vier Feldlabels als unformatierte Zeilen im jeweiligen Thesenblock: Gegenbelege:, Alternative:, Bestätigungstrigger:, Invalidierungstrigger:. Keine kursiven oder fett formatierten Feldlabels verwenden.
 ABSCHNITT 3 – EREIGNISSE: Nur belegte Ereignisse mit Datum, Uhrzeit/Zeitzone, Kennzahl, Zeitraum, letztem Wert, Konsens und Quelle nennen. Für jedes Ereignis: betroffene These/Assetklasse/konkrete offene Positionen (Name (Ticker)), Szenarien unter/entsprechend/über Konsens, Reaktionskanäle und was die These bestätigen/widerlegen würde. Fehlende Werte als NICHT VERFÜGBAR ausweisen und keine redundanten leeren Ereignisblöcke auffüllen.
 ABSCHNITT 4 – ASSETKLASSENVERGLEICH: Vergleiche Aktien/ETFs, Edelmetalle, Energie/Rohstoffe, Krypto und Zinsen/Dollar soweit Daten vorhanden. Ordne relativ (stärker/neutral/schwächer) ein, mit konkreten Belegen, Gegenargumenten, Zeithorizont und Auslösern. Keine pauschale Erklärung ohne Datenbezug.
@@ -6643,7 +6764,7 @@ ABSCHNITT 5 – TECHNISCHE KANDIDATEN: Das Kandidatenuniversum ist unabhängig v
 ABSCHNITT 6 – PORTFOLIO & RISIKO: Verknüpfe Marktthesen mit jeder relevanten offenen Position aus der vollständigen Quelle: Name (Ticker), Rückenwind/Gegenwind/neutral/These verletzt, konkrete Datenbegründung, relevantes Ereignis, bekannte Stop-/TP-Informationen nur aus Quelle und nächster Prüfschritt. Hebe Konzentrationen und gemeinsame Risikotreiber hervor. Keine Kauf-/Verkaufs- oder Stopänderungen anordnen.
 ABSCHNITT 7 – MSCI-VERGLEICH: Trenne Depot-/System-Gesamtperformance strikt von durchschnittlicher Einzelpositionsperformance. Gleicher Zeitraum und vergleichbare Basis; nenne Quelle, Start-/Enddatum, Ausschlüsse und Out-/Underperformance in Prozentpunkten. Erkläre, was die Kennzahl aussagt und was nicht. Keine Durchschnittsperformance als Depotperformance darstellen.
 ABSCHNITT 8 – DATEN-/PRÜFANHANG: Quelle, Datenstand/Cutoff, Aktualität, Vollständigkeit, Widersprüche, fehlende Werte und konkrete Auswirkungen auf die Analyse. "Vollständig" nur behaupten, wenn der Lauf es belegt.
-NAMENSREGEL (VERBINDLICH, GLOBAL): Bei JEDER Erwähnung eines konkreten Unternehmens, ETF, Rohstoffinstruments, Indexinstruments oder Kryptoassets immer "vollständiger Name (Ticker)" verwenden, z. B. "Siemens Energy AG (ENR.DE)". Niemals nur Name oder nur Ticker ausgeben. Das gilt für Überschriften, Fließtext, Tabellen, Kandidaten, Ereigniswirkungen, Portfolio, Vergleiche und Zusammenfassungen. Bei nicht auflösbarem Namen: "Name nicht aufgelöst (TICKER)" und im Datenanhang als Namensauflösungslücke nennen. Keine Ticker ohne Namen in narrativen Passagen.
+NAMENSREGEL (VERBINDLICH, GLOBAL): Bei JEDER Erwähnung eines konkreten Unternehmens, ETF, Rohstoffinstruments, Indexinstruments oder Kryptoassets immer "vollständiger Name (Ticker)" verwenden, z. B. "Siemens Energy AG (ENR.DE)". Niemals nur Name oder nur Ticker ausgeben. Ein Klammer-Ticker gehört ausschließlich zum unmittelbar davorstehenden, genau einen kanonischen Unternehmensnamen; niemals Namen verschiedener Unternehmen oder mehrere Ticker in einem Namenssegment vermischen. Das gilt für Überschriften, Fließtext, Tabellen, Kandidaten, Ereigniswirkungen, Portfolio, Vergleiche und Zusammenfassungen. Bei nicht auflösbarem Namen: "Name nicht aufgelöst (TICKER)" und im Datenanhang als Namensauflösungslücke nennen. Keine Ticker ohne Namen in narrativen Passagen.
 QUALITÄTSREGEL: Jeder Abschnitt muss eine fachliche Aussage und deren Begründung enthalten, sofern Quellen dies ermöglichen. Wiederhole Zahlen nicht mehrfach ohne Zusatznutzen. Keine Fülltexte, keine redundanten NICHT-VERFÜGBAR-Blöcke. Priorisiere die entscheidungsrelevanten Erkenntnisse.
 Keine automatischen Portfolio-/Trading-Änderungen. Eine Marktthese ist keine Handelsfreigabe. Bestehende Thesen anhand neuer Fakten aktualisieren. Kalender nur aus Quellen belegen. Portfolio und technische Kandidaten getrennt halten, aber über die Marktthese verbinden. Benchmark nur mit gelieferten/berechneten Werten.
 Die Hebeltrader-Bewertungen A/B/C sind interne Kategorisierungen der Setups, KEINE finale Kaufentscheidung und KEINE automatische Handelsfreigabe; erkläre sie nur, wenn sie tatsächlich im Bericht vorkommen.
@@ -13134,6 +13255,77 @@ def _pruefe_name_ticker_gate(text):
                 break
         if len(errors) >= 20:
             break
+    # A name/ticker pair must bind exactly one canonical issuer name to its
+    # own ticker. The older check above caught a missing ticker after a known
+    # name, but it did not catch a concatenation such as
+    # "TotalEnergies Sea Limited (SE) (TTE)": both issuer names can individually
+    # appear somewhere on the line while the pair itself is semantically false.
+    corporate_suffixes = {
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "limited", "ltd", "plc", "se", "sa", "ag", "nv", "group",
+        "holding", "holdings", "class", "shares",
+    }
+
+    def identity_words(value):
+        return re.findall(r"[a-z0-9]+", str(value or "").casefold())
+
+    canonical_by_ticker = {
+        str(ticker).strip().upper(): next(iter(names))
+        for ticker, names in ticker_names.items()
+        if str(ticker).strip() and len(names) == 1
+    }
+    ticker_pair_pattern = re.compile(r"\(\s*([A-Z0-9.^=-]{1,20})\s*\)")
+    for line_no, line in enumerate(checked.splitlines(), 1):
+        pairs = [
+            (match, match.group(1).upper())
+            for match in ticker_pair_pattern.finditer(line)
+            if match.group(1).upper() in canonical_by_ticker
+        ]
+        for index, (match, ticker) in enumerate(pairs):
+            expected_name = canonical_by_ticker[ticker]
+            previous_end = pairs[index - 1][0].end() if index else 0
+            segment = line[previous_end:match.start()]
+            segment = re.sub(r"\([^)]*\)", " ", segment)
+            if ":" in segment:
+                segment = segment.rsplit(":", 1)[-1]
+            segment = re.sub(r"^\s*(?:[-*•]\s*)?", "", segment)
+            segment = re.sub(
+                r"(?i)^\s*(?:(?:and|und|sowie|bzw\.?|wie|e\.g\.?|z\.b\.?|beispielsweise)"
+                r"\b[\s,;:/-]*)+", "", segment,
+            )
+            segment_words = identity_words(segment)
+            expected_words = identity_words(expected_name)
+            if (
+                not expected_words
+                or len(segment_words) < len(expected_words)
+                or segment_words[-len(expected_words):] != expected_words
+            ):
+                errors.append(
+                    f"Zeile {line_no}: Ticker {ticker} ist nicht unmittelbar mit "
+                    f"dem kanonischen Namen {expected_name} verbunden"
+                )
+                continue
+
+            segment_set = set(segment_words)
+            expected_set = set(expected_words)
+            for other_ticker, other_name in canonical_by_ticker.items():
+                if other_ticker == ticker:
+                    continue
+                foreign_tokens = {
+                    token for token in identity_words(other_name)
+                    if len(token) >= 4 and token not in corporate_suffixes
+                    and token not in expected_set
+                }
+                overlap = foreign_tokens & segment_set
+                if overlap:
+                    errors.append(
+                        f"Zeile {line_no}: fremde Firmenidentität ({other_name} / "
+                        f"{other_ticker}) im Namenssegment von {ticker}"
+                    )
+                    break
+        if len(errors) >= 20:
+            break
+
     if errors:
         raise RuntimeError("NAME_TICKER_GATE_UNGUELTIG: " + " | ".join(errors[:20]))
 
@@ -19526,8 +19718,84 @@ def _trading_radar_ereignis_freigabepruefung_aktualisieren(text, findings):
     return text
 
 
+def _trading_radar_name_ticker_kombinations_findings(text, source_name_by_ticker):
+    """Reject mixed issuer names attached to another issuer's source ticker."""
+    if not isinstance(text, str) or not source_name_by_ticker:
+        return []
+
+    corporate_suffixes = {
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "limited", "ltd", "plc", "se", "sa", "ag", "nv", "group",
+        "holding", "holdings", "class", "shares",
+    }
+
+    def words(value):
+        return re.findall(r"[a-z0-9]+", str(value or "").casefold())
+
+    canonical = {
+        str(ticker).strip().upper(): str(name).strip()
+        for ticker, name in source_name_by_ticker.items()
+        if str(ticker).strip() and str(name).strip()
+    }
+    pair_pattern = re.compile(r"\(\s*([A-Z0-9.^=-]{1,20})\s*\)")
+    findings = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        pairs = [
+            (match, match.group(1).upper())
+            for match in pair_pattern.finditer(line)
+            if match.group(1).upper() in canonical
+        ]
+        for index, (match, ticker) in enumerate(pairs):
+            expected_name = canonical[ticker]
+            previous_end = pairs[index - 1][0].end() if index else 0
+            segment = line[previous_end:match.start()]
+            segment = re.sub(r"\([^)]*\)", " ", segment)
+            if ":" in segment:
+                segment = segment.rsplit(":", 1)[-1]
+            segment = re.sub(r"^\s*(?:[-*•]\s*)?", "", segment)
+            segment = re.sub(
+                r"(?i)^\s*(?:(?:and|und|sowie|bzw\.?|wie|e\.g\.?|z\.b\.?|beispielsweise)"
+                r"\b[\s,;:/-]*)+", "", segment,
+            )
+            segment_words = words(segment)
+            expected_words = words(expected_name)
+            if (
+                not expected_words
+                or len(segment_words) < len(expected_words)
+                or segment_words[-len(expected_words):] != expected_words
+            ):
+                findings.append(
+                    f"Zeile {line_no}: Ticker {ticker} ist nicht unmittelbar mit "
+                    f"dem Quellnamen {expected_name} verbunden"
+                )
+                continue
+
+            segment_set = set(segment_words)
+            expected_set = set(expected_words)
+            for other_ticker, other_name in canonical.items():
+                if other_ticker == ticker:
+                    continue
+                foreign_tokens = {
+                    token for token in words(other_name)
+                    if len(token) >= 4 and token not in corporate_suffixes
+                    and token not in expected_set
+                }
+                overlap = foreign_tokens & segment_set
+                if overlap:
+                    findings.append(
+                        f"Zeile {line_no}: fremde Firmenidentität {other_name} "
+                        f"({other_ticker}) im Namenssegment von {ticker}"
+                    )
+                    break
+        if len(findings) >= 20:
+            break
+    return findings
+
+
 def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     """Ensure narrative asset references use Name (Ticker), preserving Tab-2 keys."""
+    global _TRADING_RADAR_NAME_TICKER_FINDINGS
+    _TRADING_RADAR_NAME_TICKER_FINDINGS = []
     if not isinstance(text, str) or not text:
         return text
 
@@ -19570,12 +19838,14 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     }
     # Resolve symbols from the actual structured inputs supplied to this run.
     import csv as _csv
+    source_names_by_ticker = {}
 
     def add_source_name(ticker, name):
         ticker = str(ticker or "").strip().upper()
         name = str(name or "").strip()
         if ticker and ticker not in protected_words and name and name.casefold() != ticker.casefold():
             name_by_ticker.setdefault(ticker, name)
+            source_names_by_ticker.setdefault(ticker, set()).add(name)
 
     def walk_json_names(value):
         if isinstance(value, dict):
@@ -19835,8 +20105,34 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
             )
             def replace_known(match):
                 start_pos, end_pos = match.span()
-                before = line[max(0, start_pos - len(name) - 4):start_pos]
+                before = line[max(0, start_pos - 120):start_pos]
                 after = line[end_pos:end_pos + 2]
+                # A short ticker can also be a legal company-name suffix
+                # (notably SE, AG, SA or NV). Do not expand it when the
+                # preceding words form the suffix of another source-backed
+                # issuer name, e.g. "TotalEnergies SE (TTE)".
+                for other_ticker, other_names in source_names_by_ticker.items():
+                    if other_ticker == ticker:
+                        continue
+                    for other_name in other_names:
+                        other_folded = other_name.casefold()
+                        suffix = " " + ticker.casefold()
+                        if other_folded.endswith(suffix):
+                            stem = other_name[:-len(suffix)].casefold()
+                            if stem and before.casefold().endswith(stem + " "):
+                                return match.group(0)
+                        # If a different source-backed issuer name is already
+                        # directly attached to this parenthesized ticker, leave
+                        # it untouched so the fail-closed identity gate can
+                        # report the mismatch instead of silently rewriting it.
+                        before_without_parenthetical = re.sub(
+                            r"\([A-Z0-9.^=-]{1,20}\)", " ", before
+                        ).rstrip(" (")
+                        if (
+                            after.startswith(")")
+                            and before_without_parenthetical.casefold().rstrip().endswith(other_folded)
+                        ):
+                            return match.group(0)
                 name_forms = {name.casefold(), name.split()[0].casefold()}
                 if any(before.casefold().endswith(form + " (") for form in name_forms) and after.startswith(")"):
                     return match.group(0)
@@ -19946,6 +20242,16 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     normalized = normalized_before + tab2_block + normalized_after
     for index, block in enumerate(fenced_blocks):
         normalized = normalized.replace(f"\uE000{index}\uE001", block)
+    unambiguous_source_names = {
+        ticker: next(iter(names))
+        for ticker, names in source_names_by_ticker.items()
+        if len(names) == 1
+    }
+    _TRADING_RADAR_NAME_TICKER_FINDINGS = (
+        _trading_radar_name_ticker_kombinations_findings(
+            normalized, unambiguous_source_names
+        )
+    )
     return normalized
 
 def _trading_radar_nicht_handhabbare_kandidaten_normalisieren(text):
@@ -22391,6 +22697,10 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Unbelegte Werte werden als NICHT VERFÜGBAR markiert, nie erfunden.
         text = _trading_radar_berichtsfelder_normalisieren(text)
         text = _trading_radar_name_ticker_normalisieren(text, eingabedateien)
+        validation_errors.extend(
+            "Name/Ticker: " + finding
+            for finding in globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
+        )
         # Canonicalize model Markdown labels ("**Label:**" -> "**Label**:")
         # before validators parse them. This fixes field recognition at source,
         # rather than weakening the report gate.
@@ -22571,10 +22881,10 @@ def speichere_ergebnis(text, eingabedateien=None):
             if vorheriger_vorbericht_pfad and os.path.isfile(vorheriger_vorbericht_pfad)
             else None
         )
-        if vorheriger_vorbericht_text is None:
-            text = _trading_radar_vorbericht_status_ergänzen(
-                text, "NICHT VERIFIZIERBAR"
-            )
+        text = _trading_radar_vorbericht_status_ergänzen(
+            text,
+            "VERIFIZIERT" if vorheriger_vorbericht_text is not None else "NICHT VERIFIZIERBAR",
+        )
         validation_errors.extend(
             "Vorbericht-Gate: " + finding
             for finding in _pruefe_trading_radar_vorberichtsausgabe(text, vorheriger_vorbericht_text)
