@@ -30,6 +30,7 @@ def load_normalizer():
             "_trading_radar_berichtsfelder_normalisieren",
             "_trading_radar_aktive_firmennamen_luecken",
             "_trading_radar_nicht_handhabbare_kandidaten_normalisieren",
+            "_trading_radar_name_ticker_kombinations_findings",
             "_trading_radar_name_ticker_normalisieren",
             "_trading_radar_numeric_wert_gueltig",
             "_parse_tab2_entry_date_text",

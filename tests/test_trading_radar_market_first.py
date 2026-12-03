@@ -774,7 +774,7 @@ def test_fomc_official_calendar_returns_separate_decision_and_press_evidence():
     from datetime import date
     from trading_radar_market_first import _verify_fomc_official_source
 
-    html = """<html><body>
+    html = """<html><head><title>October 2026</title></head><body>
     <h2>FOMC Meetings</h2><div>Time</div><div>Release Date(s)</div>
     <div>2:00 p.m.</div><div>FOMC Meeting</div>
     <div>Two-day meeting, October 27 - 28, 2026</div>
