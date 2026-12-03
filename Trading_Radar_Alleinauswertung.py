@@ -1944,23 +1944,9 @@ def _normalisiere_trading_radar_delta_aussage(value):
 
 
 def _trading_radar_hauptkennzahl(value):
-    """Erkennt wenige klar definierte Kennzahlanker für einen prüfbaren Delta-Abgleich."""
-    patterns = (
-        ("ISM_MANUFACTURING_PMI", r"ISM(?:\s+Manufacturing)?\s+PMI.{0,100}?(\d+(?:[.,]\d+)?)"),
-        ("US10Y_NOMINAL", r"(?:US10Y(?:_NOMINAL)?|10[- ]?jährige(?:\s+US)?\s+Staatsanleihenrendite|10Y\s+Treasury).{0,120}?(\d+(?:[.,]\d+)?)"),
-        ("FED_FUNDS_EFFECTIVE_RATE", r"Fed Funds Effective Rate.{0,100}?(\d+(?:[.,]\d+)?)"),
-        ("CME_FEDWATCH_PROBABILITY", r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%"),
-    )
-    clean_value = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(value or ""))
-    for key, pattern in patterns:
-        match = re.search(pattern, clean_value, flags=re.IGNORECASE)
-        if match:
-            number = match.group(1).replace(",", ".")
-            try:
-                return key, float(number)
-            except ValueError:
-                return key, number
-    return None
+    """Erkennt genau einen klar definierten Kennzahlanker einer Delta-Aussage."""
+    metrics = _trading_radar_erkannte_kennzahlen(value)
+    return metrics[0] if len(metrics) == 1 else None
 
 
 def _trading_radar_numerische_werte(value):
@@ -1973,6 +1959,78 @@ def _trading_radar_numerische_werte(value):
         except ValueError:
             continue
     return werte
+
+
+def _trading_radar_us10y_nominal_values(text):
+    """Erkennt nur unmittelbar dem US10Y-Label zugeordnete Renditewerte."""
+    clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
+    label = (
+        r"(?:US10Y(?:_NOMINAL)?(?:\s+nominal\s+yield)?"
+        r"|10[- ]?jährige(?:\s+US)?[- ]?\s*Staatsanleihenrendite"
+        r"|10Y\s+Treasury(?:\s+(?:nominal\s+)?yield)?)"
+    )
+    connector = (
+        r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
+        r"(?:(?:bei|at)\s+)?[:=]?\s*"
+    )
+    pattern = re.compile(
+        rf"(?<!\w)(?P<label>{label})(?!\w)(?P<connector>{connector})"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%",
+        flags=re.IGNORECASE,
+    )
+    values = []
+    for match in pattern.finditer(clean_text):
+        try:
+            values.append(float(match.group("value").replace(",", ".")))
+        except ValueError:
+            continue
+    return values
+
+
+def _trading_radar_tips_real_yield_values(text):
+    """Erkennt nur explizit ausgewiesene 10Y-TIPS-Realrenditen.
+
+    Der Messwert muss unmittelbar auf das TIPS-Label (ggf. mit einem kleinen,
+    definierten Verbindungswort) folgen und als Prozentwert ausgewiesen sein.
+    Dadurch kann eine spaeter im Satz stehende fremde Zahl nicht als TIPS-Wert
+    uebernommen werden.
+    """
+    clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
+    label = (
+        r"(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?"
+        r"|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?"
+        r"|TIPS[- ]Realrendite\s*10Y)"
+    )
+    connector = (
+        r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
+        r"(?:(?:bei|at)\s+)?[:=]?\s*"
+    )
+    pattern = re.compile(
+        rf"(?<!\w)(?P<label>{label})(?!\w)(?P<connector>{connector})"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%",
+        flags=re.IGNORECASE,
+    )
+    values = []
+    for match in pattern.finditer(clean_text):
+        try:
+            values.append(float(match.group("value").replace(",", ".")))
+        except ValueError:
+            continue
+    return values
+
+
+def _trading_radar_evidenz_messwerte(value):
+    """Extrahiert Messwerte aus einem Vorher-/Nachher-Beleg.
+
+    Laufzeitbezeichnungen wie 2Y oder 10Y sind Instrumentenbezeichnungen,
+    keine Messwerte. Der Beleg darf danach genau einen Messwert enthalten.
+    """
+    text = re.sub(
+        r"(?i)\b(?:US)?\d{1,2}\s*(?:Y|[- ]?year|[- ]?jährige|[- ]?jaehrige)\b",
+        " ",
+        str(value or ""),
+    )
+    return _trading_radar_numerische_werte(text)
 
 
 def _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key=None):
@@ -1992,22 +2050,69 @@ def _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key=None):
 
 def _trading_radar_kennzahlwerte(text, key):
     """Liefert belegte Vorkommen ausgewählter, im Gesamtbericht eindeutiger Kennzahlen."""
-    patterns = {
-        "ISM_MANUFACTURING_PMI": r"ISM(?:\s+Manufacturing)?\s+PMI.{0,100}?(\d+(?:[.,]\d+)?)",
-        "FED_FUNDS_EFFECTIVE_RATE": r"Fed Funds Effective Rate.{0,100}?(\d+(?:[.,]\d+)?)",
-        "CME_FEDWATCH_PROBABILITY": r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%",
-    }
-    pattern = patterns.get(key)
-    if not pattern:
-        return []
     clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
-    values = []
-    for match in re.finditer(pattern, clean_text, flags=re.IGNORECASE):
-        try:
-            values.append(float(match.group(1).replace(",", ".")))
-        except ValueError:
-            continue
-    return values
+    if key == "US10Y_NOMINAL":
+        return _trading_radar_us10y_nominal_values(clean_text)
+    if key == "US10Y_TIPS_REAL_YIELD":
+        return _trading_radar_tips_real_yield_values(clean_text)
+
+    # Nur unmittelbar an das Kennzahllabel angeschlossene Messwerte zulassen.
+    # Die frühere Suche über 100 Zeichen konnte Szenarioschwellen, Forecasts
+    # oder andere Zahlen derselben Textpassage als Ist-Wert übernehmen.
+    strict_patterns = {
+        "ISM_MANUFACTURING_PMI": (
+            r"(?<!\w)ISM(?:\s+Manufacturing)?\s+PMI(?!\w)"
+            r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?)?"
+            r"(?:(?:bei|at)\s+|(?:beträgt|betrug|is)\s+|[:=]\s*)?"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+            r"(?!\d)"
+        ),
+        "FED_FUNDS_EFFECTIVE_RATE": (
+            r"(?<!\w)Fed\s+Funds\s+Effective\s+Rate(?!\w)"
+            r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
+            r"(?:(?:bei|at)\s+)?[:=]?\s*"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+        ),
+    }
+    if key in strict_patterns:
+        values = []
+        for match in re.finditer(strict_patterns[key], clean_text, flags=re.IGNORECASE):
+            try:
+                value = float(match.group("value").replace(",", "."))
+                if key == "ISM_MANUFACTURING_PMI" and not 0 <= value <= 100:
+                    continue
+                values.append(value)
+            except ValueError:
+                continue
+        return values
+
+    if key == "CME_FEDWATCH_PROBABILITY":
+        pattern = r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%"
+        values = []
+        for match in re.finditer(pattern, clean_text, flags=re.IGNORECASE):
+            try:
+                values.append(float(match.group(1).replace(",", ".")))
+            except ValueError:
+                continue
+        return values
+    return []
+
+
+def _trading_radar_erkannte_kennzahlen(text):
+    """Liefert alle erkannten Kennzahlwerte einer einzelnen Delta-Aussage."""
+    keys = (
+        "ISM_MANUFACTURING_PMI",
+        "US10Y_NOMINAL",
+        "US10Y_TIPS_REAL_YIELD",
+        "FED_FUNDS_EFFECTIVE_RATE",
+        "CME_FEDWATCH_PROBABILITY",
+    )
+    metrics = []
+    for key in keys:
+        metrics.extend(
+            (key, value) for value in _trading_radar_kennzahlwerte(text, key)
+        )
+    return metrics
 
 
 def _trading_radar_kennzahlzeile(text, key, value):
@@ -2118,21 +2223,39 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
             continue
         key, value = metric
         previous_values = _trading_radar_kennzahlwerte(vorbericht, key)
-        if previous_values and value in previous_values:
-            if _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key):
-                unveraendert.append({
-                    "aussage": aussage,
-                    "vorher": _trading_radar_kennzahlzeile(vorbericht, key, value)
-                    or f"{key} mit identischem Messwert im vorherigen Gesamtbericht",
-                })
-                neu_aussagen.remove(aussage)
-            else:
-                neu_aussagen.remove(aussage)
-                geaendert.append({
-                    "vorher": _trading_radar_kennzahlzeile(vorbericht, key, value)
-                    or f"{key} vorher: {previous_values[-1]}",
-                    "nachher": aussage,
-                })
+        unique_previous_values = set(previous_values)
+        if len(unique_previous_values) > 1:
+            # Widersprüchliche Messwerte derselben Kennzahl im Vorgänger
+            # erlauben weder NEU noch GEÄNDERT. Der gesamte Vergleich ist
+            # fachlich nicht eindeutig und muss vom Gate abgelehnt werden.
+            return {
+                "status": "NICHT_VERIFIZIERBAR",
+                "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
+            }
+        if not unique_previous_values:
+            continue
+        previous_value = next(iter(unique_previous_values))
+        previous_line = _trading_radar_kennzahlzeile(
+            vorbericht, key, previous_value
+        )
+        if value == previous_value and _trading_radar_numerik_in_vorbericht_belegt(
+            aussage, vorbericht, key
+        ):
+            unveraendert.append({
+                "aussage": aussage,
+                "vorher": previous_line
+                or f"{key} mit identischem Messwert im vorherigen Gesamtbericht",
+            })
+            neu_aussagen.remove(aussage)
+        elif previous_line:
+            # Ein eindeutiger, abweichender Messwert im vollständigen
+            # Vorgängerbericht ist eine Änderung – auch wenn die Kennzahl
+            # dort nicht in der Executive-Delta-Liste stand.
+            neu_aussagen.remove(aussage)
+            geaendert.append({
+                "vorher": previous_line,
+                "nachher": aussage,
+            })
 
     return {
         "status": "VERIFIZIERT",
@@ -2367,17 +2490,22 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                     )
                     old_statement = expected_change["vorher"] if expected_change else ""
                     new_statement = expected_change["nachher"] if expected_change else ""
-                    old_metric = _trading_radar_hauptkennzahl(old_statement)
-                    new_metric = _trading_radar_hauptkennzahl(new_statement)
+                    old_metrics = _trading_radar_erkannte_kennzahlen(old_statement)
+                    new_metrics = _trading_radar_erkannte_kennzahlen(new_statement)
 
                     def evidence_is_grounded(fragment, source_statement):
-                        fragment_numbers = _trading_radar_numerische_werte(fragment)
+                        fragment_numbers = _trading_radar_evidenz_messwerte(fragment)
                         source_numbers = _trading_radar_numerische_werte(source_statement)
                         if fragment_numbers:
-                            return all(
-                                source_numbers.count(number) >= fragment_numbers.count(number)
-                                for number in set(fragment_numbers)
+                            # Ein Vorher-/Nachher-Fragment darf genau einen
+                            # Messwert belegen. Ein zweiter, selbst im Quellsatz
+                            # vorkommender Wert gehört in eine eigene Delta-Aussage.
+                            return (
+                                len(fragment_numbers) == 1
+                                and source_numbers.count(fragment_numbers[0]) >= 1
                             )
+                        if _trading_radar_evidenz_messwerte(source_statement):
+                            return False
                         fragment_tokens = {
                             token for token in _normalisiere_trading_radar_delta_aussage(fragment).split()
                             if len(token) >= 3
@@ -2391,14 +2519,35 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                         evidence_is_grounded(before_value, old_statement)
                         and evidence_is_grounded(after_value, new_statement)
                     )
-                    if old_metric and new_metric and old_metric[0] == new_metric[0]:
-                        before_number = _trading_radar_numerische_werte(before_value)
-                        after_number = _trading_radar_numerische_werte(after_value)
+                    before_numbers = _trading_radar_evidenz_messwerte(before_value)
+                    after_numbers = _trading_radar_evidenz_messwerte(after_value)
+                    if before_numbers or after_numbers:
                         evidence_valid = (
                             evidence_valid
-                            and old_metric[1] in before_number
-                            and new_metric[1] in after_number
+                            and len(before_numbers) == 1
+                            and len(after_numbers) == 1
                         )
+                    if old_metrics or new_metrics:
+                        evidence_valid = (
+                            evidence_valid
+                            and len(new_metrics) == 1
+                            and len(old_metrics) >= 1
+                        )
+                        if len(new_metrics) == 1:
+                            metric_key = new_metrics[0][0]
+                            old_values = _trading_radar_kennzahlwerte(
+                                old_statement, metric_key
+                            )
+                            new_values = _trading_radar_kennzahlwerte(
+                                new_statement, metric_key
+                            )
+                            evidence_valid = (
+                                evidence_valid
+                                and len(old_values) == 1
+                                and len(new_values) == 1
+                                and before_numbers == [old_values[0]]
+                                and after_numbers == [new_values[0]]
+                            )
                     if not evidence_valid:
                         errors.append(
                             "Vorberichtvergleich: Vorher-/Nachher-Belege sind nicht vollständig "
@@ -6486,7 +6635,7 @@ Nicht bloß Daten paraphrasieren: Delta zur letzten Version, konkrete Evidenz un
 Nutze bereitgestellte Python-Quellen und den Altbericht nur als Fakten-/Historienkontext. Analysiere neu; kopiere den Altbericht nicht. Keine Daten nach dem Cutoff verwenden. Die fünf fachlichen Schritte sind in genau dieser Reihenfolge abzuarbeiten; das Portfolio darf weder Marktregime noch Thesen noch Kandidaten vorgeben.
 TRENNUNG: Kennzeichne Datenfakten mit Quelle/Zeitraum, daraus abgeleitete Interpretation und unbestätigte Hypothesen ausdrücklich getrennt. Erfinde weder Zahlen noch Kausalität oder technische Werte. Wenn Daten fehlen, benenne exakt, welche Schlussfolgerung dadurch nicht möglich ist und welche Quelle/Bestätigung fehlt.
 KERNFRAGE: Was ist angesichts der gelieferten Daten die wahrscheinlichste Marktbewegung im relevanten Zeithorizont, welche Assetklassen/Segmente sind relativ am attraktivsten bzw. schwächsten, wodurch wird die Einschätzung gestützt und wodurch widerlegt? Wenn keine belastbare Richtung ableitbar ist, sage das ausdrücklich und erkläre, welche Daten widersprüchlich oder unzureichend sind.
-ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), die wichtigsten Veränderungen seit dem letzten Trading-Radar-Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. VORBERICHTSVERGLEICH IST VERBINDLICH: Verwende ausschließlich den unter ALTBERICHT bereitgestellten, datierten und inhaltlich validierten Trading_Radar-Bericht als unmittelbaren Vorgänger. Beginne die Delta-Liste mit "Vorberichtvergleich: VERIFIZIERT" und kennzeichne jede nummerierte Aussage ausdrücklich mit [NEU], [GEÄNDERT] oder [UNVERÄNDERT]; aus der Executive-Delta-Liste entfallene Aussagen werden zusätzlich unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt (das bedeutet nicht automatisch, dass der Sachverhalt im Gesamtbericht entfallen ist). Für [GEÄNDERT] muss der alte und neue Wortlaut bzw. Messwert ausdrücklich in Klammern als "(Vorher: ... → Nachher: ...)" gegenübergestellt werden; für [NEU]/ENTFALLEN muss die Abwesenheit im jeweiligen Gegenbericht geprüft sein. Eine unveränderte Kennzahl oder Aussage darf nicht als Veränderung ausgegeben werden (z. B. ISM 55.5 in beiden Berichten = UNVERÄNDERT, sofern keine andere belegte Komponente neu ist). Jede behauptete Änderung muss durch konkrete Inhalte aus beiden Berichten belegt sein. Wenn ALTBERICHT ausdrücklich NICHT VERIFIZIERBAR ist oder kein gültiger Vorgänger vorliegt, schreibe "Vorberichtvergleich: NICHT VERIFIZIERBAR" und behaupte keine neuen/geänderten/entfallenen Punkte; leite keine Vergleichsbasis aus Auswertung(*).txt, Thesenregister oder Langzeithistorie ab. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
+ABSCHNITT 1 – EXECUTIVE ENTSCHEIDUNG: Beginne mit einer klaren Hauptthese oder "keine belastbare Hauptthese". Nenne Zeithorizont, Konfidenz qualitativ (niedrig/mittel/hoch), die wichtigsten Veränderungen seit dem letzten Trading-Radar-Bericht, stärkste Belege, wichtigste Gegenbelege, belegte Top-Profiteur-Kandidaten und Verlierer-Kandidaten sowie nächste beobachtbare Bestätigung/Invalidierung. VORBERICHTSVERGLEICH IST VERBINDLICH: Verwende ausschließlich den unter ALTBERICHT bereitgestellten, datierten und inhaltlich validierten Trading_Radar-Bericht als unmittelbaren Vorgänger. Beginne die Delta-Liste mit "Vorberichtvergleich: VERIFIZIERT" und kennzeichne jede nummerierte Aussage ausdrücklich mit [NEU], [GEÄNDERT] oder [UNVERÄNDERT]; aus der Executive-Delta-Liste entfallene Aussagen werden zusätzlich unter "ENTFALLEN AUS DER DELTA-LISTE:" aufgeführt (das bedeutet nicht automatisch, dass der Sachverhalt im Gesamtbericht entfallen ist). Für [GEÄNDERT] muss der alte und neue Wortlaut bzw. Messwert ausdrücklich in Klammern als "(Vorher: ... → Nachher: ...)" gegenübergestellt werden; pro nummerierter [GEÄNDERT]-Aussage ist genau eine Kennzahl mit genau einem Vorher-/Nachher-Paar zulässig; unterschiedliche Kennzahlen sind als getrennte nummerierte Aussagen auszugeben. Für [NEU]/ENTFALLEN muss die Abwesenheit im jeweiligen Gegenbericht geprüft sein. Eine unveränderte Kennzahl oder Aussage darf nicht als Veränderung ausgegeben werden (z. B. ISM 55.5 in beiden Berichten = UNVERÄNDERT, sofern keine andere belegte Komponente neu ist). Jede behauptete Änderung muss durch konkrete Inhalte aus beiden Berichten belegt sein. Wenn ALTBERICHT ausdrücklich NICHT VERIFIZIERBAR ist oder kein gültiger Vorgänger vorliegt, schreibe "Vorberichtvergleich: NICHT VERIFIZIERBAR" und behaupte keine neuen/geänderten/entfallenen Punkte; leite keine Vergleichsbasis aus Auswertung(*).txt, Thesenregister oder Langzeithistorie ab. Einzel_Check_A_Meldungen/KAUFKANDIDAT-A-Status sind kein Beleg für Profiteur- oder Kaufstatus; dafür ist unabhängige Markt-/Sektor-/Technikevidenz erforderlich. Keine bloße Sammlung allgemeiner Marktkommentare. Zusätzlich müssen die folgenden fünf Felder als eigene, nichtleere Zeilen mit exakt diesen Labels ausgegeben werden: Indizes/Marktbreite:, Zinsen/Renditen:, Dollar/Liquidität/Volatilität:, Marktregime:, Basisszenario:. Basisszenario, positives und negatives Alternativszenario müssen jeweils Eintrittsbedingung, Bestätigungstrigger, Invalidierungstrigger, Zeithorizont, aktuelle Indikatoren, Konsequenz UND einen expliziten Status enthalten: Status: ERFÜLLT, NICHT ERFÜLLT, TRIGGER AUSGELÖST oder NICHT ABLEITBAR. Der Status muss deterministisch mit den angegebenen Messwerten übereinstimmen: Basisszenario und positives Alternativszenario erhalten ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter negativer Eintrittsbedingung TRIGGER AUSGELÖST. Jede nicht erfüllte Eintrittsbedingung erhält NICHT ERFÜLLT; fehlende erforderliche Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke. Wenn Eintrittsbedingungen quantitative Kennzahlen verlangen, Werte aus dem aktuellen Faktenpaket prüfen; kein Szenario als erfüllt darstellen, wenn eine UND-Bedingung nicht erfüllt ist oder eine ODER-Bedingung falsch bewertet wird. Für diese Felder nur Werte und Beobachtungen aus den bereitgestellten Quellen verwenden; wenn Daten fehlen, die Lücke konkret benennen statt Zahlen zu erfinden.\nM-09-PARSER-VERTRAG: Eintrittsbedingungen ausschließlich aus vollständig prüfbaren Atomen bilden: Marktbreite mit mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruchschwelle x/y; sowie XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. einem expliziten Vergleich zu 0 %. Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%" und "XLE 3M -3.55%". Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND bindet stärker als ODER, "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares als ODER zulässig. Keine impliziten Verknüpfungen, freien Ersatzmetriken oder nicht unterstützten Bedingungen formulieren. Wenn keine unterstützte Bedingung aus den Quellen ableitbar ist, keine prüfbare Eintrittsbedingung erfinden; der Bericht muss dann durch das Fail-Closed-Gate abgelehnt werden. Fehlende Messwerte einer syntaktisch unterstützten Bedingung mit NICHT ABLEITBAR und einer konkreten Datenlücke ausweisen, die die fehlende Kennzahl ausdrücklich nennt (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
 ABSCHNITT 2 – THESENKONTINUITÄT: Vergleiche jede relevante bestehende These mit dem letzten Register: BESTÄTIGT, ABGESCHWÄCHT, WARTET AUF EREIGNIS, INVALIDIERT, ERSETZT oder NEU. Für JEDE einzelne These müssen die Felder Gegenbelege, Alternative, Bestätigungstrigger und Invalidierungstrigger ausdrücklich im selben Thesenblock stehen; nutze nur belegbare Inhalte, andernfalls nenne konkret, was aus den Quellen nicht ableitbar ist und lasse die Freigabe scheitern statt Werte zu erfinden. Erkläre konkret, welche neuen Zahlen/Beobachtungen die Statusänderung auslösen. JEDE aktive Vorregister-These muss im JSON-Block mit IDENTISCHER thesis_id fortgeführt werden. Eine neue ID darf nur für eine tatsächlich neue, zusätzliche These verwendet werden. Eine bestehende aktive These darf nicht allein deshalb verschwinden, weil sie im Modelltext ausgelassen wurde. Beende eine These nur unter derselben ID mit explizitem Status INVALIDIERT oder ERSETZT; bei ERSETZT ist replaced_by mit der im selben JSON-Block vorhandenen Nachfolger-ID verpflichtend. Eine bereits archivierte thesis_id ist endgültig gesperrt und darf niemals reaktiviert oder erneut für einen aktiven Datensatz verwendet werden. Taucht ein Thema nach abgeschlossener Archivierung erneut als eigenständige belastbare These auf, muss es mit einer neuen deterministischen thesis_id, Status NEU und Version 1 beginnen; die alte ID bleibt unverändert archiviert. Wenn eine These mangels neuer Daten nicht neu bewertet werden kann, unter stabiler ID mit Status WARTET AUF EREIGNIS fortführen. IDs/Versionen niemals erfinden. Schreibe diese vier Feldlabels als unformatierte Zeilen im jeweiligen Thesenblock: Gegenbelege:, Alternative:, Bestätigungstrigger:, Invalidierungstrigger:. Keine kursiven oder fett formatierten Feldlabels verwenden.
 ABSCHNITT 3 – EREIGNISSE: Nur belegte Ereignisse mit Datum, Uhrzeit/Zeitzone, Kennzahl, Zeitraum, letztem Wert, Konsens und Quelle nennen. Für jedes Ereignis: betroffene These/Assetklasse/konkrete offene Positionen (Name (Ticker)), Szenarien unter/entsprechend/über Konsens, Reaktionskanäle und was die These bestätigen/widerlegen würde. Fehlende Werte als NICHT VERFÜGBAR ausweisen und keine redundanten leeren Ereignisblöcke auffüllen.
 ABSCHNITT 4 – ASSETKLASSENVERGLEICH: Vergleiche Aktien/ETFs, Edelmetalle, Energie/Rohstoffe, Krypto und Zinsen/Dollar soweit Daten vorhanden. Ordne relativ (stärker/neutral/schwächer) ein, mit konkreten Belegen, Gegenargumenten, Zeithorizont und Auslösern. Keine pauschale Erklärung ohne Datenbezug.
