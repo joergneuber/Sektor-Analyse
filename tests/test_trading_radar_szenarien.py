@@ -262,3 +262,77 @@ def test_bold_current_breadth_bullet_is_reconciled_to_live_snapshot():
 
     assert "- **Quantitative Marktbreite** (SMA50) 7/11" not in section1
     assert "- Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11" in section1
+
+
+
+def test_legacy_gemini_scenario_definition_is_removed_and_live_indicators_win():
+    from trading_radar_report_gate import validate_executive_market_metric_consistency
+
+    report = """1. Trading-Radar
+Marktregime: Restriktiv-stabiles Marktumfeld.
+Volatilität VIX: 18.46
+ENTFALLEN AUS DER DELTA-LISTE:
+- Quantitative Marktbreite (SMA50) 7/11
+Indizes/Marktbreite: ISM Manufacturing PMI 55.4
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Marktbreite Sektor-ETFs: SMA20: 9/11 von 11 ETFs; SMA50: 9/11 von 11 ETFs; SMA100: 8/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+Szenarien-Definition:
+  - Eintrittsbedingung: Marktbreite >= 7/11 UND Gesundheit-ETF (XLV) 3M-Relative-Stärke > 0.00% UND Energie-ETF (XLE) 3M-Relative-Stärke > 0.00%
+  - Aktuelle Indikatoren: Marktbreite 7/11, Gesundheit-ETF (XLV) 3M +5.75 %, Energie-ETF (XLE) 3M -2.19 %
+  - Status: NICHT ERFÜLLT
+- Positives Alternativszenario:
+  - Eintrittsbedingung: Marktbreite >= 7/11
+- Negatives Alternativszenario:
+  - Eintrittsbedingung: Marktbreite < 7/11
+GESAMTMARKT / MARKTREGIME
+Restriktives, substanzorientiertes Marktumfeld.
+2. Thesen-Update
+These.
+3. Ereignisradar
+Keine relevanten Ereignisse.
+4. Assetklassenvergleich
+Datenstichtag: 2026-12-03
+Gesundheit-ETF (XLV) 1M +0.50%; 3M +5.75%
+Energie-ETF (XLE) 1M +0.20%; 3M -2.19%
+5. Technische Kandidaten
+Keine.
+"""
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "Szenarien-Definition:" not in section1
+    assert "Aktuelle Indikatoren: Marktbreite 7/11" not in section1
+    assert section1.count("Basisszenario:") == 1
+    assert section1.count("Positives Alternativszenario:") == 1
+    assert section1.count("Negatives Alternativszenario:") == 1
+    assert "Eintrittsbedingung: Marktbreite mindestens 7/11" in section1
+    assert "Indikatoren: Marktbreite 9/11" in section1
+    assert not validate_scenario_condition_consistency(result)
+    assert not validate_executive_market_metric_consistency(result)
+
+
+
+def test_malformed_live_snapshot_does_not_fall_back_to_stale_executive_breadth():
+    report = _report(breadth_value="7/11").replace(
+        "2. Thesen-Update",
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 10 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update",
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+
+    assert "Marktbreite muss messbar vorliegen" in result
+    assert "Datenlücke: Marktbreite fehlt" in result
+    assert "Marktbreite mindestens 7/11" not in result
+
+
+def test_non_eleven_market_breadth_cannot_change_fixed_strategy_denominator():
+    result = trading_radar_szenarien_ergänzen(
+        _report(breadth_value="9/12")
+    )
+
+    assert "Marktbreite muss messbar vorliegen" in result
+    assert "Datenlücke: Marktbreite fehlt" in result
+    assert "Marktbreite mindestens 7/11" not in result

@@ -1082,3 +1082,200 @@ Keine.
         "CPI 337.4760 und Kern-VPI (Core CPI) 339.9000.",
         "VIX 18.46 und quantitative Marktbreite 9/11.",
     ]
+
+
+
+def test_name_ticker_gate_uses_complete_foreign_issuer_names_not_shared_words(monkeypatch):
+    name_tickers = {
+        "nucor corporation": {"NUE"},
+        "taiwan semiconductor manufacturing company limited": {"TSM"},
+        "ishares core msci world ucits etf usd acc": {"EUNL.DE"},
+        "dollar general corporation": {"DG"},
+        "msci inc": {"MSCI"},
+        "live nation entertainment inc": {"LYV"},
+    }
+    ticker_names = {
+        "NUE": {"Nucor Corporation"},
+        "TSM": {"Taiwan Semiconductor Manufacturing Company Limited"},
+        "EUNL.DE": {"iShares Core MSCI World UCITS ETF USD Acc"},
+        "DG": {"Dollar General Corporation"},
+        "MSCI": {"MSCI Inc"},
+        "LYV": {"Live Nation Entertainment Inc"},
+    }
+    monkeypatch.setattr(
+        radar, "_lade_name_ticker_quellenmapping",
+        lambda: (name_tickers, ticker_names),
+    )
+    text = """1. Trading-Radar
+Manufacturing data improved; Nucor Corporation (NUE) remains a beneficiary.
+The general market remains selective; iShares Core MSCI World UCITS ETF USD (Acc) (EUNL.DE) is a portfolio reference.
+MSCI World exposure is broad; MSCI Inc (MSCI) is not the index itself.
+2. Thesen-Update
+"""
+    radar._pruefe_name_ticker_gate(text)
+
+
+def test_name_ticker_source_mapping_does_not_flag_single_shared_words(tmp_path):
+    import csv
+
+    source = tmp_path / "issuer_sources.csv"
+    rows = [
+        {"Name": "Nucor Corporation", "Ticker": "NUE"},
+        {"Name": "Taiwan Semiconductor Manufacturing Company Limited", "Ticker": "TSM"},
+        {"Name": "iShares Core MSCI World UCITS ETF USD Acc", "Ticker": "EUNL.DE"},
+        {"Name": "Dollar General Corporation", "Ticker": "DG"},
+        {"Name": "MSCI Inc", "Ticker": "MSCI"},
+        {"Name": "Live Nation Entertainment Inc", "Ticker": "LYV"},
+    ]
+    with source.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["Name", "Ticker"], delimiter=";")
+        writer.writeheader()
+        writer.writerows(rows)
+    text = """1. Trading-Radar
+Manufacturing data improved; Nucor Corporation (NUE) remains a beneficiary.
+The general market remains selective; iShares Core MSCI World UCITS ETF USD (Acc) (EUNL.DE) is a portfolio reference.
+MSCI World exposure is broad; MSCI Inc (MSCI) is not the index itself.
+2. Thesen-Update
+"""
+    radar._trading_radar_name_ticker_normalisieren(
+        text, {"Trade_Story_Setup_Rohuniversum(2026-12-04).csv": str(source)}
+    )
+    assert getattr(radar, "_TRADING_RADAR_NAME_TICKER_FINDINGS", []) == []
+
+
+def test_real_yield_verbleibt_phrase_is_a_changed_metric_against_full_predecessor():
+    previous = report([
+        "1. [GEÄNDERT] US10Y_NOMINAL 4.8500 % (Vorher: 4.7000 % → Nachher: 4.8500 %).",
+        "2. [UNVERÄNDERT] ISM Manufacturing PMI 55.5.",
+    ]).replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI 55.5. "
+        "Zinsen/Renditen: US 10Y Treasury 4.8500 %; Realzins 10Y TIPS 2.7900 %; "
+        "Kern-CPI 339.9000; CPI 337.4760.",
+    )
+    current = with_verified_status(report([
+        "1. [NEU] Der Realzins 10Y TIPS verbleibt bei 2.7800 % (Datenstand 2026-11-30)).",
+        "2. [GEÄNDERT] US10Y_NOMINAL 5.0700 % (Vorher: 4.8500 % → Nachher: 5.0700 %).",
+        "3. [GEÄNDERT] ISM Manufacturing PMI 55.4 (Vorher: 55.5 → Nachher: 55.4).",
+        "4. [UNVERÄNDERT] Kern-CPI 339.9000",
+        "5. [UNVERÄNDERT] CPI 337.4760",
+    ]))
+
+    assert radar._trading_radar_hauptkennzahl(
+        "Der Realzins 10Y TIPS verbleibt bei 2.7800 %"
+    ) == ("US10Y_TIPS_REAL_YIELD", 2.78)
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert comparison["neu"] == []
+    assert len(comparison["geaendert"]) == 3
+
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    assert "[NEU] Der Realzins 10Y TIPS" not in normalized
+    assert "[GEÄNDERT] Realzins 10Y TIPS 2.7800 % (Vorher: 2.79 → Nachher: 2.78)" in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+
+
+
+def test_vpi_macro_abbreviation_is_not_promoted_to_a_company_ticker():
+    source = (
+        "Die Inflation bleibt mit einem Name nicht aufgelöst (VPI) (CPI) "
+        "von +4.08 % YoY und einem Kern-Name nicht aufgelöst (VPI) "
+        "(Core CPI) von +2.87 % YoY präsent."
+    )
+    normalized = radar._trading_radar_name_ticker_normalisieren(
+        source, eingabedateien={}
+    )
+    assert "Name nicht aufgelöst" not in normalized
+    assert "VPI (CPI) von +4.08 % YoY" in normalized
+    assert "Kern-VPI (Core CPI) von +2.87 % YoY" in normalized
+    assert "Die Inflation bleibt mit einem VPI" in normalized
+
+
+
+def test_candidate_register_enriches_missing_direction_from_canonical_trade_story_universe(tmp_path):
+    import csv
+    import json
+    import trade_story_universum
+
+    raw = tmp_path / "Trade_Story_Setup_Rohuniversum(2026-12-04).csv"
+    with raw.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "Ticker", "Name", "Status2", "Trade_Story_Status", "Setup_Typ",
+                "Pattern", "Einstieg", "Stop", "TP1", "CRV1",
+            ],
+            delimiter=";",
+        )
+        writer.writeheader()
+        writer.writerow({
+            "Ticker": "AMZN", "Name": "Amazon.com, Inc.", "Status2": "VALIDE",
+            "Trade_Story_Status": "VORFILTER_VALIDE", "Setup_Typ": "Kumo-Ausbruch",
+            "Pattern": "Hammer", "Einstieg": "258.78", "Stop": "235.96",
+            "TP1": "286.18", "CRV1": "1.20",
+        })
+    central = tmp_path / "Trade_Story_Universum(2026-12-04).json"
+    central_payload = trade_story_universum.build_trade_story_universe({
+        "Trade_Story_Setup_Rohuniversum(...).csv": str(raw),
+    })
+    central.write_text(
+        json.dumps(central_payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+    source = """5. Technische Kandidaten
+Keine belastbaren technischen Kandidaten.
+6. Portfolio & Risiko
+Beispiel.
+"""
+    normalized = radar._trading_radar_kandidatenquellen_absichern(
+        source,
+        {
+            "Trade_Story_Setup_Rohuniversum(...).csv": str(raw),
+            "Trade_Story_Universum(...).json": str(central),
+        },
+    )
+    assert "Richtung: LONG" in normalized
+    assert "Richtung: NICHT VERFÜGBAR" not in normalized
+    # Direction enrichment is not a technical confirmation or trade release.
+    assert "BESTÄTIGTE SETUPS: 0 bestätigte Setups" in normalized
+
+
+def test_candidate_register_does_not_override_explicit_or_conflicted_direction(tmp_path):
+    import csv
+    import json
+
+    raw = tmp_path / "Trade_Story_Setup_Rohuniversum(2026-12-04).csv"
+    with raw.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=["Ticker", "Name", "Status2", "Richtung"],
+            delimiter=";",
+        )
+        writer.writeheader()
+        writer.writerows([
+            {"Ticker": "AAA", "Name": "Alpha AG", "Status2": "VALIDE", "Richtung": "SHORT"},
+            {"Ticker": "BBB", "Name": "Beta AG", "Status2": "VALIDE", "Richtung": ""},
+        ])
+    central = tmp_path / "Trade_Story_Universum(2026-12-04).json"
+    central.write_text(json.dumps({
+        "candidates": [
+            {"ticker": "AAA", "direction": "Long"},
+            {"ticker": "BBB", "direction": "CONFLICT", "status_conflict": True},
+        ],
+    }), encoding="utf-8")
+
+    source = """5. Technische Kandidaten
+Keine belastbaren technischen Kandidaten.
+6. Portfolio & Risiko
+Beispiel.
+"""
+    normalized = radar._trading_radar_kandidatenquellen_absichern(
+        source,
+        {
+            "Trade_Story_Setup_Rohuniversum(...).csv": str(raw),
+            "Trade_Story_Universum(...).json": str(central),
+        },
+    )
+    assert "Richtung: SHORT" in normalized
+    assert "BBB" in normalized and "Richtung: NICHT VERFÜGBAR" in normalized

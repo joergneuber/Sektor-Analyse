@@ -3340,3 +3340,147 @@ Relative Stärke.
     assert not findings, findings
     assert "Quelle: BLS official JOLTS release schedule" in normalized
     assert "Datenquelle: ForexFactory (LIVE) / FRED" in normalized
+
+
+
+def test_final_event_dedup_keeps_verified_press_conference_and_separate_unverified_decision():
+    from trading_radar_market_first import deduplicate_event_section_records
+
+    report = """3. Ereignisradar
+- Ereignis: FOMC-Zinsentscheid
+Event-ID: FOMC_DECISION
+Datum: 2026-12-09
+Uhrzeit: 14:00
+Zeitzone: America/New_York
+Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+Quelle: Federal Reserve, offizieller Kalender (https://www.federalreserve.gov/newsevents/2026-december.htm?view=calendar)
+Quellenprüfung: NICHT VERIFIZIERT (Quelle nicht live verifiziert)
+
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: America/New_York (EDT/EST gemäß Ereignisdatum)
+Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+Quelle: Federal Reserve, offizieller Kalender (https://www.federalreserve.gov/newsevents/2026-december.htm?view=calendar)
+Quellenprüfung: NICHT VERIFIZIERT (Quelle nicht live verifiziert)
+Berichtszeitraum: NICHT VERFÜGBAR
+Betroffene These/Assetklasse/konkrete offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar | EUNL.DE
+
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: America/New_York
+Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+- Quelle: Federal Reserve official calendar (https://www.federalreserve.gov/newsevents/2026-december.htm)
+- Quellenprüfung: LIVE_VERIFIZIERT — HTTP 200; FOMC Press Conference; Datum=2026-12-09; Zeit=14:30 America/New_York; Payload-SHA256=abc123
+- Zeitraum: NICHT VERFÜGBAR
+- Letzter Wert: NICHT VERFÜGBAR
+- Konsens: NICHT VERFÜGBAR
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix.
+"""
+    normalized, findings = deduplicate_event_section_records(report)
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+
+    assert findings == []
+    assert event_section.count("Event-ID: FOMC_DECISION") == 1
+    assert event_section.count("Event-ID: FOMC_PRESS_CONFERENCE") == 1
+    assert event_section.count("- Ereignis: FOMC Pressekonferenz") == 1
+    assert event_section.count("Quellenprüfung: LIVE_VERIFIZIERT") == 1
+    assert "Betroffene These/Assetklasse" in event_section
+    assert "Quellenprüfung: NICHT VERIFIZIERT" in event_section  # decision remains unverified
+
+
+def test_final_event_dedup_fails_closed_on_conflicting_timezones():
+    from trading_radar_market_first import deduplicate_event_section_records
+
+    report = """3. Ereignisradar
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: America/New_York
+Quellenprüfung: NICHT VERIFIZIERT
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: Europe/Berlin
+Quellenprüfung: LIVE_VERIFIZIERT
+4. Assetklassenvergleich
+"""
+    normalized, findings = deduplicate_event_section_records(report)
+    assert normalized == report
+    assert len(findings) == 1
+    assert "widersprüchlichen Zeitzonen" in findings[0]
+
+
+
+def test_final_event_dedup_never_copies_verification_or_status_from_weaker_duplicate():
+    from trading_radar_market_first import deduplicate_event_section_records
+
+    report = """3. Ereignisradar
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: America/New_York
+Quellenprüfung: LIVE_VERIFIZIERT — HTTP 200; offizieller Kalender geprüft
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2026-12-09
+Uhrzeit: 14:30
+Zeitzone: America/New_York
+Source Verification: NICHT VERIFIZIERT
+Status: NICHT VERIFIZIERT
+Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+4. Assetklassenvergleich
+"""
+    normalized, findings = deduplicate_event_section_records(report)
+
+    assert findings == []
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    assert event_section.count("Event-ID: FOMC_PRESS_CONFERENCE") == 1
+    assert "Quellenprüfung: LIVE_VERIFIZIERT" in event_section
+    assert "Source Verification: NICHT VERIFIZIERT" not in event_section
+    assert "Status: NICHT VERIFIZIERT" not in event_section
+    assert "Kennzahl: FOMC Pressekonferenz" in event_section
+
+
+def test_final_event_dedup_does_not_rank_a_live_token_in_source_description_as_verified():
+    from trading_radar_market_first import deduplicate_event_section_records
+
+    report = """3. Ereignisradar
+- Ereignis: CPI
+Event-ID: CPI_RELEASE
+Datum: 2026-12-10
+Uhrzeit: 08:30
+Zeitzone: America/New_York
+Quelle: Official calendar text quotes LIVE_VERIFIZIERT but has no verification field
+Kennzahl: CPI
+- Ereignis: CPI
+Event-ID: CPI_RELEASE
+Datum: 2026-12-10
+Uhrzeit: 08:30
+Zeitzone: America/New_York
+Quellenprüfung: NICHT VERIFIZIERT
+Berichtszeitraum: Oktober 2026
+Konsens: 2.1 %
+Letzter Wert: 2.2 %
+4. Assetklassenvergleich
+"""
+    normalized, findings = deduplicate_event_section_records(report)
+
+    assert findings == []
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    assert "Quellenprüfung: NICHT VERIFIZIERT" in event_section
+    assert "Quelle: Official calendar text quotes LIVE_VERIFIZIERT" not in event_section

@@ -2342,3 +2342,53 @@ def test_thesis_version_gate_accepts_synchronized_primary_compact_and_json():
         "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
     )
     assert gate.validate_thesis_version_consistency(text) == []
+
+
+
+def test_m11_ignores_removed_predecessor_delta_but_still_checks_current_summary():
+    text = """1. Trading-Radar
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] Beispiel.
+ENTFALLEN AUS DER DELTA-LISTE:
+- Quantitative Marktbreite (SMA50) 7/11
+Stärkste Belege: Nucor Corporation (NUE).
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+These.
+3. Ereignisradar
+Keine relevanten Ereignisse.
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+5. Technische Kandidaten
+Keine.
+"""
+    assert gate.validate_executive_market_metric_consistency(text) == []
+
+
+def test_m11_does_not_ignore_stale_current_scenario_indicators():
+    text = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+Basisszenario: Narrative. Eintrittsbedingung: Marktbreite mindestens 7/11.
+Status: NICHT ERFÜLLT. Indikatoren: Marktbreite 7/11.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+These.
+3. Ereignisradar
+Keine relevanten Ereignisse.
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+5. Technische Kandidaten
+Keine.
+"""
+    findings = gate.validate_executive_market_metric_consistency(text)
+    assert any("Szenario-Indikatoren" in item for item in findings), findings
