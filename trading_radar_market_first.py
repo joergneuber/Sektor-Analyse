@@ -2574,6 +2574,163 @@ def _canonicalize_fomc_identity_fields(body: str) -> str:
     return body
 
 
+def deduplicate_event_section_records(report_text: str) -> tuple[str, list[str]]:
+    """Deduplicate repeated event records without changing verification status.
+
+    Records are merged only when explicit Event-ID, date and clock match.
+    If one duplicate carries LIVE_VERIFIZIERT evidence, that complete record
+    is retained; missing descriptive fields may be copied from the weaker
+    duplicate, but its source/verification fields never replace stronger
+    provenance. Distinct event IDs (notably FOMC_DECISION vs
+    FOMC_PRESS_CONFERENCE) are never merged.
+    """
+    import re
+
+    headings = list(re.finditer(
+        r"(?im)^\s*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar\s*$",
+        str(report_text or ""),
+    ))
+    if len(headings) != 1:
+        return report_text, [f"Ereignisradar-Abschnitt nicht eindeutig auffindbar (Anzahl={len(headings)})"]
+    start = headings[0].end()
+    next_heading = re.search(
+        r"(?im)^\s*(?:#{1,6}\s*)?4\s*[.·]\s*Assetklassenvergleich\s*$",
+        report_text[start:],
+    )
+    if not next_heading:
+        return report_text, ["Ereignisradar-Ende nicht eindeutig auffindbar"]
+    end = start + next_heading.start()
+    body = report_text[start:end]
+    lines = body.splitlines()
+    starts = [
+        index for index, line in enumerate(lines)
+        if re.match(
+            r"(?i)^\s*(?:[-*•]\s+|\d+[.)]\s+)(?:Ereignis|Termin|Event)\s*[:=]",
+            re.sub(r"\*\*([^*]+)\*\*", r"\1", line),
+        )
+    ]
+    if len(starts) < 2:
+        return report_text, []
+
+    records = []
+    for number, record_start in enumerate(starts):
+        record_end = starts[number + 1] if number + 1 < len(starts) else len(lines)
+        record_lines = lines[record_start:record_end]
+        record_text = "\n".join(record_lines)
+
+        def field_value(label_pattern):
+            for line in record_lines:
+                clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+                clean = re.sub(r"^\s*[-*•]\s*", "", clean).strip()
+                match = re.match(rf"(?i)^(?:{label_pattern})\s*[:=]\s*(.*?)\s*$", clean)
+                if match:
+                    return match.group(1).strip()
+            return None
+
+        event_id = field_value(r"Event-ID")
+        event_date = field_value(r"Datum|Date")
+        event_time = field_value(r"Uhrzeit")
+        zone = field_value(r"Zeitzone|Time\s*Zone")
+        if not (event_id and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", event_date or "")
+                and re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", event_time or "")):
+            records.append({"start": record_start, "end": record_end, "lines": record_lines, "key": None})
+            continue
+        zone_base = re.split(r"[ (]", zone or "", maxsplit=1)[0].strip().casefold()
+        # Verification is ranked only from the dedicated verification field.
+        # A status token elsewhere (e.g. quoted in a source description) is not
+        # evidence that this event record itself was verified.
+        verification_value = field_value(
+            r"Quellenprüfung|Quellenpruefung|Source\s*Verification"
+        ) or ""
+        verification_rank = (
+            3 if re.search(r"(?i)\bLIVE_VERIFIZIERT\b", verification_value)
+            else 2 if (
+                re.search(r"(?i)\bVERIFIZIERT\b", verification_value)
+                and not re.search(r"(?i)\bNICHT\s+VERIFIZIERT\b", verification_value)
+            )
+            else 0
+        )
+        records.append({
+            "start": record_start, "end": record_end, "lines": record_lines,
+            "key": (event_id.strip().upper(), event_date, event_time),
+            "zone": zone_base, "rank": verification_rank,
+            "quality": (verification_rank, sum(bool(line.strip()) for line in record_lines), len(record_text)),
+        })
+
+    def normalized_field_label(value: str) -> str:
+        value = str(value or "").casefold().translate(str.maketrans({
+            "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+        }))
+        return re.sub(r"[^a-z0-9]+", "", value)
+
+    # These fields carry provenance or verification state. They must never be
+    # copied from a weaker duplicate into the selected record.
+    provenance_labels = {
+        "quelle", "source", "quellenpruefung", "sourceverification",
+        "verification", "verificationstatus", "status",
+    }
+
+    groups = {}
+    for index, record in enumerate(records):
+        if record["key"] is not None:
+            groups.setdefault(record["key"], []).append(index)
+
+    remove_indices = set()
+    replacements = {}
+    findings = []
+    for key, indices in groups.items():
+        if len(indices) < 2:
+            continue
+        zones = {records[index].get("zone") for index in indices if records[index].get("zone")}
+        if len(zones) > 1:
+            findings.append(
+                f"Doppelte Ereignis-ID {key[0]} am {key[1]} {key[2]} mit widersprüchlichen Zeitzonen; Datensätze bleiben getrennt"
+            )
+            continue
+        # Prefer verified provenance; then the most complete record. On a
+        # tie, preserve the first occurrence for stable output ordering.
+        winner = max(indices, key=lambda index: (records[index]["quality"], -index))
+        winner_lines = list(records[winner]["lines"])
+        winner_labels = set()
+        for line in winner_lines:
+            clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+            clean = re.sub(r"^\s*[-*•]\s*", "", clean).strip()
+            label_match = re.match(r"(?i)^([^:=]+)\s*[:=]", clean)
+            if label_match:
+                winner_labels.add(normalized_field_label(label_match.group(1)))
+        for loser in indices:
+            if loser == winner:
+                continue
+            for line in records[loser]["lines"]:
+                clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+                clean = re.sub(r"^\s*[-*•]\s*", "", clean).strip()
+                label_match = re.match(r"(?i)^([^:=]+)\s*[:=]", clean)
+                if not label_match:
+                    continue
+                label = normalized_field_label(label_match.group(1))
+                if label in winner_labels or label in provenance_labels:
+                    continue
+                winner_lines.append(line)
+                winner_labels.add(label)
+            remove_indices.add(loser)
+        replacements[winner] = winner_lines
+
+    if not remove_indices:
+        return report_text, findings
+    output_lines = []
+    for index, record in enumerate(records):
+        if index in remove_indices:
+            continue
+        output_lines.extend(replacements.get(index, record["lines"]))
+    # Preserve preamble lines before the first record.
+    intro = lines[:starts[0]]
+    clean_body = "\n".join(intro + output_lines)
+    if body.endswith("\n"):
+        clean_body += "\n"
+    normalized = report_text[:start] + clean_body + report_text[end:]
+    return normalized, findings
+
+
 def normalize_event_section(report_text: str, *, forexfactory_requester=None, fomc_requester=None, fed_speaker_requester=None, ecb_requester=None, bls_jolts_requester=None, today=None) -> tuple[str, list[str]]:
     """Canonicalize event records in report section 3 and remove duplicates.
 

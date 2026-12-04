@@ -54,6 +54,27 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         except ValueError:
             common_cutoff = None
 
+    # Gemini may emit a legacy multi-line "Szenarien-Definition" block
+    # before the deterministic scenarios. It is not a canonical scenario
+    # record and can retain stale current indicators (e.g. 7/11) alongside
+    # the live snapshot. Remove the entire bounded block, preserving the
+    # following market-regime narrative and the fixed 7/11 strategy threshold
+    # that is regenerated below.
+    legacy_definition = re.search(
+        r"(?im)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?Szenarien[- ]Definition(?:\*\*)?\s*:\s*$",
+        body,
+    )
+    if legacy_definition:
+        legacy_end = re.search(
+            r"(?im)^[ \t]*(?:GESAMTMARKT\s*/\s*MARKTREGIME\b|Basisszenario\s*:)",
+            body[legacy_definition.end():],
+        )
+        if legacy_end:
+            body = (
+                body[:legacy_definition.start()]
+                + body[legacy_definition.end() + legacy_end.start():]
+            )
+
     body = re.sub(
         r"(?im)^\s*(?:Positives Alternativszenario|Negatives Alternativszenario):[^\r\n]*(?:\r?\n(?!\s*\d+\s*[.·])[^\r\n]*)*",
         "", body,
@@ -77,21 +98,42 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
         body,
     )
+    snapshot_present = bool(live_snapshot_match)
     live_snapshot = live_snapshot_match.group(1) if live_snapshot_match else ""
     breadth_match = re.search(
-        r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\s+von\s+\d+\s+ETFs",
+        r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\s+von\s+(\d+)\s+ETFs",
         live_snapshot,
     )
-    breadth_from_live_snapshot = bool(breadth_match)
-    if not breadth_match:
+    breadth_from_live_snapshot = False
+    if breadth_match:
+        numerator, denominator, universe_count = map(int, breadth_match.groups())
+        # This strategy is defined on the fixed 11-sector-ETF universe. A
+        # malformed or differently sized snapshot must not fall back to stale
+        # model prose or silently change the strategy threshold.
+        if (
+            denominator == universe_count == 11
+            and 0 <= numerator <= denominator
+        ):
+            breadth_from_live_snapshot = True
+        else:
+            breadth_match = None
+    elif not snapshot_present:
+        # Legacy report fixtures without an embedded live snapshot may use the
+        # explicitly labelled current executive value, but only on the same
+        # fixed 11-ETF denominator.
         breadth_match = re.search(
             r"(?i)(?:Marktbreite(?:-Proxy)?[^:\r\n]*:\s*|Quantitative Marktbreite:\s*)(\d+)\s*/\s*(\d+)",
             body,
         )
+    else:
+        # Snapshot present but no parseable SMA50 field: fail closed; do not
+        # accept an older generic value elsewhere in the report.
+        breadth_match = None
+
     breadth = None
     if breadth_match:
-        numerator, denominator = map(int, breadth_match.groups())
-        if denominator > 0 and 0 <= numerator <= denominator:
+        numerator, denominator = map(int, breadth_match.groups()[:2])
+        if denominator == 11 and 0 <= numerator <= denominator:
             breadth = (numerator, denominator)
 
     # Reconcile the executive market-breadth summary with the dated SMA50

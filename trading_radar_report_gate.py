@@ -3259,6 +3259,21 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
     must agree with those current-source values.
     """
     executive = _section_body(text, 1, SECTION_NAMES[0])
+    # The predecessor delta and its removed-item archive are historical
+    # evidence, not current market observations. Keep them in the report, but
+    # exclude them from current-value consistency checks (M-11).
+    executive_current = re.sub(
+        r"(?ims)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*.*?"
+        r"(?=^[ \t]*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b)",
+        "",
+        executive,
+    )
+    executive_current = re.sub(
+        r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*\r?\n"
+        r"(?:[ \t]*[-*•][^\r\n]*(?:\r?\n|$))*",
+        "",
+        executive_current,
+    )
     thesis = _section_body(text, 2, SECTION_NAMES[1])
     asset = _section_body(text, 4, SECTION_NAMES[3])
     errors: list[str] = []
@@ -3283,7 +3298,7 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
             for m in re.finditer(
                 r"(?i)Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:?\s*"
                 r"(\d+)\s*/\s*(\d+)",
-                executive,
+                executive_current,
             )
         ]
         if len(set(unverified_summary_values)) > 1:
@@ -3305,7 +3320,7 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
                 for m in re.finditer(
                     r"(?i)Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:?\s*"
                     r"(\d+)\s*/\s*(\d+)",
-                    executive,
+                    executive_current,
                 )
             ]
             if any(value != authoritative_breadth for value in summary_values):
@@ -3315,7 +3330,7 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
                 )
             for indicators in re.finditer(
                 r"(?is)Indikatoren\s*:\s*(.*?)(?=Konsequenz\s*:|$)",
-                executive,
+                executive_current,
             ):
                 indicator_breadths = [
                     (int(m.group(1)), int(m.group(2)))
@@ -3352,7 +3367,7 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
         if not unique_matrix:
             continue
         authoritative = next(iter(unique_matrix))
-        executive_values = sector_values(executive, ticker, label)
+        executive_values = sector_values(executive_current, ticker, label)
         if any(abs(value - authoritative) > 1e-9 for value in executive_values):
             errors.append(
                 f"M-11-SEKTOR-RS: Executive-Abschnitt widerspricht dem "

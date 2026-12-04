@@ -2005,7 +2005,7 @@ def _trading_radar_tips_real_yield_values(text):
         r"|TIPS[- ]Realrendite\s*10Y)"
     )
     connector = (
-        r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
+        r"\s*(?:(?:liegt|steht|bleibt|verbleibt|verbleiben)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
         r"(?:(?:bei|at)\s+)?[:=]?\s*"
     )
     pattern = re.compile(
@@ -2230,6 +2230,7 @@ _TRADING_RADAR_DELTA_METRIC_PATTERNS = (
     ("CORE_CPI_INDEX", r"(?i)\b(?:Kern[- ]CPI|Core CPI)\b"),
     ("CPI_INDEX", r"(?i)(?<!Kern-)(?<!Kern )(?<!Core )\b(?:VPI|Verbraucherpreisindex|CPI)\b"),
     ("ISM_MANUFACTURING_PMI", r"(?i)\bISM(?:\s+Manufacturing)?\s+PMI\b"),
+    ("US10Y_TIPS_REAL_YIELD", r"(?i)\b(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|TIPS[- ]Realrendite\s*10Y)\b"),
     ("US10Y_NOMINAL", r"(?i)\b(?:US10Y(?:_NOMINAL)?|10[- ]?jährige(?:\s+US)?[- ]?\s*Staatsanleihenrendite|US\s*10Y\s+Treasury)\b"),
     ("VIX_INDEX", r"(?i)\bVIX\b"),
     ("MARKET_BREADTH_SMA50", r"(?i)\bMarktbreite\b"),
@@ -2251,8 +2252,13 @@ def _trading_radar_delta_metric_display(key, value):
         return f"{int(round(value))}/11"
     if key == "ISM_MANUFACTURING_PMI":
         return f"{value:.1f}"
-    if key in {"US10Y_NOMINAL"}:
+    if key in {
+        "US10Y_NOMINAL", "US10Y_TIPS_REAL_YIELD", "US2Y_TREASURY",
+        "FED_FUNDS_EFFECTIVE_RATE",
+    }:
         return f"{value:.4f} %"
+    if key == "CME_FEDWATCH_PROBABILITY":
+        return f"{value:.2f} %"
     if key in {"CPI_INDEX", "CORE_CPI_INDEX"}:
         return f"{value:.4f}"
     if key == "VIX_INDEX":
@@ -2266,6 +2272,10 @@ def _trading_radar_delta_metric_claim(key, value):
         "CPI_INDEX": "CPI",
         "ISM_MANUFACTURING_PMI": "ISM Manufacturing PMI",
         "US10Y_NOMINAL": "US10Y_NOMINAL",
+        "US10Y_TIPS_REAL_YIELD": "Realzins 10Y TIPS",
+        "US2Y_TREASURY": "US 2Y Treasury",
+        "FED_FUNDS_EFFECTIVE_RATE": "Fed Funds Effective Rate",
+        "CME_FEDWATCH_PROBABILITY": "CME FedWatch probability",
         "VIX_INDEX": "VIX",
         "MARKET_BREADTH_SMA50": "Quantitative Marktbreite (SMA50)",
     }
@@ -2545,6 +2555,15 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
             neu_tokens = _tokens(neu_text)
             alt_metric = _hauptkennzahl(alt_text)
             neu_metric = _hauptkennzahl(neu_text)
+            # Never fuzzy-pair a uniquely identified metric with a narrative
+            # line that contains zero or multiple metric anchors. Such a line
+            # can mention several rates (e.g. nominal 10Y plus 10Y TIPS) and
+            # would otherwise steal the TIPS claim from the full-report
+            # evidence fallback. Metric-to-metric pairing requires one unique
+            # anchor on both sides; narrative-to-narrative pairing remains
+            # available when neither side has one.
+            if (alt_metric is None) != (neu_metric is None):
+                continue
             if alt_metric and neu_metric and alt_metric[0] != neu_metric[0]:
                 continue
             shared = len(alt_tokens & neu_tokens)
@@ -2620,10 +2639,13 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
         elif previous_line:
             # Ein eindeutiger, abweichender Messwert im vollständigen
             # Vorgängerbericht ist eine Änderung – auch wenn die Kennzahl
-            # dort nicht in der Executive-Delta-Liste stand.
+            # dort nicht in der Executive-Delta-Liste stand. The source line
+            # can contain several unrelated metrics; serialize only the
+            # already-verified metric/value pair so the later renderer does
+            # not reject a valid change because the provenance line is broad.
             neu_aussagen.remove(aussage)
             geaendert.append({
-                "vorher": previous_line,
+                "vorher": _trading_radar_delta_metric_claim(key, previous_value),
                 "nachher": aussage,
             })
 
@@ -13560,6 +13582,55 @@ def _normalisiere_name_ticker_ausgabe(text):
     return text
 
 
+def _trading_radar_name_phrase_in_segment(segment_words, issuer_name, expected_words=()):
+    """Return True only when a complete foreign issuer name occurs in a ticker segment.
+
+    Single shared tokens (e.g. "manufacturing", "general", "world") are
+    ordinary prose and are not sufficient evidence of a mixed issuer identity.
+    Full contiguous source-name phrases remain fail-closed, including legal
+    suffixes such as "Sea Limited" in a malformed combined name.
+    """
+    foreign_words = re.findall(r"[a-z0-9]+", str(issuer_name or "").casefold())
+    if not foreign_words:
+        return False
+
+    def contains_sequence(haystack, needle):
+        size = len(needle)
+        return bool(size) and any(
+            haystack[index:index + size] == needle
+            for index in range(len(haystack) - size + 1)
+        )
+
+    expected_words = list(expected_words or [])
+    # Multiple ticker classes or source aliases can share the same issuer.
+    # A foreign name that is itself contained in the expected name is not a
+    # second identity and must not be reported as one.
+    if contains_sequence(expected_words, foreign_words) or contains_sequence(foreign_words, expected_words):
+        return False
+    segment_words = list(segment_words)
+    if contains_sequence(segment_words, foreign_words):
+        return True
+
+    # A single distinctive issuer token (e.g. "TotalEnergies") can expose a
+    # concatenated second company name even when its legal suffix was replaced
+    # by another issuer's full name. Generic words are deliberately excluded:
+    # "manufacturing", "general", "world" or "nation" alone are not proof.
+    generic_words = {
+        "inc", "incorporated", "corp", "corporation", "co", "company",
+        "limited", "ltd", "plc", "se", "sa", "ag", "nv", "group",
+        "holding", "holdings", "class", "shares", "manufacturing",
+        "general", "world", "nation", "live", "semiconductor",
+        "resources", "energy", "industries", "industrial", "systems",
+        "technology", "technologies", "international", "global",
+    }
+    distinctive = [word for word in foreign_words if word not in generic_words]
+    return (
+        len(distinctive) == 1
+        and len(distinctive[0]) >= 10
+        and contains_sequence(segment_words, distinctive)
+    )
+
+
 def _pruefe_name_ticker_gate(text):
     """Harte Endpruefung: konkrete Firmennamen nur als Name (Ticker).
 
@@ -13665,18 +13736,12 @@ def _pruefe_name_ticker_gate(text):
                 )
                 continue
 
-            segment_set = set(segment_words)
-            expected_set = set(expected_words)
             for other_ticker, other_name in canonical_by_ticker.items():
                 if other_ticker == ticker:
                     continue
-                foreign_tokens = {
-                    token for token in identity_words(other_name)
-                    if len(token) >= 4 and token not in corporate_suffixes
-                    and token not in expected_set
-                }
-                overlap = foreign_tokens & segment_set
-                if overlap:
+                if _trading_radar_name_phrase_in_segment(
+                    segment_words, other_name, expected_words
+                ):
                     errors.append(
                         f"Zeile {line_no}: fremde Firmenidentität ({other_name} / "
                         f"{other_ticker}) im Namenssegment von {ticker}"
@@ -19395,6 +19460,49 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
     ticker_aliases = ("ticker", "symbol", "asset", "instrument", "yahoo_ticker")
     name_aliases = ("name", "firmenname", "unternehmen", "company", "asset_name")
 
+    # The canonical Trade-Story universe carries an explicit, rule-derived
+    # direction for each merged candidate. Use it only to fill a missing
+    # direction on an already discovered scanner row; never create candidates
+    # from the broad universe JSON and never overwrite a source direction.
+    central_direction_by_ticker: dict[str, str] = {}
+    for _, central_path in (eingabedateien or {}).items():
+        if not isinstance(central_path, (str, os.PathLike)):
+            continue
+        central_name = os.path.basename(os.fspath(central_path))
+        if not (
+            central_name.startswith("Trade_Story_Universum(")
+            and central_name.casefold().endswith(".json")
+            and os.path.isfile(central_path)
+        ):
+            continue
+        try:
+            with open(central_path, "r", encoding="utf-8-sig") as handle:
+                central_payload = _json.load(handle)
+            central_candidates = (
+                central_payload.get("candidates")
+                if isinstance(central_payload, dict) else None
+            )
+            if isinstance(central_candidates, list):
+                for candidate in central_candidates:
+                    if not isinstance(candidate, dict):
+                        continue
+                    central_ticker = str(candidate.get("ticker") or "").strip().upper()
+                    central_direction = str(candidate.get("direction") or "").strip().upper()
+                    if not central_ticker:
+                        continue
+                    if candidate.get("status_conflict") or central_direction == "CONFLICT":
+                        central_direction_by_ticker[central_ticker] = "CONFLICT"
+                    elif central_direction in {"LONG", "SHORT"}:
+                        previous_direction = central_direction_by_ticker.get(central_ticker)
+                        if previous_direction is None:
+                            central_direction_by_ticker[central_ticker] = central_direction
+                        elif previous_direction != central_direction:
+                            central_direction_by_ticker[central_ticker] = "CONFLICT"
+        except (OSError, ValueError, TypeError):
+            # A missing/broken optional enrichment file must not create or
+            # change a candidate; the original source row remains authoritative.
+            continue
+
     def normrow(row):
         return {re.sub(r"[^a-z0-9]+", "_", str(k or "").casefold()).strip("_"): v
                 for k, v in row.items() if k is not None}
@@ -19422,6 +19530,10 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         name = first(row, name_aliases) or ticker
         sector = first(row, ("sektor", "sector", "branche", "industry"))
         direction = first(row, ("richtung", "direction", "side", "trade_direction"))
+        if not direction:
+            central_direction = central_direction_by_ticker.get(ticker, "")
+            if central_direction in {"LONG", "SHORT"}:
+                direction = central_direction
         thesis_id = first(row, ("thesis_id", "linked_thesis", "linked_thesis_id", "thesis", "thesen_id", "these_id", "these"))
         data_cutoff = first(row, ("data_cutoff", "datenstichtag", "data_date", "observation_date", "timestamp"))
         # A scanner status such as VALIDE describes the source row; it is not
@@ -20129,18 +20241,12 @@ def _trading_radar_name_ticker_kombinations_findings(text, source_name_by_ticker
                 )
                 continue
 
-            segment_set = set(segment_words)
-            expected_set = set(expected_words)
             for other_ticker, other_name in canonical.items():
                 if other_ticker == ticker:
                     continue
-                foreign_tokens = {
-                    token for token in words(other_name)
-                    if len(token) >= 4 and token not in corporate_suffixes
-                    and token not in expected_set
-                }
-                overlap = foreign_tokens & segment_set
-                if overlap:
+                if _trading_radar_name_phrase_in_segment(
+                    segment_words, other_name, expected_words
+                ):
                     findings.append(
                         f"Zeile {line_no}: fremde Firmenidentität {other_name} "
                         f"({other_ticker}) im Namenssegment von {ticker}"
@@ -20175,7 +20281,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR",
-        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI",
+        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
         "PCE", "PMI", "ISM", "ADP", "DXY", "VIX", "TIPS", "NFCI", "FX",
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -20299,6 +20405,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
             name and len(name) <= 80 and ticker.upper() not in protected_words
             and name.casefold() != ticker.casefold()
             and folded_name not in rejected_pair_names
+            and not re.search(r"(?i)\bname\s+nicht\s+aufgel(?:ö|oe)st\b", name)
             and not re.search(r"(?i)\b(?:gegenbelege|underperformance|wichtigste|datenstand|quelle|ticker|statusgruppe)\b", name)
             and ":" not in name
             and not re.search(r"[!?]\s", name)
@@ -20342,7 +20449,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     legacy_non_ticker_tokens = (
         "OAS|ODER|UND|SOWIE|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|"
         "HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS|ID|RS|MACD|EMA|VORHER|USA|KEIN|"
-        "ETC|AUS|DER|DELTA|LISTE|ANLEITUNG|NEUE|FOMC_DECISION|BLS|DE"
+        "ETC|AUS|DER|DELTA|LISTE|ANLEITUNG|NEUE|FOMC_DECISION|BLS|DE|VPI"
     )
     text = re.sub(
         rf"(?i)Name nicht aufgelöst \(({legacy_non_ticker_tokens})\)",
@@ -20419,6 +20526,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "UNKLAR", "OFFICIAL", "FX", "NFCI",
         # Macro/economic abbreviations are not security tickers.
         "BIP", "GDP", "NFP", "CPI", "PCE", "PMI", "ISM", "ADP",
+        "VPI",
         "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN",
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -20573,7 +20681,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         # already have wrapped as unresolved pseudo-tickers. These are metrics,
         # not company/security symbols.
         line = re.sub(
-            r"(?i)Name nicht aufgelöst \((BIP|GDP|NFP|CPI|PCE|PMI|ISM|ADP)\)",
+            r"(?i)Name nicht aufgelöst \((BIP|GDP|NFP|CPI|VPI|PCE|PMI|ISM|ADP)\)",
             lambda m: m.group(1).upper(), line,
         )
         # Restore ordinary macro abbreviations and candidate status vocabulary
@@ -23272,8 +23380,16 @@ def speichere_ergebnis(text, eingabedateien=None):
             "Vorbericht-Gate: " + finding
             for finding in _pruefe_trading_radar_vorberichtsausgabe(text, vorheriger_vorbericht_text)
         )
+        # Final pure event-record deduplication runs after all model/entity and
+        # report normalizations. It preserves an existing verified record and
+        # never promotes an unverified FOMC decision from a press-conference hit.
+        from trading_radar_market_first import deduplicate_event_section_records
+        text, final_event_dedupe_findings = deduplicate_event_section_records(text)
+        validation_errors.extend(
+            "Ereignisradar: " + finding for finding in final_event_dedupe_findings
+        )
         # Re-run the authoritative report gate on the exact final text after
-        # scenario, identity, and predecessor-delta normalization.
+        # scenario, identity, event, and predecessor-delta normalization.
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
         try:
             final_report_gate_findings = validate_trading_radar_report(
