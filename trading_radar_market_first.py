@@ -179,9 +179,21 @@ def _fomc_event_kind(value: Any) -> str | None:
         and re.search(r"\b(?:leitzinsentscheid(?:ung)?|zinsentscheid(?:ung)?|entscheidung|decision|rate decision|statement|fed funds rate)\b", text)
     )
     if is_minutes:
-        return None if (is_press or is_decision_label) else "MINUTES"
+        # Minutes are a distinct publication. A generic reference to the
+        # decision inside its description must never turn minutes into a
+        # decision event.
+        return None if is_press else "MINUTES"
     if is_press and is_decision_label:
-        return None
+        # This is the canonical descriptive label used for the press
+        # conference; it does not describe a second event.
+        descriptive_decision = bool(re.search(
+            r"\b(?:erlaeuterung|explanation)\s+(?:des|of)\s+"
+            r"(?:fomc[- ]?)?zinsentscheids?\b",
+            text,
+        ))
+        if not descriptive_decision:
+            return None
+        return "PRESS_CONFERENCE"
     if is_press:
         return "PRESS_CONFERENCE"
     if is_decision_label:
@@ -190,13 +202,7 @@ def _fomc_event_kind(value: Any) -> str | None:
 
 
 def _fomc_event_kind_from_record(value: Any) -> str | None:
-    """Resolve FOMC identity from explicit record fields, not descriptive prose.
-
-    A press-conference metric may legitimately say "Erläuterung des
-    Zinsentscheids". That phrase must not turn the press-conference record into
-    an ambiguous decision/press record. Explicit Event-ID and event headers
-    are identity fields; descriptive fields are only a fallback.
-    """
+    """Resolve FOMC identity from explicit event fields, never incidental prose."""
     text = str(value or "")
     id_matches = re.findall(
         r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Event-ID(?:\*\*)?[ \t]*[:=][ \t]*(.*?)[ \t]*$",
@@ -204,35 +210,55 @@ def _fomc_event_kind_from_record(value: Any) -> str | None:
     )
     if any(not item.strip() for item in id_matches):
         return None
-    id_values = [item.strip().upper() for item in id_matches]
     id_kinds = {
         "FOMC_DECISION": "DECISION",
         "FOMC_PRESS_CONFERENCE": "PRESS_CONFERENCE",
+        "FOMC_MINUTES": "MINUTES",
     }
-    # An explicit but unknown FOMC identity must not be silently ignored in
-    # favour of a matching prose header. Unknown IDs are ambiguous evidence.
+    id_values = [item.strip().upper() for item in id_matches]
     if any(item not in id_kinds for item in id_values):
         return None
     mapped_ids = {id_kinds[item] for item in id_values}
     if len(mapped_ids) > 1:
         return None
 
+    # These are identity-bearing fields. Production reports also use
+    # "Ereignis-Uhrzeit" as the event header.
     header_values = re.findall(
-        r"(?im)^\s*(?:[-*•]\s*)?(?:Ereignis|Termin|Event)\s*[:=]\s*([^\r\n]+)",
+        r"(?im)^\s*(?:[-*•]\s*)?(?:Ereignis|Termin|Event|Ereignis[- ]Uhrzeit|Event-Name)\s*[:=]\s*([^\r\n|;]+)",
         text,
     )
     header_kinds = {
         kind for kind in (_fomc_event_kind(header) for header in header_values)
-        if kind in {"DECISION", "PRESS_CONFERENCE"}
+        if kind in {"DECISION", "PRESS_CONFERENCE", "MINUTES"}
     }
     if len(header_kinds) > 1:
         return None
+    # Kennzahl is an explicit identity field when the event-clock header
+    # itself contains only a timestamp. If present, it must also agree with
+    # any explicit Event-ID or named event header.
+    metric_values = re.findall(
+        r"(?im)^\s*(?:[-*•]\s*)?(?:Kennzahl|Indikator)\s*[:=]\s*([^\r\n|;]+)",
+        text,
+    )
+    metric_kinds = {
+        kind for kind in (_fomc_event_kind(item) for item in metric_values)
+        if kind in {"DECISION", "PRESS_CONFERENCE", "MINUTES"}
+    }
+    if len(metric_kinds) > 1:
+        return None
     if mapped_ids and header_kinds and mapped_ids != header_kinds:
+        return None
+    if mapped_ids and metric_kinds and mapped_ids != metric_kinds:
+        return None
+    if header_kinds and metric_kinds and header_kinds != metric_kinds:
         return None
     if mapped_ids:
         return next(iter(mapped_ids))
     if header_kinds:
         return next(iter(header_kinds))
+    if metric_kinds:
+        return next(iter(metric_kinds))
     return _fomc_event_kind(text)
 
 
@@ -2497,15 +2523,8 @@ def _enrich_fomc_event(
         event_date, requester=source_requester, event_kind=event_kind
     )
     verified, verification_detail = verification.verified, verification.detail
-    press_verification = None
-    if event_kind == "DECISION":
-        press_verification = _verify_fomc_official_source(
-            event_date, requester=source_requester, event_kind="PRESS_CONFERENCE"
-        )
     if verification_results is not None:
         verification_results[(event_date.isoformat(), event_kind)] = verification
-        if press_verification is not None:
-            verification_results[(event_date.isoformat(), "PRESS_CONFERENCE")] = press_verification
     month_url = f"https://www.federalreserve.gov/newsevents/{event_date:%Y-%B}.htm?view=calendar".replace(
         event_date.strftime("%B"), event_date.strftime("%B").lower()
     )
@@ -2537,27 +2556,20 @@ def _enrich_fomc_event(
         f"Quellenprüfung: {'LIVE_VERIFIZIERT' if verified else 'NICHT VERIFIZIERT'} — {verification_detail}",
     ]
     decision_or_press_record = f"- Ereignis: {title}\n" + "\n".join(fields) + "\n" + values + "\n"
-    if event_kind == "DECISION" and press_verification is not None and press_verification.verified:
-        press_fields = [
-            "Event-ID: FOMC_PRESS_CONFERENCE",
-            f"Datum: {event_date.isoformat()}",
-            "Uhrzeit: 14:30",
-            "Zeitzone: America/New_York (EDT/EST gemäß Ereignisdatum)",
-            "Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids",
-            f"Quelle: Federal Reserve, offizieller Kalender ({month_url})",
-            f"Quellenprüfung: LIVE_VERIFIZIERT — {press_verification.detail}",
-        ]
-        decision_or_press_record += "\n- Ereignis: FOMC Pressekonferenz\n" + "\n".join(press_fields) + "\n"
     return decision_or_press_record
 
 
 
 def _canonicalize_fomc_identity_fields(body: str) -> str:
     """Remove unresolved name placeholders and attach the canonical FOMC event ID."""
-    event_kind = _fomc_event_kind(body)
-    if event_kind not in {"DECISION", "PRESS_CONFERENCE"}:
+    event_kind = _fomc_event_kind_from_record(body)
+    if event_kind not in {"DECISION", "PRESS_CONFERENCE", "MINUTES"}:
         return body
-    event_id = "FOMC_DECISION" if event_kind == "DECISION" else "FOMC_PRESS_CONFERENCE"
+    event_id = {
+        "DECISION": "FOMC_DECISION",
+        "PRESS_CONFERENCE": "FOMC_PRESS_CONFERENCE",
+        "MINUTES": "FOMC_MINUTES",
+    }[event_kind]
     body = re.sub(
         r"(?im)^\s*(?:[-*•]\s*)?Event-Name\s+nicht\s+aufgelöst\s*\(ID\)\s*[:=].*(?:\r?\n|$)",
         "", body,
@@ -2567,7 +2579,7 @@ def _canonicalize_fomc_identity_fields(body: str) -> str:
         body = event_id_line.sub("Event-ID: " + event_id, body, count=1)
     else:
         event_header = re.search(
-            r"(?im)^(\s*(?:[-*•]\s*)?Ereignis\s*[:=][^\r\n]*)(?:\r?\n|$)", body
+            r"(?im)^(\s*(?:[-*•]\s*)?(?:Ereignis\s*[:=]|Ereignis[- ]Uhrzeit\s*[:=]|Event-Name\s*[:=])[^\r\n]*)(?:\r?\n|$)", body
         )
         if event_header:
             body = body[:event_header.end()] + "Event-ID: " + event_id + "\n" + body[event_header.end():]
@@ -2772,18 +2784,26 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     # decision and press conference are present, their event clocks differ;
     # date cutoffs must therefore be evaluated per record after segmentation.
     fomc_verification_results = {}
-    fomc_header_kinds = set()
-    for line in body.splitlines():
-        normalized_header = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+    # Detect mixed FOMC events from complete record blocks. Production reports
+    # may use either named event bullets or "Ereignis-Uhrzeit" + "Kennzahl".
+    pre_lines = body.splitlines()
+    pre_starts = []
+    for index, line in enumerate(pre_lines):
+        plain_line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
         if re.match(
             r"(?i)^\s*(?:(?:[-*•]\s+)|(?:\d+[.)]\s*))?"
-            r"(?:Ereignis\s*\d*|Termin|Event)\s*[:=].*\bFOMC\b",
-            normalized_header,
+            r"(?:Ereignis\s*\d*|Termin|Event|Ereignis[- ]Uhrzeit)\s*[:=]",
+            plain_line,
         ):
-            event_kind = _fomc_event_kind(normalized_header)
-            if event_kind in {"DECISION", "PRESS_CONFERENCE"}:
-                fomc_header_kinds.add(event_kind)
-    mixed_fomc_records = len(fomc_header_kinds) > 1
+            pre_starts.append(index)
+    fomc_record_kinds = set()
+    for number, record_start in enumerate(pre_starts):
+        record_end = pre_starts[number + 1] if number + 1 < len(pre_starts) else len(pre_lines)
+        record_text = "\n".join(pre_lines[record_start:record_end])
+        record_kind = _fomc_event_kind_from_record(record_text)
+        if record_kind in {"DECISION", "PRESS_CONFERENCE", "MINUTES"}:
+            fomc_record_kinds.add(record_kind)
+    mixed_fomc_records = len(fomc_record_kinds) > 1
     if not mixed_fomc_records:
         body = _canonicalize_fomc_identity_fields(body)
         fomc_date_match = re.search(
@@ -2942,7 +2962,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     starts = []
     has_event_clock_headers = any(
         bool(re.match(
-            r"(?i)^\s*(?:[-*•]\s+|\d+[.)]\s+)Ereignis[- ]Uhrzeit\s*[:=]",
+            r"(?i)^\s*(?:(?:[-*•]\s+)|(?:\d+[.)]\s*))?Ereignis[- ]Uhrzeit\s*[:=]",
             line,
         ))
         for line in lines
@@ -2962,8 +2982,9 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     for i, line in enumerate(lines):
         m = re.match(r"^\s*(?:[-*•]\s+|\d+[.)]\s+)(.+)$", line)
         is_event_header = bool(
-            m and not has_named_event_bullets
-            and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", m.group(1).strip())
+            (m and not has_named_event_bullets
+             and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", m.group(1).strip()))
+            or (not m and re.match(r"(?i)^\s*Ereignis[- ]Uhrzeit\s*[:=]", line))
         )
         # Legacy report layout: if no explicit Ereignis-/Termin-/Event header
         # exists, each dated bullet begins one record; following labels remain
@@ -3010,13 +3031,18 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 # remain in the canonical record and are independently
                 # normalized/verified below.
                 lines[i] = ""
-        if m and (is_event_header or is_date_record or not is_field_line(line)) and not is_same_fomc_event:
+        if ((m and (is_event_header or is_date_record or not is_field_line(line)))
+                or (is_event_header and not m)) and not is_same_fomc_event:
             starts.append(i)
     if not starts:
-        # Single non-empty paragraph is treated as one event only if explicitly named.
-        if not re.search(r"(?im)^\s*(?:Ereignis|Termin|Event)\s*[:=]", body):
+        # Unbulleted event headers are also valid record boundaries. Include
+        # Ereignis-Uhrzeit because that is the compact production layout.
+        fallback_header = re.compile(
+            r"(?i)^\s*(?:[-*•]\s*)?(?:Ereignis\s*\d*|Termin|Event|Ereignis[- ]Uhrzeit)\s*[:=]"
+        )
+        if not any(fallback_header.match(line) for line in lines):
             return report_text, ["Ereignisradar enthält keine eindeutig abgrenzbaren Ereignisdatensätze"]
-        starts = [i for i, line in enumerate(lines) if re.match(r"(?i)^\s*(?:Ereignis|Termin|Event)\s*[:=]", line)]
+        starts = [i for i, line in enumerate(lines) if fallback_header.match(line)]
     records = []
     if starts:
         if starts[0] > 0 and any(x.strip() for x in lines[:starts[0]]):
@@ -3283,7 +3309,15 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             source_live_verified = bool(evidence is not None)
             if evidence is None:
                 verification_value = "NICHT VERIFIZIERT (" + adapter_detail + ")"
-        elif event_fomc_kind and date_value and _is_valid_calendar_event_date(date_value):
+        elif event_fomc_kind == "MINUTES":
+            # Minutes are a separate publication, not a rate decision or
+            # press conference. No decision/press verifier may approve them.
+            source_live_verified = False
+            verification_value = (
+                "NICHT VERIFIZIERT (FOMC Minutes/Protokoll ist ein separates Ereignis "
+                "und wird nicht über den Zinsentscheid- oder Pressekonferenz-Adapter freigegeben)"
+            )
+        elif event_fomc_kind in {"DECISION", "PRESS_CONFERENCE"} and date_value and _is_valid_calendar_event_date(date_value):
             evidence = fomc_verification_results.get((date_value[:10], event_fomc_kind))
             if evidence is None:
                 try:
