@@ -152,6 +152,7 @@ def test_no_numeric_threshold_or_placeholder_when_all_scenario_indicators_are_mi
     assert result.count("Eintrittsbedingung:") == 3
     assert result.count("Status: NICHT ABLEITBAR") == 3
 
+
 def test_stale_executive_breadth_bullet_is_reconciled_to_live_snapshot():
     from trading_radar_report_gate import validate_executive_market_metric_consistency
 
