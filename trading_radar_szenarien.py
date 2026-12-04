@@ -141,7 +141,7 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         # are not stale current readings and must remain untouched.
         executive_breadth_bullet = re.compile(
             r"(?im)^(?P<bullet>[ \t]*(?:[-*•][ \t]*)?)"
-            r"(?:\*\*)?Quantitative Marktbreite"
+            r"(?:\*\*)?Quantitative Marktbreite(?:\*\*)?"
             r"(?:[ \t]*\(SMA50[^)\r\n]*\))?(?:\*\*)?"
             r"[ \t]*:?[ \t]*\d+[ \t]*/[ \t]*\d+"
             r"(?:[ \t]+Sektor-ETFs über ihrem 50-Tage-Durchschnitt)?[ \t]*$"
