@@ -151,3 +151,114 @@ def test_no_numeric_threshold_or_placeholder_when_all_scenario_indicators_are_mi
     assert "200-Tage-Linie" not in result
     assert result.count("Eintrittsbedingung:") == 3
     assert result.count("Status: NICHT ABLEITBAR") == 3
+
+
+def test_stale_executive_breadth_bullet_is_reconciled_to_live_snapshot():
+    from trading_radar_report_gate import validate_executive_market_metric_consistency
+
+    report = (
+        "1. Trading-Radar\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n"
+        "Indizes/Marktbreite: ISM Manufacturing PMI 55.4\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\n"
+        "3. Ereignisradar\n"
+        "4. Assetklassenvergleich\n"
+        "Datenstichtag: 2026-11-20\n"
+        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\n"
+        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\n"
+        "5. Technische Kandidaten\n"
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+
+    assert "Quantitative Marktbreite (SMA50) 7/11" not in result
+    assert result.count("Quantitative Marktbreite") >= 1
+    assert "Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11" in result
+    assert not validate_executive_market_metric_consistency(result)
+
+
+def test_legacy_baseline_status_before_entry_condition_is_removed():
+    report = _report().replace(
+        "Basisszenario: NICHT ABLEITBAR – Datenlücke: Zeithorizont.",
+        "Basisszenario: Anhaltend robuste Energiepreise stützen Infrastruktur. "
+        "Status: ERFÜLLT. Eintrittsbedingung: Marktbreite mindestens 7/11 und "
+        "XLV sowie XLE positiv. Status: NICHT ERFÜLLT. "
+        "Bestätigungstrigger: Marktbreite mindestens 7/11.",
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    baseline = result.split("Basisszenario:", 1)[1].split(
+        "Positives Alternativszenario:", 1
+    )[0]
+
+    assert baseline.count("Status:") == 1
+    assert "Anhaltend robuste Energiepreise stützen Infrastruktur" in baseline
+    assert "Status: NICHT ERFÜLLT" in baseline
+    assert not validate_scenario_condition_consistency(result)
+
+
+def test_current_breadth_bullet_normalization_preserves_historical_and_threshold_values():
+    report = (
+        "1. Trading-Radar\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n"
+        "Vorher: Quantitative Marktbreite (SMA50) 6/11 → Nachher: 9/11\n"
+        "Strategische Schwelle: Quantitative Marktbreite (SMA50) 7/11\n"
+        "Indizes/Marktbreite: ISM Manufacturing PMI 55.4\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\n"
+        "3. Ereignisradar\n"
+        "4. Assetklassenvergleich\n"
+        "Datenstichtag: 2026-11-20\n"
+        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\n"
+        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\n"
+        "5. Technische Kandidaten\n"
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "- Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11" in section1
+    assert "Vorher: Quantitative Marktbreite (SMA50) 6/11 → Nachher: 9/11" in section1
+    assert "Strategische Schwelle: Quantitative Marktbreite (SMA50) 7/11" in section1
+
+
+def test_bold_markdown_baseline_status_is_removed_before_deterministic_status():
+    report = _report().replace(
+        "Basisszenario: NICHT ABLEITBAR – Datenlücke: Zeithorizont.",
+        "Basisszenario: Robuste Nachfrage stützt die Sektoren. "
+        "**Status:** **ERFÜLLT**. Eintrittsbedingung: Marktbreite mindestens 7/11.",
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    baseline = result.split("Basisszenario:", 1)[1].split(
+        "Positives Alternativszenario:", 1
+    )[0]
+
+    assert baseline.count("Status:") == 1
+    assert "**Status:**" not in baseline
+    assert "**ERFÜLLT**" not in baseline
+    assert "Status: NICHT ERFÜLLT" in baseline
+    assert not validate_scenario_condition_consistency(result)
+
+
+def test_bold_current_breadth_bullet_is_reconciled_to_live_snapshot():
+    report = (
+        "1. Trading-Radar\n"
+        "- **Quantitative Marktbreite** (SMA50) 7/11\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\n"
+        "3. Ereignisradar\n"
+        "4. Assetklassenvergleich\n"
+        "Datenstichtag: 2026-11-20\n"
+        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\n"
+        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\n"
+        "5. Technische Kandidaten\n"
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "- **Quantitative Marktbreite** (SMA50) 7/11" not in section1
+    assert "- Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11" in section1

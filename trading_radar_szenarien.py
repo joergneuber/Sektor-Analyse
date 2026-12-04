@@ -124,6 +124,33 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
             return line
         body = summary_line.sub(_canonical_breadth_summary, body)
 
+        # Also reconcile standalone quantitative breadth claims in the opening
+        # executive bullets. The canonical field alone is not sufficient when
+        # the model repeats a stale 7/11 value elsewhere in section 1.
+        canonical_metric = (
+            f"Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener "
+            f"Datenstichtag {common_cutoff}): {breadth_label} "
+            "Sektor-ETFs über ihrem 50-Tage-Durchschnitt"
+            if common_cutoff else
+            f"Quantitative Marktbreite (SMA50): {breadth_label} "
+            "Sektor-ETFs über ihrem 50-Tage-Durchschnitt"
+        )
+        # Only rewrite a standalone *current* executive metric line. A broad
+        # unanchored substitution also rewrites historical "Vorher:" evidence
+        # and prose describing the fixed 7/11 strategy threshold. Those values
+        # are not stale current readings and must remain untouched.
+        executive_breadth_bullet = re.compile(
+            r"(?im)^(?P<bullet>[ \t]*(?:[-*•][ \t]*)?)"
+            r"(?:\*\*)?Quantitative Marktbreite(?:\*\*)?"
+            r"(?:[ \t]*\(SMA50[^)\r\n]*\))?(?:\*\*)?"
+            r"[ \t]*:?[ \t]*\d+[ \t]*/[ \t]*\d+"
+            r"(?:[ \t]+Sektor-ETFs über ihrem 50-Tage-Durchschnitt)?[ \t]*$"
+        )
+        body = executive_breadth_bullet.sub(
+            lambda match: match.group("bullet") + canonical_metric,
+            body,
+        )
+
     xlv = number(
         r"(?i)(?:Gesundheit-ETF|XLV)\s*\(XLV\)\s*1M\s*[+-]?[0-9]+(?:[.,][0-9]+)?%?\s*;\s*3M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%",
         rotation_body,
@@ -240,6 +267,17 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
     baseline_text = re.split(
         r"(?i)\bEintrittsbedingung\s*:", baseline_text, maxsplit=1
     )[0].strip()
+    # Some model drafts place an obsolete Status field before the structured
+    # Eintrittsbedingung. It is structured metadata, not narrative; retain
+    # exactly one status in the deterministic scenario block below.
+    baseline_text = re.sub(
+        r"(?i)\s*(?:\*\*)?\bStatus\b(?:\*\*)?[ \t]*:"
+        r"(?:\*\*)?[ \t]*"
+        r"(?:\*\*)?(?:ERFÜLLT|NICHT\s+ERFÜLLT|TRIGGER\s+AUSGELÖST|NICHT\s+ABLEITBAR)(?:\*\*)?"
+        r"[ \t]*[.]?(?:\*\*)?",
+        "",
+        baseline_text,
+    ).strip()
     if not baseline_text or re.match(r"(?i)^NICHT ABLEITBAR\b", baseline_text):
         regime_match = re.search(r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?Marktregime(?:\*\*)?\s*:\s*([^\r\n]+)", body)
         baseline_text = regime_match.group(1).strip() if regime_match else "Fortsetzung der gemessenen Marktbreite- und Sektorstruktur"
