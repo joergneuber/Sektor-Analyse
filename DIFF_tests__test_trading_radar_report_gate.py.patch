@@ -1,0 +1,36 @@
+--- GITHUB_MAIN/tests/test_trading_radar_report_gate.py
++++ CORRECTION/tests/test_trading_radar_report_gate.py
+@@ -204,6 +204,33 @@
+         errors = gate.validate_report(text)
+         self.assertFalse(any("M-08" in e for e in errors), errors)
+ 
++    def test_m08_ignores_all_caps_event_section_preamble_before_real_event(self):
++        text = report_fixture().replace(
++            "Uhrzeit: 14:30 | Zeitzone: ET | Kennzahl: CPI | Berichtszeitraum: Q3 2026 | letzter Wert: 2.8 | Konsens: 2.9.",
++            "\nRELEVANTE EREIGNISSE\n\n"
++            "- Ereignis: CPI Veröffentlichung\n"
++            "  Uhrzeit: 14:30\n"
++            "  Zeitzone: ET\n"
++            "  Kennzahl: CPI\n"
++            "  Berichtszeitraum: Q3 2026\n"
++            "  Letzter Wert: 2.8 | Konsens: 2.9.",
++        )
++        errors = gate.validate_report(text)
++        self.assertFalse(any(error.startswith("M-08:") for error in errors), errors)
++
++    def test_m08_ignores_preamble_but_still_rejects_incomplete_real_event(self):
++        text = report_fixture().replace(
++            "Uhrzeit: 14:30 | Zeitzone: ET | Kennzahl: CPI | Berichtszeitraum: Q3 2026 | letzter Wert: 2.8 | Konsens: 2.9.",
++            "RELEVANTE EREIGNISSE\n\n"
++            "- Ereignis: CPI Veröffentlichung\n"
++            "  Uhrzeit: 14:30\n"
++            "  Zeitzone: ET\n"
++            "  Kennzahl: CPI\n"
++            "  Letzter Wert: 2.8 | Konsens: 2.9.",
++        )
++        errors = gate.validate_report(text)
++        self.assertTrue(any(error.startswith("M-08:") for error in errors), errors)
++
+     def test_m08_accepts_separate_complete_event_records(self):
+         text = report_fixture().replace(
+             "Uhrzeit: 14:30 | Zeitzone: ET | Kennzahl: CPI | Berichtszeitraum: Q3 2026 | letzter Wert: 2.8 | Konsens: 2.9.",

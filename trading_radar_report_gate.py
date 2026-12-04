@@ -2327,6 +2327,11 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             r"(?i)^\s*(?:[-*•]\s+|\d+[.)]\s+)[^|]+\|\s*20\d{2}-\d{2}-\d{2}"
             r"\s*\|\s*(?:[01]?\d|2[0-3]):[0-5]\d\b"
         )
+        # Standalone all-caps labels such as "RELEVANTE EREIGNISSE" are
+        # section preambles, not event records. Ignore them before the first
+        # record boundary; once a record has started, keep its continuation
+        # lines unchanged and validate all required fields as before.
+        preamble_heading = re.compile(r"^[A-ZÄÖÜ0-9][A-ZÄÖÜ0-9 /&()_-]*$")
 
         def fomc_event_kind(value):
             """Return a conservative FOMC event identity; unknown kinds never merge."""
@@ -2378,6 +2383,9 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 ((bool(match) and (not field_only.match(line) or date_led_record)) and not same_fomc_event)
                 or (bool(named_event.match(line)) and not field_only.match(line))
             )
+            if not current and not starts_record:
+                if not line.strip() or preamble_heading.fullmatch(line.strip()):
+                    continue
             if starts_record and current:
                 records.append("\n".join(current).strip())
                 current = []
