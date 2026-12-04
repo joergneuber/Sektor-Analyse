@@ -810,3 +810,275 @@ def test_output_gate_rejects_multiple_measurements_in_one_before_after_fragment(
     ]))
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
     assert any("Vorher-/Nachher-Belege" in error for error in errors)
+
+
+def test_delta_normalizer_splits_multi_metric_claims_and_adds_grounded_evidence():
+    previous = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. US10Y_NOMINAL 4.8500 %.",
+        "3. Verbraucherpreisindex CPI von 337.4760 (+4.08 % YoY) und Kern-CPI von 339.9000 (+2.87 % YoY).",
+        "4. Der VIX und die kurzfristige Marktbreite signalisieren selektive Sektorrotationen.",
+    ])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- VIX: 23.81\n- Marktbreite Sektor-ETFs (über SMA): SMA50: 7/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    current = report([
+        "1. Der ISM Manufacturing PMI verbleibt mit einem Wert von 55.4 im expansiven Bereich.",
+        "2. Die 10-jährige US-Staatsanleihenrendite (US10Y_NOMINAL) notiert bei 5.0700 %.",
+        "3. Die Inflation zeigt sich mit einem Verbraucherpreisindex CPI von 337.4760 (+4.08 % YoY) "
+        "und einem Kern-CPI von 339.9000 (+2.87 % YoY) unverändert persistent.",
+        "4. Der VIX und die kurzfristige Marktbreite signalisieren selektive Sektorrotationen.",
+    ])
+    current = current.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- VIX: 18.46\n- Marktbreite Sektor-ETFs (über SMA): SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    current = with_verified_status(current)
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    assert "[GEÄNDERT] VIX 18.46 (Vorher: 23.81 → Nachher: 18.46)." in normalized
+    assert "[GEÄNDERT] Quantitative Marktbreite (SMA50) 9/11 (Vorher: 7 / 11 → Nachher: 9 / 11)." in normalized
+    assert "[UNVERÄNDERT] CPI 337.4760" in normalized
+    assert "[UNVERÄNDERT] Kern-CPI 339.9000" in normalized
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" not in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+
+
+def test_delta_normalizer_is_idempotent_for_multi_metric_predecessor_claims():
+    previous = report([
+        "1. Der ISM Manufacturing PMI verbleibt mit einem Wert von 55.5 im expansiven Bereich.",
+        "2. Die 10-jährige US-Staatsanleihenrendite (US10Y_NOMINAL) notiert bei 4.8500 %.",
+        "3. Die Inflation zeigt sich mit einem VPI (CPI) von 337.4760 und einem Kern-VPI (Core CPI) von 339.9000 weiterhin persistent.",
+        "4. Der VIX und die kurzfristige Marktbreite signalisieren selektive Sektorrotationen.",
+    ])
+    previous = previous.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\\n"
+        "- VIX: 23.81\\n- SMA50: 7/11\\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    current = report([
+        "1. Der ISM Manufacturing PMI verbleibt mit einem Wert von 55.4 im expansiven Bereich.",
+        "2. Die 10-jährige US-Staatsanleihenrendite (US10Y_NOMINAL) notiert bei 5.0700 %.",
+        "3. Die Inflation zeigt sich mit einem VPI (CPI) von 337.4760 und einem Kern-CPI von 339.9000 unverändert persistent.",
+        "4. Der VIX und die kurzfristige Marktbreite signalisieren selektive Sektorrotationen.",
+    ])
+    current = current.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\\n"
+        "- VIX: 18.46\\n- SMA50: 9/11\\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        with_verified_status(current), previous
+    )
+    repeated = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        normalized, previous
+    )
+    assert repeated == normalized
+    assert normalized.index("[GEÄNDERT] Quantitative Marktbreite") < normalized.index("[GEÄNDERT] US10Y_NOMINAL")
+    assert normalized.index("[GEÄNDERT] US10Y_NOMINAL") < normalized.index("[GEÄNDERT] VIX")
+    assert normalized.index("[GEÄNDERT] VIX") < normalized.index("[GEÄNDERT] ISM Manufacturing PMI")
+
+
+def test_scenario_normalizer_reconciles_live_breadth_xle_and_single_baseline_condition():
+    import re
+    import trading_radar_szenarien as scenarios
+    import trading_radar_report_gate as gate
+
+    source = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite: 7/11 Sektor-ETFs über SMA50; ergänzend SMA20/SMA100.
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Datenstand UTC: 2026-12-04T05:33:51+00:00
+- Marktbreite Sektor-ETFs: SMA20: 9/11 von 11 ETFs | SMA50: 9/11 von 11 ETFs | SMA100: 8/11 von 11 ETFs
+- Marktbreite-Proxy: 9/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+Basisszenario: Robuste Energiepreise stützen Infrastruktur. Eintrittsbedingung: ISM Manufacturing PMI >= 50 UND US 10Y Treasury >= 4.00 %. Status: ERFÜLLT. Konsequenz: Beobachten.
+2. Thesen-Update
+- Thesis ID: test_thesis (Version 1) | Status: BESTÄTIGT
+- Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %.
+Thesenregister – kompakte Übersicht:
+- test_thesis | Version 1 | Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+Gemeinsamer Datenstichtag: 2026-12-03
+Sektoren:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+
+5. Technische Kandidaten
+Keine Kandidaten.
+"""
+    normalized = scenarios.trading_radar_szenarien_ergänzen(source)
+    normalized_twice = scenarios.trading_radar_szenarien_ergänzen(normalized)
+    assert normalized_twice == normalized
+    baseline = re.search(r"(?im)^Basisszenario:.*$", normalized).group(0)
+    assert baseline.count("Eintrittsbedingung:") == 1
+    assert "ISM Manufacturing PMI >= 50" not in baseline
+    assert "Marktbreite mindestens 7/11" in baseline
+    assert "Status: NICHT ERFÜLLT" in baseline
+    assert "Quantitative Marktbreite: 7/11" not in normalized
+    assert "Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-12-03): 9/11" in normalized
+    assert "Energie-ETF (XLE) 3M-Relative-Stärke bei -2.19 %" in normalized
+    assert "Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %" not in normalized
+    thesis_section = normalized[normalized.find("2. Thesen-Update"):normalized.find("4. Assetklassenvergleich")]
+    assert "Energie-ETF (XLE) 3M-Relative-Stärke bei -2.19 %" in thesis_section
+    assert "Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %" not in thesis_section
+    assert gate.validate_scenario_condition_consistency(normalized) == []
+
+
+def test_name_normalizer_preserves_etc_delta_header_and_fund_share_class(tmp_path):
+    import csv
+
+    source = tmp_path / "source_names.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["Name", "Ticker"], delimiter=";")
+        writer.writeheader()
+        writer.writerows([
+            {"Name": "Albemarle Corporation", "Ticker": "ALB"},
+            {"Name": "iShares Core MSCI World UCITS ETF USD (Acc)", "Ticker": "EUNL.DE"},
+            {"Name": "iShares Physical Metals plc - iShares Physical Silver ETC", "Ticker": "PPFD.SG"},
+            {"Name": "Global X Lithium & Battery Tech UCITS ETF USD Acc", "Ticker": "LI7U.DE"},
+            {"Name": "Sixt SE", "Ticker": "SIX2.DE"},
+            {"Name": "NEUE POSITION - Pflichtfelder: Ticker, Einstieg, Stop", "Ticker": "ANLEITUNG"},
+        ])
+
+    source_report = """1. Trading-Radar
+ENTFALLEN Name nicht aufgelöst (AUS) Name nicht aufgelöst (DER) Name nicht aufgelöst (DELTA)-Name nicht aufgelöst (LISTE):
+- VIX wurde entfernt.
+Albemarle Corporation (ALB) – NEUE POSITION - Pflichtfelder: Ticker, Einstieg, Stop. (ANLEITUNG)
+iShares Core MSCI World UCITS ETF USD (Acc) (EUNL.DE).
+iShares Physical Metals plc - iShares Physical Silver Name nicht aufgelöst (ETC) (PPFD.SG).
+Ereignisabhängigkeiten: Name nicht aufgelöst (FOMC_DECISION).
+Global X Lithium & Battery Tech UCITS ETF USD Acc (LI7U.Name nicht aufgelöst (DE)).
+Sixt SE (SIX2.Name nicht aufgelöst (DE)).
+Aktualität: FRED, Name nicht aufgelöst (BLS), ISM November.
+2. Thesen-Update
+"""
+    normalized = radar._trading_radar_name_ticker_normalisieren(
+        source_report, {"source_names.csv": str(source)}
+    )
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" in normalized
+    assert "Name nicht aufgelöst (AUS)" not in normalized
+    assert "Name nicht aufgelöst (DER)" not in normalized
+    assert "Name nicht aufgelöst (DELTA)" not in normalized
+    assert "Name nicht aufgelöst (LISTE)" not in normalized
+    assert "Name nicht aufgelöst (ETC)" not in normalized
+    assert "Name nicht aufgelöst (FOMC_DECISION)" not in normalized
+    assert "Name nicht aufgelöst (BLS)" not in normalized
+    assert "LI7U.DE" in normalized
+    assert "SIX2.DE" in normalized
+    assert "NEUE POSITION - Pflichtfelder" not in normalized
+    assert radar._TRADING_RADAR_NAME_TICKER_FINDINGS == []
+
+
+def test_name_ticker_normalizer_is_idempotent_for_bond_etf_aliases():
+    source_report = """1. Trading-Radar
+- Anleihe-ETF TLT 1M: -1.53%.
+- US-Anleihen (TLT) 1M -1.53%; 3M -1.88%
+2. Thesen-Update
+"""
+    normalized = radar._trading_radar_name_ticker_normalisieren(
+        source_report, {}
+    )
+    repeated = radar._trading_radar_name_ticker_normalisieren(
+        normalized, {}
+    )
+    assert repeated == normalized
+    assert "- US-Anleihen (TLT) 1M -1.53%; 3M -1.88%" in normalized
+
+
+def test_market_breadth_delta_metric_requires_the_fixed_eleven_etf_universe():
+    assert radar._trading_radar_kennzahlwerte(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->"
+        "SMA50: 9/11"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "MARKET_BREADTH_SMA50",
+    ) == [9.0]
+    assert radar._trading_radar_kennzahlwerte(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->"
+        "SMA50: 9/12"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "MARKET_BREADTH_SMA50",
+    ) == []
+
+
+def test_core_cpi_parser_accepts_legacy_kern_vpi_parenthetical_core_cpi_label():
+    source = "Kern-VPI (Core CPI) von 339.9000 (+2.87 % YoY)"
+    assert radar._trading_radar_kennzahlwerte(source, "CORE_CPI_INDEX") == [339.9]
+
+
+def test_delta_metric_key_detection_does_not_count_core_cpi_as_headline_cpi():
+    assert radar._trading_radar_delta_metric_keys(
+        "Kern-VPI (Core CPI) von 339.9000"
+    ) == ["CORE_CPI_INDEX"]
+
+
+def test_delta_expansion_keeps_cpi_and_core_cpi_as_separate_metrics():
+    for statement in (
+        "CPI 337.4760 und Kern-VPI (Core CPI) 339.9000.",
+        "CPI 337.4760 und Core CPI 339.9000.",
+    ):
+        expanded = radar._trading_radar_delta_aussagen_aufspalten(
+            [statement], statement
+        )
+        assert expanded == [
+            "Kern-CPI 339.9000",
+            "CPI 337.4760",
+        ]
+
+
+def test_core_cpi_value_is_not_counted_as_headline_cpi_value():
+    statement = "CPI 337.4760 und Core CPI 339.9000."
+    assert radar._trading_radar_kennzahlwerte(statement, "CPI_INDEX") == [337.476]
+    assert radar._trading_radar_kennzahlwerte(statement, "CORE_CPI_INDEX") == [339.9]
+
+
+def test_delta_extractor_keeps_numbered_items_across_formatter_blank_lines():
+    text = """1. Trading-Radar
+EXECUTIVE ENTSCHEIDUNG
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. ISM Manufacturing PMI 55.4 (Vorher: 55.5).
+
+2. US10Y_NOMINAL 5.0700 % (Vorher: 4.8500 %).
+
+3. CPI 337.4760 und Kern-VPI (Core CPI) 339.9000.
+
+4. VIX 18.46 und quantitative Marktbreite 9/11.
+
+Stärkste Belege:
+- Marktbreite verbessert.
+
+2. Thesen-Update
+- Thesis ID: test (Version 1)
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Keine.
+5. Technische Kandidaten
+Keine.
+6. Portfolio & Risiko
+Keine.
+7. MSCI-Vergleich
+Keine.
+8. Daten-/Prüfanhang
+Keine.
+"""
+    assert radar._extrahiere_trading_radar_delta_aussagen(text) == [
+        "ISM Manufacturing PMI 55.4 (Vorher: 55.5).",
+        "US10Y_NOMINAL 5.0700 % (Vorher: 4.8500 %).",
+        "CPI 337.4760 und Kern-VPI (Core CPI) 339.9000.",
+        "VIX 18.46 und quantitative Marktbreite 9/11.",
+    ]

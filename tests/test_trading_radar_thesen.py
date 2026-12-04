@@ -331,7 +331,7 @@ def test_synchronize_report_versions_adds_carried_forward_active_thesis_to_json_
         thesis = data["theses"][0]
         compact = (
             "Thesenregister – kompakte Übersicht:\n"
-            f"- {thesis['thesis_id']} | Version 1 | Status {thesis['status']} | Konfidenz {thesis['confidence']}\n"
+            f"- {thesis['thesis_id']} | Version: 1 | Status: {thesis['status']} | Konfidenz {thesis['confidence']}\n"
             f"  - Datenstichtag: {data['data_cutoff']}\n"
             f"  - Aktualisiert: {data['data_cutoff']}\n"
             f"  - These: {thesis['thesis']}\n"
@@ -366,8 +366,8 @@ def test_synchronize_report_versions_adds_carried_forward_active_thesis_to_json_
         ids = {item["thesis_id"] for item in current["theses"]}
         assert ids == {"new-id", "macro-usd-001"}
         compact = synchronized.split("Thesenregister – kompakte Übersicht:", 1)[1].split("3. Ereignisradar", 1)[0]
-        assert "- Thesen-ID: new-id | Version 1 | Status NEU" in compact
-        assert "- Thesen-ID: macro-usd-001 | Version 1 | Status BESTÄTIGT" in compact
+        assert "- Thesen-ID: new-id | Version: 1 | Status: NEU" in compact
+        assert "- Thesen-ID: macro-usd-001 | Version: 1 | Status: BESTÄTIGT" in compact
         assert "  - These: Dollarthese" in compact
         from trading_radar_neuauswertung import validate_thesis_ids_match_report
         assert validate_thesis_ids_match_report(synchronized, current) == []
@@ -409,8 +409,8 @@ def test_synchronize_report_versions_recognizes_single_character_compact_id_once
 
     compact = synchronized.split("Thesenregister – kompakte Übersicht:", 1)[1]
     compact = compact.split("3. Ereignisradar", 1)[0]
-    assert len(re.findall(r"(?m)^- Thesen-ID: T \\| Version ", compact)) == 1
-    assert "- Thesen-ID: T | Version 2 | Status BESTÄTIGT" in compact
+    assert len(re.findall(r"(?m)^- Thesen-ID: T \\| Version: ", compact)) == 1
+    assert "- Thesen-ID: T | Version: 2 | Status: BESTÄTIGT" in compact
     assert "Einzelzeichen-These" not in compact
 
 
@@ -686,3 +686,30 @@ def test_extract_thesis_payload_accepts_json_fence_with_canonical_marker_suffix(
         "3. Ereignisradar\n"
     )
     assert extract_thesis_payload(text) == data
+
+
+def test_synchronize_report_versions_updates_inline_primary_header_and_increment_sentence():
+    from trading_radar_thesen import synchronize_report_versions
+
+    thesis_id = "makro_zins_infrastruktur_2026"
+    report_text = (
+        "1. Trading-Radar\n"
+        "Marktregime: neutral.\n"
+        "2. Thesen-Update\n"
+        f"- Thesis ID: {thesis_id} (Version 11) | Status: BESTÄTIGT\n"
+        "- Erläuterung der Statusänderung: Die These wird unter stabiler ID "
+        "fortgeführt und hochgezählt auf Version 11.\n"
+        "Thesenregister – kompakte Übersicht:\n"
+        f"- {thesis_id} | Version 11 | Status BESTÄTIGT | Konfidenz mittel\n"
+        "3. Ereignisradar\n"
+        "Keine relevanten Ereignisse.\n"
+    )
+    result = {
+        "thesis_versions": [{"thesis_id": thesis_id, "version": 12}],
+        "carried_forward_theses": [],
+    }
+    synchronized = synchronize_report_versions(report_text, result)
+    assert f"Thesis ID: {thesis_id} (Version 12)" in synchronized
+    assert "hochgezählt auf Version 12" in synchronized
+    assert f"- Thesen-ID: {thesis_id} | Version: 12 | Status: BESTÄTIGT" in synchronized
+    assert "hochgezählt auf Version 11" not in synchronized

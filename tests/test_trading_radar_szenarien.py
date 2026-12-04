@@ -2,9 +2,9 @@ from trading_radar_report_gate import validate_scenario_condition_consistency
 from trading_radar_szenarien import trading_radar_szenarien_ergänzen
 
 
-def _report(*, include_horizon=False, xle_3m="-3.55", include_breadth=True, include_cutoff=True):
+def _report(*, include_horizon=False, xle_3m="-3.55", include_breadth=True, include_cutoff=True, breadth_value="3/11"):
     horizon = "Zeithorizont: 1 bis 3 Monate\n" if include_horizon else ""
-    breadth = "Quantitative Marktbreite: 3/11\n" if include_breadth else ""
+    breadth = f"Quantitative Marktbreite: {breadth_value}\n" if include_breadth else ""
     cutoff = "Datenstichtag: 2026-11-20\n" if include_cutoff else ""
     return (
         "1. Trading-Radar\n"
@@ -47,7 +47,7 @@ def test_generated_statuses_match_the_current_measurements():
 
 
 def test_missing_sector_measurement_is_named_and_not_claimed_as_fulfilled():
-    result = trading_radar_szenarien_ergänzen(_report(xle_3m="NICHT VERFÜGBAR"))
+    result = trading_radar_szenarien_ergänzen(_report(xle_3m="NICHT VERFÜGBAR", breadth_value="9/11"))
     errors = validate_scenario_condition_consistency(result)
 
     assert not errors, errors

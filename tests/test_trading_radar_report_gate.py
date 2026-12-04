@@ -2192,3 +2192,153 @@ def test_tab2_indented_and_bullet_ticker_records_remain_detected():
     assert any("Tab-2-Zählung widerspricht" in e for e in errors), errors
     assert any("Tab-2-Quellzeilennummer fehlt" in e for e in errors), errors
 
+
+
+def test_market_metric_consistency_gate_rejects_breadth_and_sector_rs_conflicts():
+    text = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 7/11 Sektor-ETFs.
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %.
+Basisszenario: Narrative. Eintrittsbedingung: Marktbreite mindestens 9/11.
+Status: NICHT ERFÜLLT. Indikatoren: Marktbreite 7/11; Energie-ETF (XLE) 3M -1.03 %.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -1.03 %.
+
+3. Ereignisradar
+Keine.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+
+5. Technische Kandidaten
+Keine.
+
+6. Portfolio & Risiko
+Keine.
+
+7. MSCI-Vergleich
+Keine.
+
+8. Daten-/Prüfanhang
+Keine.
+"""
+    findings = gate.validate_executive_market_metric_consistency(text)
+    assert any("M-11-MARKTBREITE" in item for item in findings)
+    assert any("M-11-SEKTOR-RS" in item for item in findings)
+    assert any("Thesenabschnitt/Kompaktregister" in item for item in findings)
+
+
+def test_market_metric_consistency_gate_accepts_reconciled_snapshot_and_matrix():
+    text = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.19 %.
+Basisszenario: Narrative. Eintrittsbedingung: Marktbreite mindestens 9/11.
+Status: NICHT ERFÜLLT. Indikatoren: Marktbreite 9/11; Energie-ETF (XLE) 3M -2.19 %.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.19 %.
+
+3. Ereignisradar
+Keine.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+
+5. Technische Kandidaten
+Keine.
+
+6. Portfolio & Risiko
+Keine.
+
+7. MSCI-Vergleich
+Keine.
+
+8. Daten-/Prüfanhang
+Keine.
+"""
+    assert gate.validate_executive_market_metric_consistency(text) == []
+
+
+def test_market_metric_consistency_gate_rejects_conflicting_breadth_without_snapshot():
+    text = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite: 7/11 Sektor-ETFs.
+Zusatz: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+2. Thesen-Update
+These.
+
+3. Ereignisradar
+Keine.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+- Energie-ETF (XLE) 1M -5.77%; 3M -2.19%
+- Gesundheit-ETF (XLV) 1M -0.82%; 3M +5.75%
+
+5. Technische Kandidaten
+Keine.
+
+6. Portfolio & Risiko
+Keine.
+
+7. MSCI-Vergleich
+Keine.
+
+8. Daten-/Prüfanhang
+Keine.
+"""
+    findings = gate.validate_executive_market_metric_consistency(text)
+    assert any("M-11-MARKTBREITE" in item for item in findings)
+
+
+def test_thesis_version_gate_rejects_primary_compact_and_json_mismatch():
+    payload = {
+        "theses": [{
+            "thesis_id": "makro_zins_infrastruktur_2026",
+            "version": 12,
+        }]
+    }
+    text = (
+        "1. Trading-Radar\nMarktregime: neutral.\n"
+        "2. Thesen-Update\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        + json.dumps(payload)
+        + "\n```\n"
+        "- Thesis ID: makro_zins_infrastruktur_2026 (Version 11) | Status: BESTÄTIGT\n"
+        "Thesenregister – kompakte Übersicht:\n"
+        "- Thesen-ID: makro_zins_infrastruktur_2026 | Version 12 | Status BESTÄTIGT\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    findings = gate.validate_thesis_version_consistency(text)
+    assert len(findings) == 1
+    assert "M-12-THESIS-VERSION" in findings[0]
+    assert "Haupttext=11" in findings[0]
+    assert "Kompaktregister=12" in findings[0]
+
+
+def test_thesis_version_gate_accepts_synchronized_primary_compact_and_json():
+    payload = {
+        "theses": [{
+            "thesis_id": "makro_zins_infrastruktur_2026",
+            "version": 12,
+        }]
+    }
+    text = (
+        "1. Trading-Radar\nMarktregime: neutral.\n"
+        "2. Thesen-Update\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        + json.dumps(payload)
+        + "\n```\n"
+        "- Thesis ID: makro_zins_infrastruktur_2026 (Version 12) | Status: BESTÄTIGT\n"
+        "Thesenregister – kompakte Übersicht:\n"
+        "- Thesen-ID: makro_zins_infrastruktur_2026 | Version 12 | Status BESTÄTIGT\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    assert gate.validate_thesis_version_consistency(text) == []
