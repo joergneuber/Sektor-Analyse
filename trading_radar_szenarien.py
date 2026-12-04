@@ -69,15 +69,61 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         except (TypeError, ValueError):
             return None
 
-    breadth_match = re.search(
-        r"(?i)(?:Marktbreite(?:-Proxy)?[^:\r\n]*:\s*|Quantitative Marktbreite:\s*)(\d+)\s*/\s*(\d+)",
+    # The embedded live snapshot is the authoritative current SMA50 source.
+    # Older model prose may contain a stale generic 7/11 value before the
+    # snapshot; never let first-match order override the dated live observation.
+    live_snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
         body,
     )
+    live_snapshot = live_snapshot_match.group(1) if live_snapshot_match else ""
+    breadth_match = re.search(
+        r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\s+von\s+\d+\s+ETFs",
+        live_snapshot,
+    )
+    breadth_from_live_snapshot = bool(breadth_match)
+    if not breadth_match:
+        breadth_match = re.search(
+            r"(?i)(?:Marktbreite(?:-Proxy)?[^:\r\n]*:\s*|Quantitative Marktbreite:\s*)(\d+)\s*/\s*(\d+)",
+            body,
+        )
     breadth = None
     if breadth_match:
         numerator, denominator = map(int, breadth_match.groups())
         if denominator > 0 and 0 <= numerator <= denominator:
             breadth = (numerator, denominator)
+
+    # Reconcile the executive market-breadth summary with the dated SMA50
+    # snapshot. Remove stale/duplicate generic values instead of displaying
+    # two different counts for the same measure.
+    if breadth is not None and breadth_from_live_snapshot:
+        breadth_label = f"{breadth[0]}/{breadth[1]}"
+        summary_line = re.compile(r"(?im)^([ \t]*Indizes/Marktbreite:.*)$")
+        def _canonical_breadth_summary(match):
+            line = re.sub(
+                r"(?i);?\s*Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:\s*\d+\s*/\s*\d+[^;]*",
+                "",
+                match.group(1),
+            )
+            line = re.sub(r":\s*;", ";", line)
+            line = re.sub(r";\s*;", ";", line).rstrip(" ;:")
+            metric = (
+                f"Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener "
+                f"Datenstichtag {common_cutoff}): {breadth_label} "
+                "Sektor-ETFs über ihrem 50-Tage-Durchschnitt"
+                if common_cutoff else
+                f"Quantitative Marktbreite (SMA50): {breadth_label} "
+                "Sektor-ETFs über ihrem 50-Tage-Durchschnitt"
+            )
+            marker = re.search(r"(?i);?\s*ergänzend\s+SMA20/SMA100", line)
+            if marker:
+                line = line[:marker.start()].rstrip(" ;") + "; " + metric + line[marker.start():]
+            else:
+                line += "; " + metric
+            return line
+        body = summary_line.sub(_canonical_breadth_summary, body)
+
     xlv = number(
         r"(?i)(?:Gesundheit-ETF|XLV)\s*\(XLV\)\s*1M\s*[+-]?[0-9]+(?:[.,][0-9]+)?%?\s*;\s*3M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%",
         rotation_body,
@@ -86,6 +132,26 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         r"(?i)(?:Energie-ETF|XLE)\s*\(XLE\)\s*1M\s*[+-]?[0-9]+(?:[.,][0-9]+)?%?\s*;\s*3M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%",
         rotation_body,
     )
+    # The dated relative-strength matrix in section 4 is authoritative for
+    # the executive summary too. Repair stale model prose such as XLE -1.03%
+    # when the same 3M measure is -2.19% at the common cutoff.
+    def _replace_section1_sector_3m(source: str, ticker: str, label: str, value):
+        if value is None:
+            return source
+        patterns = (
+            rf"(?i)({label}\s*\(\s*{ticker}\s*\)\s*3M"
+            rf"(?:[- ]Relative[- ]Stärke)?\s*(?:bei|:)?\s*)"
+            rf"[+-]?\d+(?:[.,]\d+)?\s*%",
+            rf"(?i)({ticker}\s*3M(?:[- ]Relative[- ]Stärke)?\s*(?:bei|:)?\s*)"
+            rf"[+-]?\d+(?:[.,]\d+)?\s*%",
+        )
+        result = source
+        for pattern in patterns:
+            result = re.sub(pattern, lambda m: m.group(1) + f"{value:+.2f} %", result)
+        return result
+
+    body = _replace_section1_sector_3m(body, "XLV", "Gesundheit-ETF", xlv)
+    body = _replace_section1_sector_3m(body, "XLE", "Energie-ETF", xle)
     vix = number(r"(?im)^\s*[-*•]?\s*Volatilität VIX:\s*([0-9]+(?:[.,][0-9]+)?)", body)
     horizon_match = re.search(r"(?im)^\s*(?:[-*•]\s*)?Zeithorizont:\s*([^\r\n]+)", body)
     horizon = (
@@ -108,9 +174,12 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         f"Energie-ETF (XLE) 3M {xle_label}; Gemeinsamer Datenstichtag: {cutoff_label}."
     )
 
+    # 7/11 is the fixed strategy threshold. The live reading (e.g. 9/11)
+    # is evidence in the indicators field, never a moving goalpost.
+    scenario_breadth_label = "7/11" if breadth_label is not None else None
     breadth_condition = (
-        f"Marktbreite mindestens {breadth_label}"
-        if breadth_label is not None
+        f"Marktbreite mindestens {scenario_breadth_label}"
+        if scenario_breadth_label is not None
         else "Marktbreite muss messbar vorliegen"
     )
     baseline_entry = (
@@ -120,7 +189,7 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
     positive_entry = baseline_entry
     negative_entry = (
         (
-            f"Marktbreite unter {breadth_label} oder "
+            f"Marktbreite unter {scenario_breadth_label} oder "
             if breadth_label is not None else ""
         )
         + "Gesundheit-ETF (XLV) bzw. Energie-ETF (XLE) weist "
@@ -165,6 +234,12 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         if all_primary_metrics_missing else None
     )
     baseline_text = baseline.group(1).split(":", 1)[1].strip() if baseline else ""
+    # The model often emits a complete scenario on one line. Keep only the
+    # narrative before the first structured field; otherwise its old
+    # entry-condition/status/triggers survive inside the deterministic block.
+    baseline_text = re.split(
+        r"(?i)\bEintrittsbedingung\s*:", baseline_text, maxsplit=1
+    )[0].strip()
     if not baseline_text or re.match(r"(?i)^NICHT ABLEITBAR\b", baseline_text):
         regime_match = re.search(r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?Marktregime(?:\*\*)?\s*:\s*([^\r\n]+)", body)
         baseline_text = regime_match.group(1).strip() if regime_match else "Fortsetzung der gemessenen Marktbreite- und Sektorstruktur"
@@ -179,11 +254,11 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
     negative_status, negative_gap = scenario_status("Negatives Alternativszenario", negative_entry)
 
     breadth_invalidation = (
-        f"Marktbreite fällt unter {breadth_label}"
+        f"Marktbreite fällt unter {scenario_breadth_label}"
         if breadth_label is not None else "Marktbreite ist nicht messbar"
     )
     breadth_recovery = (
-        f"Marktbreite erreicht wieder mindestens {breadth_label}"
+        f"Marktbreite erreicht wieder mindestens {scenario_breadth_label}"
         if breadth_label is not None else "Marktbreite wird wieder messbar"
     )
     common_fields = (
@@ -243,4 +318,29 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
         r"(?im)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?Basisszenario(?:\*\*)?\s*:[^\r\n]*$", "", body
     )
     body = body.rstrip() + "\n\n" + addition
-    return text[:section.end()] + body + text[end:]
+    result = text[:section.end()] + body + text[end:]
+
+    # The thesis prose and compact register are also current-report surfaces.
+    # Reconcile their XLE/XLV 3M figures to the same section-4 matrix so the
+    # report cannot retain a stale counter-evidence value after the scenarios
+    # have already been corrected.
+    thesis_section = re.search(
+        r"(?ms)^(?P<header>[ \t]*(?:#{1,6}\s*)?2[.]\s*Thesen-Update\b)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?3[.]\s*Ereignisradar\b|\Z)",
+        result,
+    )
+    if thesis_section:
+        thesis_body = thesis_section.group("body")
+        thesis_body = _replace_section1_sector_3m(
+            thesis_body, "XLV", "Gesundheit-ETF", xlv
+        )
+        thesis_body = _replace_section1_sector_3m(
+            thesis_body, "XLE", "Energie-ETF", xle
+        )
+        result = (
+            result[:thesis_section.start()]
+            + thesis_section.group("header")
+            + thesis_body
+            + result[thesis_section.end():]
+        )
+    return result

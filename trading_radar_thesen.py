@@ -323,10 +323,71 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
             # strict readable-text ↔ JSON identity comparison.
             return (
                 match.group("prefix") + "Thesen-ID: " + match.group("id")
-                + match.group("version_prefix") + str(version)
+                + " | Version: " + str(version)
             )
         compact_body = compact_header_pattern.sub(replace_compact_version, compact_body)
+        compact_body = re.sub(
+            r"(?im)(\|[ \t]*Status)\s*:?\s*([^|\r\n]+)",
+            r"\1: \2",
+            compact_body,
+        )
+        compact_body = re.sub(
+            r"(?im)(\|[ \t]*Konfidenz)\s*:?\s*([^|\r\n]+)",
+            r"\1: \2",
+            compact_body,
+        )
         body = body[:compact_heading.end()] + compact_body
+    # Primary thesis prose can render its lifecycle version inline as
+    # "Thesis ID: <id> (Version N)". The older synchronizer only updated
+    # standalone "Version:" fields and the compact register, leaving the
+    # readable header/explanation stale after a register increment.
+    compact_marker = re.search(
+        r"(?im)^[ \t]*Thesenregister\s*[–-]\s*kompakte Übersicht\s*:",
+        body,
+    )
+    primary_end = compact_marker.start() if compact_marker else len(body)
+    primary_body = body[:primary_end]
+    primary_headers = list(re.finditer(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?Thesis ID\s*:\s*"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"(?:[ \t]*\([ \t]*Version[ \t]+(?P<version>\d+)[ \t]*\))?",
+        primary_body,
+    ))
+    for index in reversed(range(len(primary_headers))):
+        header = primary_headers[index]
+        thesis_id = header.group("id")
+        version = versions.get(thesis_id)
+        if version is None:
+            continue
+        record_end = (
+            primary_headers[index + 1].start()
+            if index + 1 < len(primary_headers)
+            else len(primary_body)
+        )
+        record = primary_body[header.start():record_end]
+        if header.group("version") is not None:
+            record = re.sub(
+                r"(?im)(^.*?Thesis ID\s*:\s*" + re.escape(thesis_id)
+                + r"\s*\([ \t]*Version[ \t]+)\d+([ \t]*\))",
+                lambda match: match.group(1) + str(version) + match.group(2),
+                record,
+                count=1,
+            )
+        else:
+            record = re.sub(
+                r"(?im)(^.*?Thesis ID\s*:\s*" + re.escape(thesis_id) + r")",
+                lambda match: match.group(1) + f" (Version {version})",
+                record,
+                count=1,
+            )
+        record = re.sub(
+            r"(?i)(hochgezählt\s+auf\s+Version\s+)\d+",
+            lambda match: match.group(1) + str(version),
+            record,
+        )
+        primary_body = primary_body[:header.start()] + record + primary_body[record_end:]
+    body = primary_body + body[primary_end:]
+
     heading_pattern = re.compile(
         r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?"
         r"(?:These(?:s)?(?:\s+\d+)?|Thesen(?:\s+\d+)?|Thesis|Thesen-Name)"

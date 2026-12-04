@@ -1829,8 +1829,8 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
         # Readable report variant: one compact line per thesis, e.g.
         # "- THESIS_ID | Version 3 | Status BESTÄTIGT | Konfidenz mittel".
         compact_rows = re.findall(
-            r"(?im)^\s*-\s*([\w.:-]+)\s*\|\s*Version\s+(\d+)\s*"
-            r"\|\s*Status\s+([^|\r\n]+?)(?=\s*\||\s*$)",
+            r"(?im)^\s*-\s*(?:Thesen-ID\s*:\s*)?([\w.:-]+)\s*\|\s*Version\s*:?\s*(\d+)\s*"
+            r"\|\s*Status\s*:?\s*([^|\r\n]+?)(?=\s*\||\s*$)",
             thesis,
         )
         if compact_rows and all(
@@ -3250,6 +3250,206 @@ def _m02_expected_common_session_date(at: datetime.datetime) -> datetime.date | 
     return min(vix_date, dxy_date)
 
 
+def validate_executive_market_metric_consistency(text: str) -> list[str]:
+    """Reject contradictory current breadth/sector RS values in sections 1 and 2.
+
+    The dated live SMA50 snapshot is authoritative for breadth. The section-4
+    sector matrix at the common cutoff is authoritative for XLE/XLV 3M relative
+    strength. Executive prose, thesis counter-evidence and the compact register
+    must agree with those current-source values.
+    """
+    executive = _section_body(text, 1, SECTION_NAMES[0])
+    thesis = _section_body(text, 2, SECTION_NAMES[1])
+    asset = _section_body(text, 4, SECTION_NAMES[3])
+    errors: list[str] = []
+
+    snapshot = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        executive,
+    )
+    snapshot_breadth = []
+    if snapshot:
+        snapshot_breadth = [
+            (int(m.group(1)), int(m.group(2)))
+            for m in re.finditer(
+                r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\b",
+                snapshot.group(1),
+            )
+        ]
+    if not snapshot_breadth:
+        unverified_summary_values = [
+            (int(m.group(1)), int(m.group(2)))
+            for m in re.finditer(
+                r"(?i)Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:?\s*"
+                r"(\d+)\s*/\s*(\d+)",
+                executive,
+            )
+        ]
+        if len(set(unverified_summary_values)) > 1:
+            errors.append(
+                "M-11-MARKTBREITE: Mehrere unterschiedliche quantitative Marktbreitenwerte "
+                "ohne eindeutigen Live-SMA50-Nachweis."
+            )
+
+    if snapshot_breadth:
+        unique_snapshot = set(snapshot_breadth)
+        if len(unique_snapshot) != 1:
+            errors.append(
+                "M-11-MARKTBREITE: Live-Snapshot enthält mehrere widersprüchliche SMA50-Werte."
+            )
+        else:
+            authoritative_breadth = next(iter(unique_snapshot))
+            summary_values = [
+                (int(m.group(1)), int(m.group(2)))
+                for m in re.finditer(
+                    r"(?i)Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:?\s*"
+                    r"(\d+)\s*/\s*(\d+)",
+                    executive,
+                )
+            ]
+            if any(value != authoritative_breadth for value in summary_values):
+                errors.append(
+                    "M-11-MARKTBREITE: Executive-Zusammenfassung widerspricht dem "
+                    f"Live-SMA50-Snapshot ({authoritative_breadth[0]}/{authoritative_breadth[1]})."
+                )
+            for indicators in re.finditer(
+                r"(?is)Indikatoren\s*:\s*(.*?)(?=Konsequenz\s*:|$)",
+                executive,
+            ):
+                indicator_breadths = [
+                    (int(m.group(1)), int(m.group(2)))
+                    for m in re.finditer(
+                        r"(?i)\bMarktbreite\s+(\d+)\s*/\s*(\d+)",
+                        indicators.group(1),
+                    )
+                ]
+                if any(value != authoritative_breadth for value in indicator_breadths):
+                    errors.append(
+                        "M-11-MARKTBREITE: Szenario-Indikatoren widersprechen dem "
+                        f"Live-SMA50-Snapshot ({authoritative_breadth[0]}/{authoritative_breadth[1]})."
+                    )
+                    break
+
+    def sector_values(section: str, ticker: str, label: str) -> list[float]:
+        pattern = re.compile(
+            rf"(?i)(?:{label}\s*\(\s*{ticker}\s*\)|\b{ticker}\b)"
+            r"[^\r\n]{0,120}?\b3M(?:[- ]Relative[- ]Stärke)?\s*(?:bei|:)?\s*([+-]?\d+(?:[.,]\d+)?)\s*%"
+        )
+        return [
+            float(match.group(1).replace(",", "."))
+            for match in pattern.finditer(section)
+        ]
+
+    for ticker, label in (("XLE", "Energie-ETF"), ("XLV", "Gesundheit-ETF")):
+        matrix_values = sector_values(asset, ticker, label)
+        unique_matrix = set(matrix_values)
+        if len(unique_matrix) > 1:
+            errors.append(
+                f"M-11-SEKTOR-RS: Abschnitt 4 enthält mehrere widersprüchliche 3M-Werte für {ticker}."
+            )
+            continue
+        if not unique_matrix:
+            continue
+        authoritative = next(iter(unique_matrix))
+        executive_values = sector_values(executive, ticker, label)
+        if any(abs(value - authoritative) > 1e-9 for value in executive_values):
+            errors.append(
+                f"M-11-SEKTOR-RS: Executive-Abschnitt widerspricht dem "
+                f"Abschnitt-4-Matrixwert für {ticker} ({authoritative:+.2f} %)."
+            )
+        thesis_values = sector_values(thesis, ticker, label)
+        if any(abs(value - authoritative) > 1e-9 for value in thesis_values):
+            errors.append(
+                f"M-11-SEKTOR-RS: Thesenabschnitt/Kompaktregister widerspricht dem "
+                f"Abschnitt-4-Matrixwert für {ticker} ({authoritative:+.2f} %)."
+            )
+    return errors
+
+
+def validate_thesis_version_consistency(text: str) -> list[str]:
+    """Require readable thesis headers, compact register and JSON to agree on version."""
+    section2 = _section_body(text, 2, SECTION_NAMES[1])
+    if not section2:
+        return []
+    compact_marker = re.search(
+        r"(?im)^[ \t]*Thesenregister\s*[–-]\s*kompakte Übersicht\s*:",
+        section2,
+    )
+    primary_text = section2[:compact_marker.start()] if compact_marker else section2
+    compact_text = section2[compact_marker.end():] if compact_marker else ""
+
+    primary_versions: dict[str, set[int]] = {}
+    for match in re.finditer(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Thesis ID|Thesen-ID)\s*:\s*"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"\s*\([ \t]*Version[ \t]+(?P<version>\d+)[ \t]*\)",
+        primary_text,
+    ):
+        primary_versions.setdefault(match.group("id"), set()).add(
+            int(match.group("version"))
+        )
+
+    compact_versions: dict[str, set[int]] = {}
+    for match in re.finditer(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Thesen-ID\s*:\s*)?"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"\s*\|\s*Version\s*:?[ \t]*(?P<version>\d+)",
+        compact_text,
+    ):
+        compact_versions.setdefault(match.group("id"), set()).add(
+            int(match.group("version"))
+        )
+
+    json_versions: dict[str, set[int]] = {}
+    json_match = re.search(
+        r"(?is)```TRADING_RADAR_THESEN_JSON\s*(.*?)\s*```",
+        section2,
+    )
+    if json_match:
+        try:
+            payload = json.loads(json_match.group(1))
+        except (TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("theses"), list):
+            for item in payload["theses"]:
+                if not isinstance(item, dict):
+                    continue
+                thesis_id = str(item.get("thesis_id") or "").strip()
+                version = item.get("version")
+                if (
+                    thesis_id
+                    and isinstance(version, int)
+                    and not isinstance(version, bool)
+                    and version >= 1
+                ):
+                    json_versions.setdefault(thesis_id, set()).add(version)
+
+    errors = []
+    for thesis_id in sorted(set(primary_versions) | set(compact_versions) | set(json_versions)):
+        sources = {
+            "Haupttext": primary_versions.get(thesis_id, set()),
+            "Kompaktregister": compact_versions.get(thesis_id, set()),
+            "JSON": json_versions.get(thesis_id, set()),
+        }
+        populated = [(label, values) for label, values in sources.items() if values]
+        if any(len(values) != 1 for _, values in populated):
+            errors.append(
+                f"M-12-THESIS-VERSION: {thesis_id} enthält mehrere Versionsstände innerhalb einer Darstellung."
+            )
+            continue
+        distinct = {next(iter(values)) for _, values in populated}
+        if len(distinct) > 1:
+            details = ", ".join(
+                f"{label}={next(iter(values))}"
+                for label, values in populated
+            )
+            errors.append(
+                f"M-12-THESIS-VERSION: {thesis_id} widersprüchliche Versionsstände ({details})."
+            )
+    return errors
+
+
 def validate_report(text: str) -> list[str]:
     errors: list[str] = []
     if not text.strip():
@@ -3295,6 +3495,8 @@ def validate_report(text: str) -> list[str]:
         errors.append("Fachstatus NICHT_FINAL: reguläre Veröffentlichung gesperrt")
 
     errors.extend(validate_scenario_condition_consistency(text))
+    errors.extend(validate_executive_market_metric_consistency(text))
+    errors.extend(validate_thesis_version_consistency(text))
 
     # M-02: a market-regime label must be tied to the actual market snapshot.
     # A qualitative label alone is insufficient: breadth, rates and

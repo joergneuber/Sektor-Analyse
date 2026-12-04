@@ -1922,8 +1922,9 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
     for line in tail.splitlines():
         stripped = line.strip()
         if not stripped:
-            if statements:
-                break
+            # The report formatter inserts blank lines between numbered
+            # delta entries. They are presentation-only and must not truncate
+            # the predecessor comparison after the first statement.
             continue
         if re.match(r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Verlierer-Kandidaten|Nächste beobachtbare)", stripped):
             break
@@ -1970,11 +1971,13 @@ def _trading_radar_us10y_nominal_values(text):
         r"|10Y\s+Treasury(?:\s+(?:nominal\s+)?yield)?)"
     )
     connector = (
-        r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
+        r"\s*(?:(?:liegt|steht|notiert|bleibt)\s+(?:unverändert\s+)?|(?:beträgt|betrug|is)\s+)?"
         r"(?:(?:bei|at)\s+)?[:=]?\s*"
     )
     pattern = re.compile(
-        rf"(?<!\w)(?P<label>{label})(?!\w)(?P<connector>{connector})"
+        rf"(?<!\w)(?P<label>{label})(?!\w)"
+        r"(?:\s*\(\s*US10Y_NOMINAL\s*\))?"
+        rf"(?P<connector>{connector})"
         r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%",
         flags=re.IGNORECASE,
     )
@@ -2085,15 +2088,24 @@ def _trading_radar_kennzahlwerte(text, key):
             r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
         ),
         "CPI_INDEX": (
-            r"(?<!Kern-)(?<!Kern )(?<!\w)VPI"
+            r"(?<!Kern-)(?<!Kern )(?<!Core )(?<!\w)(?:VPI"
             r"(?:\s*\(\s*CPI\s*\))?"
+            r"|Verbraucherpreisindex(?:\s+CPI)?|CPI)(?!\w)"
             r"\s*(?:(?:liegt|steht|notiert)\s+)?"
+            r"(?:(?:bei|von|at)\s+|[:=]\s*)?"
+            r"(?P<value>\d{2,}(?:[.,]\d+)?)"
+        ),
+        "CORE_CPI_INDEX": (
+            r"(?<!\w)(?:Kern[- ]CPI|Kern[- ]VPI(?:\s*\(\s*Core CPI\s*\))?|Core CPI)(?!\w)"
+            r"\s*\)?\s*(?:(?:liegt|steht|notiert)\s+)?"
             r"(?:(?:bei|von|at)\s+|[:=]\s*)?"
             r"(?P<value>\d{2,}(?:[.,]\d+)?)"
         ),
         "ISM_MANUFACTURING_PMI": (
             r"(?<!\w)ISM(?:\s+Manufacturing)?\s+PMI(?!\w)"
-            r"\s*(?:(?:liegt|steht|bleibt)\s+(?:unverändert\s+)?)?"
+            r"\s*(?:(?:liegt|steht|verbleibt|bleibt)\s+(?:unverändert\s+)?"
+            r"(?:im\s+expansiven\s+Bereich\s+)?"
+            r"(?:mit\s+einem\s+Wert\s+von\s+)?|mit\s+einem\s+Wert\s+von\s+)?"
             r"(?:(?:bei|at)\s+|(?:beträgt|betrug|is)\s+|[:=]\s*)?"
             r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
             r"(?!\d)"
@@ -2117,6 +2129,61 @@ def _trading_radar_kennzahlwerte(text, key):
                 continue
         return values
 
+    if key == "VIX_INDEX":
+        pattern = (
+            r"(?i)(?:Live[- ]VIX[- ]Wert(?:\s+von)?|\bVIX\b)"
+            r"\s*(?:(?:liegt|steht|notiert|beträgt)\s+)?"
+            r"(?:(?:bei|von)\s+|[:=]\s*)?"
+            r"(?P<value>\d{1,3}(?:[.,]\d+)?)"
+        )
+        snapshot = re.search(
+            r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+            r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+            clean_text,
+        )
+        if snapshot:
+            search_text = snapshot.group(1)
+        else:
+            search_text = "\n".join(
+                line for line in clean_text.splitlines()
+                if not re.search(
+                    r"(?i)\b(?:not available|unavailable|NICHT VERFÜGBAR|Schwelle|threshold)\b",
+                    line,
+                )
+            )
+        values = []
+        for match in re.finditer(pattern, search_text):
+            try:
+                value = float(match.group("value").replace(",", "."))
+                if 0 <= value <= 100:
+                    values.append(value)
+            except ValueError:
+                continue
+        return values
+
+    if key == "MARKET_BREADTH_SMA50":
+        snapshot = re.search(
+            r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+            r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+            clean_text,
+        )
+        search_text = snapshot.group(1) if snapshot else clean_text
+        matches = list(re.finditer(
+            r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\b",
+            search_text,
+        ))
+        if not matches and not snapshot:
+            matches = list(re.finditer(
+                r"(?i)Quantitative Marktbreite(?:\s*\(SMA50[^)]*\))?\s*:?\s*(\d+)\s*/\s*(\d+)\b",
+                search_text,
+            ))
+        values = []
+        for match in matches:
+            numerator, denominator = map(int, match.groups())
+            if denominator == 11 and 0 <= numerator <= denominator:
+                values.append(float(numerator))
+        return values
+
     if key == "CME_FEDWATCH_PROBABILITY":
         pattern = r"CME[- ]?FedWatch.{0,300}?\bzu\s+(\d+(?:[.,]\d+)?)\s*%"
         values = []
@@ -2137,6 +2204,9 @@ def _trading_radar_erkannte_kennzahlen(text):
         "US10Y_NOMINAL",
         "US10Y_TIPS_REAL_YIELD",
         "CPI_INDEX",
+        "CORE_CPI_INDEX",
+        "VIX_INDEX",
+        "MARKET_BREADTH_SMA50",
         "FED_FUNDS_EFFECTIVE_RATE",
         "CME_FEDWATCH_PROBABILITY",
     )
@@ -2156,6 +2226,263 @@ def _trading_radar_kennzahlzeile(text, key, value):
     return None
 
 
+_TRADING_RADAR_DELTA_METRIC_PATTERNS = (
+    ("CORE_CPI_INDEX", r"(?i)\b(?:Kern[- ]CPI|Core CPI)\b"),
+    ("CPI_INDEX", r"(?i)(?<!Kern-)(?<!Kern )(?<!Core )\b(?:VPI|Verbraucherpreisindex|CPI)\b"),
+    ("ISM_MANUFACTURING_PMI", r"(?i)\bISM(?:\s+Manufacturing)?\s+PMI\b"),
+    ("US10Y_NOMINAL", r"(?i)\b(?:US10Y(?:_NOMINAL)?|10[- ]?jährige(?:\s+US)?[- ]?\s*Staatsanleihenrendite|US\s*10Y\s+Treasury)\b"),
+    ("VIX_INDEX", r"(?i)\bVIX\b"),
+    ("MARKET_BREADTH_SMA50", r"(?i)\bMarktbreite\b"),
+)
+
+
+def _trading_radar_delta_metric_keys(value):
+    text = str(value or "")
+    return [
+        key for key, pattern in _TRADING_RADAR_DELTA_METRIC_PATTERNS
+        if re.search(pattern, text)
+    ]
+
+
+def _trading_radar_delta_metric_display(key, value):
+    value = float(value)
+    if key == "MARKET_BREADTH_SMA50":
+        # The sector breadth universe is 11 ETFs in this contract.
+        return f"{int(round(value))}/11"
+    if key == "ISM_MANUFACTURING_PMI":
+        return f"{value:.1f}"
+    if key in {"US10Y_NOMINAL"}:
+        return f"{value:.4f} %"
+    if key in {"CPI_INDEX", "CORE_CPI_INDEX"}:
+        return f"{value:.4f}"
+    if key == "VIX_INDEX":
+        return f"{value:.2f}"
+    return str(value)
+
+
+def _trading_radar_delta_metric_claim(key, value):
+    labels = {
+        "CORE_CPI_INDEX": "Kern-CPI",
+        "CPI_INDEX": "CPI",
+        "ISM_MANUFACTURING_PMI": "ISM Manufacturing PMI",
+        "US10Y_NOMINAL": "US10Y_NOMINAL",
+        "VIX_INDEX": "VIX",
+        "MARKET_BREADTH_SMA50": "Quantitative Marktbreite (SMA50)",
+    }
+    return f"{labels[key]} {_trading_radar_delta_metric_display(key, value)}"
+
+
+def _trading_radar_delta_aussagen_aufspalten(aussagen, vollbericht):
+    """Expand multi-metric/model shorthand into one source-bound claim per metric.
+
+    Expansion occurs only when every named metric has exactly one value in the
+    statement or its full report. Ambiguous/missing metrics remain untouched so
+    the independent output gate can report the precise defect.
+    """
+    expanded = []
+    for raw_statement in aussagen or []:
+        statement = _trading_radar_delta_aussage_fuer_vergleich(raw_statement)
+        statement = re.sub(
+            r"(?i)^\s*\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]\s*",
+            "",
+            statement,
+        )
+        keys = _trading_radar_delta_metric_keys(statement)
+        if not keys:
+            expanded.append(statement)
+            continue
+
+        values_by_key = {}
+        should_expand = len(keys) > 1
+        for key in keys:
+            statement_values = set(_trading_radar_kennzahlwerte(statement, key))
+            if len(statement_values) > 1:
+                should_expand = False
+                break
+            values = statement_values
+            if not values:
+                should_expand = True
+                values = set(_trading_radar_kennzahlwerte(vollbericht, key))
+            if len(values) != 1:
+                should_expand = False
+                break
+            values_by_key[key] = next(iter(values))
+
+        if should_expand and len(values_by_key) == len(keys):
+            expanded.extend(
+                _trading_radar_delta_metric_claim(key, values_by_key[key])
+                for key in keys
+            )
+        else:
+            expanded.append(statement)
+    return expanded
+
+
+def _trading_radar_delta_evidence_value(key, value):
+    if key == "MARKET_BREADTH_SMA50":
+        return f"{int(round(float(value)))} / 11"
+    if key in {"US10Y_NOMINAL", "CPI_INDEX", "CORE_CPI_INDEX"}:
+        return f"{float(value):.4f}"
+    if key == "VIX_INDEX":
+        return f"{float(value):.2f}"
+    if key == "ISM_MANUFACTURING_PMI":
+        return f"{float(value):.1f}"
+    return str(value)
+
+
+def _trading_radar_delta_evidence_breadth_ratio(value):
+    match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", str(value or ""))
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+    aktueller_bericht, vorheriger_vorbericht
+):
+    """Render the verified predecessor comparison as atomic, evidenced delta rows.
+
+    This does not infer a change from narrative wording. It uses unique metric
+    values in the two complete reports; ambiguous metrics leave the original
+    output untouched so the independent gate can reject it.
+    """
+    text = str(aktueller_bericht or "")
+    if not _trading_radar_vorbericht_text_gueltig(vorheriger_vorbericht):
+        return text
+
+    comparison = vergleiche_trading_radar_vorberichte(
+        vorheriger_vorbericht, text
+    )
+    if comparison.get("status") != "VERIFIZIERT":
+        return text
+
+    rendered = []
+    for claim in comparison.get("neu", []):
+        metrics = _trading_radar_erkannte_kennzahlen(claim)
+        if len(metrics) == 1:
+            key, value = metrics[0]
+            claim = _trading_radar_delta_metric_claim(key, value)
+        rendered.append(("NEU", claim))
+
+    for item in comparison.get("geaendert", []):
+        old_metrics = _trading_radar_erkannte_kennzahlen(item.get("vorher", ""))
+        new_metrics = _trading_radar_erkannte_kennzahlen(item.get("nachher", ""))
+        if len(old_metrics) != 1 or len(new_metrics) != 1:
+            return text
+        old_key, old_value = old_metrics[0]
+        new_key, new_value = new_metrics[0]
+        if old_key != new_key:
+            return text
+        claim = _trading_radar_delta_metric_claim(new_key, new_value)
+        before = _trading_radar_delta_evidence_value(old_key, old_value)
+        after = _trading_radar_delta_evidence_value(new_key, new_value)
+        claim += f" (Vorher: {before} → Nachher: {after})."
+        rendered.append(("GEÄNDERT", claim))
+
+    for item in comparison.get("unveraendert", []):
+        claim = item.get("aussage", "")
+        metrics = _trading_radar_erkannte_kennzahlen(claim)
+        if len(metrics) == 1:
+            key, value = metrics[0]
+            claim = _trading_radar_delta_metric_claim(key, value)
+        rendered.append(("UNVERÄNDERT", claim))
+
+    if not rendered:
+        return text
+
+    # Similarity pairing can produce different iteration orders after the
+    # first normalization because the newly rendered atomic claims have
+    # different text scores from the original multi-metric prose. Keep the
+    # serialized report deterministic and idempotent by applying a stable
+    # metric order within each classification bucket.
+    metric_order = {
+        "MARKET_BREADTH_SMA50": 0,
+        "US10Y_NOMINAL": 1,
+        "VIX_INDEX": 2,
+        "ISM_MANUFACTURING_PMI": 3,
+        "CORE_CPI_INDEX": 4,
+        "CPI_INDEX": 5,
+    }
+    stable_rendered = []
+    for category in ("NEU", "GEÄNDERT", "UNVERÄNDERT"):
+        bucket = [
+            (index, claim)
+            for index, (item_category, claim) in enumerate(rendered)
+            if item_category == category
+        ]
+        def _stable_delta_sort_key(item):
+            keys = _trading_radar_delta_metric_keys(item[1])
+            priority = metric_order.get(keys[0], 100) if len(keys) == 1 else 100
+            return priority, item[0]
+
+        bucket.sort(key=_stable_delta_sort_key)
+        stable_rendered.extend(
+            (category, claim) for _, claim in bucket
+        )
+    rendered = stable_rendered
+
+    # Rebuild from the exact output claims, then derive the removed list from
+    # the same comparison implementation used by the independent output gate.
+    rendered_lines = [
+        f"{index}. [{category}] {claim}"
+        for index, (category, claim) in enumerate(rendered, 1)
+    ]
+    section = re.search(
+        r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b",
+        text,
+    )
+    if not section:
+        return text
+    section_end_match = re.search(
+        r"(?im)^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$",
+        text[section.end():],
+    )
+    section_end = section.end() + section_end_match.start() if section_end_match else len(text)
+    section_text = text[section.start():section_end]
+    heading = re.search(
+        r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht[ \t]*:[ \t]*$",
+        section_text,
+    )
+    if not heading:
+        return text
+    strongest = re.search(
+        r"(?im)^[ \t]*Stärkste Belege\s*:",
+        section_text[heading.end():],
+    )
+    if not strongest:
+        return text
+    block_end = heading.end() + strongest.start()
+
+    provisional = (
+        section_text[:heading.end()]
+        + "\nVorberichtvergleich: VERIFIZIERT\n"
+        + "\n".join(rendered_lines)
+        + "\n\n"
+        + section_text[block_end:]
+    )
+    provisional_full = text[:section.start()] + provisional + text[section_end:]
+    final_comparison = vergleiche_trading_radar_vorberichte(
+        vorheriger_vorbericht, provisional_full
+    )
+    if final_comparison.get("status") != "VERIFIZIERT":
+        return text
+
+    removed = final_comparison.get("entfallen", [])
+    replacement = (
+        "\nVorberichtvergleich: VERIFIZIERT\n"
+        + "\n".join(rendered_lines)
+    )
+    if removed:
+        replacement += "\n\nENTFALLEN AUS DER DELTA-LISTE:\n" + "\n".join(
+            f"- {item}" for item in removed
+        )
+    replacement += "\n\n"
+    rebuilt_section = (
+        section_text[:heading.end()]
+        + replacement
+        + section_text[block_end:]
+    )
+    return text[:section.start()] + rebuilt_section + text[section_end:]
+
+
 def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
     """Klassifiziert 1.1-Aussagen deterministisch anhand zweier echter Reports.
 
@@ -2166,6 +2493,14 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
     """
     alt = _extrahiere_trading_radar_delta_aussagen(vorbericht)
     neu = _extrahiere_trading_radar_delta_aussagen(aktueller_bericht)
+    if alt is None or neu is None:
+        return {
+            "status": "NICHT_VERIFIZIERBAR",
+            "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
+        }
+
+    alt = _trading_radar_delta_aussagen_aufspalten(alt, vorbericht)
+    neu = _trading_radar_delta_aussagen_aufspalten(neu, aktueller_bericht)
     if alt is None or neu is None:
         return {
             "status": "NICHT_VERIFIZIERBAR",
@@ -2615,6 +2950,12 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                     new_metrics = _trading_radar_erkannte_kennzahlen(new_statement)
 
                     def evidence_is_grounded(fragment, source_statement):
+                        fragment_ratio = _trading_radar_delta_evidence_breadth_ratio(fragment)
+                        if fragment_ratio:
+                            return bool(re.search(
+                                rf"(?<!\d){fragment_ratio[0]}\s*/\s*{fragment_ratio[1]}(?!\d)",
+                                source_statement,
+                            ))
                         fragment_numbers = _trading_radar_evidenz_messwerte(fragment)
                         source_numbers = _trading_radar_numerische_werte(source_statement)
                         if fragment_numbers:
@@ -2642,12 +2983,21 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                     )
                     before_numbers = _trading_radar_evidenz_messwerte(before_value)
                     after_numbers = _trading_radar_evidenz_messwerte(after_value)
+                    before_ratio = _trading_radar_delta_evidence_breadth_ratio(before_value)
+                    after_ratio = _trading_radar_delta_evidence_breadth_ratio(after_value)
                     if before_numbers or after_numbers:
-                        evidence_valid = (
-                            evidence_valid
-                            and len(before_numbers) == 1
-                            and len(after_numbers) == 1
-                        )
+                        if before_ratio or after_ratio:
+                            evidence_valid = (
+                                evidence_valid
+                                and before_ratio is not None
+                                and after_ratio is not None
+                            )
+                        else:
+                            evidence_valid = (
+                                evidence_valid
+                                and len(before_numbers) == 1
+                                and len(after_numbers) == 1
+                            )
                     if old_metrics or new_metrics:
                         evidence_valid = (
                             evidence_valid
@@ -2662,13 +3012,22 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                             new_values = _trading_radar_kennzahlwerte(
                                 new_statement, metric_key
                             )
-                            evidence_valid = (
-                                evidence_valid
-                                and len(old_values) == 1
-                                and len(new_values) == 1
-                                and before_numbers == [old_values[0]]
-                                and after_numbers == [new_values[0]]
-                            )
+                            if metric_key == "MARKET_BREADTH_SMA50":
+                                evidence_valid = (
+                                    evidence_valid
+                                    and len(old_values) == 1
+                                    and len(new_values) == 1
+                                    and before_ratio == (int(round(old_values[0])), 11)
+                                    and after_ratio == (int(round(new_values[0])), 11)
+                                )
+                            else:
+                                evidence_valid = (
+                                    evidence_valid
+                                    and len(old_values) == 1
+                                    and len(new_values) == 1
+                                    and before_numbers == [old_values[0]]
+                                    and after_numbers == [new_values[0]]
+                                )
                     if not evidence_valid:
                         errors.append(
                             "Vorberichtvergleich: Vorher-/Nachher-Belege sind nicht vollständig "
@@ -13285,7 +13644,7 @@ def _pruefe_name_ticker_gate(text):
             expected_name = canonical_by_ticker[ticker]
             previous_end = pairs[index - 1][0].end() if index else 0
             segment = line[previous_end:match.start()]
-            segment = re.sub(r"\([^)]*\)", " ", segment)
+            # Parenthetical text can be part of the canonical security name (e.g. ETF share class '(Acc)').
             if ":" in segment:
                 segment = segment.rsplit(":", 1)[-1]
             segment = re.sub(r"^\s*(?:[-*•]\s*)?", "", segment)
@@ -19749,7 +20108,7 @@ def _trading_radar_name_ticker_kombinations_findings(text, source_name_by_ticker
             expected_name = canonical[ticker]
             previous_end = pairs[index - 1][0].end() if index else 0
             segment = line[previous_end:match.start()]
-            segment = re.sub(r"\([^)]*\)", " ", segment)
+            # Parenthetical text can be part of the canonical security name (e.g. ETF share class '(Acc)').
             if ":" in segment:
                 segment = segment.rsplit(":", 1)[-1]
             segment = re.sub(r"^\s*(?:[-*•]\s*)?", "", segment)
@@ -19816,10 +20175,12 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR",
-        "FOMC", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI",
+        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI",
         "PCE", "PMI", "ISM", "ADP", "DXY", "VIX", "TIPS", "NFCI", "FX",
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        # German prose headings/instructions are not security identifiers.
+        "ETC", "AUS", "DER", "DELTA", "LISTE", "ANLEITUNG",
     }
     name_by_ticker = {
         "GC=F": "Gold Future",
@@ -19843,7 +20204,16 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     def add_source_name(ticker, name):
         ticker = str(ticker or "").strip().upper()
         name = str(name or "").strip()
-        if ticker and ticker not in protected_words and name and name.casefold() != ticker.casefold():
+        if (
+            ticker
+            and ticker not in protected_words
+            and name
+            and name.casefold() != ticker.casefold()
+            and not re.search(
+                r"(?i)\b(?:pflichtfelder|ticker[- ]format|alle übrigen felder|alle uebrigen felder)\b",
+                name,
+            )
+        ):
             name_by_ticker.setdefault(ticker, name)
             source_names_by_ticker.setdefault(ticker, set()).add(name)
 
@@ -19905,6 +20275,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "underperformance gegenüber dem", "name nicht aufgelöst",
         "starke sektor-reliance", "aktien/etfs", "gold futures",
         "stärkste sektoren", "staerkste sektoren",
+        "anleihe-etf us-anleihen",
     }
     for match in re.finditer(
         r"(?<![A-Za-z0-9(])([^()|;\r\n]{3,80}?)\s+"
@@ -19970,7 +20341,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     # intentionally excluded from ordinary prose substitution.
     legacy_non_ticker_tokens = (
         "OAS|ODER|UND|SOWIE|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|"
-        "HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS|ID|RS|MACD|EMA|VORHER|USA|KEIN"
+        "HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS|ID|RS|MACD|EMA|VORHER|USA|KEIN|"
+        "ETC|AUS|DER|DELTA|LISTE|ANLEITUNG|NEUE|FOMC_DECISION|BLS|DE"
     )
     text = re.sub(
         rf"(?i)Name nicht aufgelöst \(({legacy_non_ticker_tokens})\)",
@@ -20030,11 +20402,12 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     tickerish = re.compile(
         r"(?<![\w])(?:\^[A-Z0-9][A-Z0-9._=/-]{1,20}|"
         r"[A-Z][A-Z0-9]{1,15}_[A-Z0-9_]{1,20}|"
+        r"[A-Z0-9]{1,12}\.[A-Z]{1,3}|"
         r"[A-Z]{2,6}(?:\.[A-Z]{1,3})?)(?![\w.=^/])",
         flags=re.UNICODE,
     )
     non_ticker_acronyms = {
-        "FOMC", "JOLTS", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
+        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
         "TP1", "TP2", "CRV", "API", "CSV", "JSON", "SHA", "SHA256",
         "REAL", "LIVE", "TAB", "LONG", "SHORT", "AG", "SE", "INC",
         "CORP", "LLC", "NASDAQ", "SP", "US", "EU", "UK", "WTI", "BTC",
@@ -20050,6 +20423,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "ID", "RS", "MACD", "EMA", "VORHER", "USA", "KEIN",
+        # German prose headings and fund-type abbreviations are not tickers.
+        "ETC", "AUS", "DER", "DELTA", "LISTE", "ANLEITUNG",
     }
     excluded_tickers = {
         "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
@@ -22885,9 +23260,32 @@ def speichere_ergebnis(text, eingabedateien=None):
             text,
             "VERIFIZIERT" if vorheriger_vorbericht_text is not None else "NICHT VERIFIZIERBAR",
         )
+        delta_before_normalization = text
+        text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+            text, vorheriger_vorbericht_text
+        )
+        print(
+            "TRADING_RADAR_VORBERICHT_DELTA_NORMALISIERUNG="
+            + ("APPLIED" if text != delta_before_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
+        )
         validation_errors.extend(
             "Vorbericht-Gate: " + finding
             for finding in _pruefe_trading_radar_vorberichtsausgabe(text, vorheriger_vorbericht_text)
+        )
+        # Re-run the authoritative report gate on the exact final text after
+        # scenario, identity, and predecessor-delta normalization.
+        final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+        try:
+            final_report_gate_findings = validate_trading_radar_report(
+                final_report_gate_input
+            )
+        except Exception as final_gate_exc:
+            final_report_gate_findings = [
+                f"Finales Report-Gate nicht ausführbar: {type(final_gate_exc).__name__}: {final_gate_exc}"
+            ]
+        validation_errors.extend(
+            "Finales Report-Gate: " + finding
+            for finding in final_report_gate_findings
         )
         # Genau ein Statusmarker, stets als letzte Zeile. Ohne eindeutigen FINAL-
         # Marker bleibt der Bericht gesperrt; der Report-Gate entscheidet separat.
