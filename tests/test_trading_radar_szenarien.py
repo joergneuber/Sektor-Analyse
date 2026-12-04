@@ -197,6 +197,7 @@ def test_legacy_baseline_status_before_entry_condition_is_removed():
     assert "Status: NICHT ERFÜLLT" in baseline
     assert not validate_scenario_condition_consistency(result)
 
+
 def test_current_breadth_bullet_normalization_preserves_historical_and_threshold_values():
     report = (
         "1. Trading-Radar\n"
@@ -239,6 +240,7 @@ def test_bold_markdown_baseline_status_is_removed_before_deterministic_status():
     assert "**ERFÜLLT**" not in baseline
     assert "Status: NICHT ERFÜLLT" in baseline
     assert not validate_scenario_condition_consistency(result)
+
 
 def test_bold_current_breadth_bullet_is_reconciled_to_live_snapshot():
     report = (
