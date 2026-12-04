@@ -199,21 +199,21 @@ def test_legacy_baseline_status_before_entry_condition_is_removed():
 
 def test_current_breadth_bullet_normalization_preserves_historical_and_threshold_values():
     report = (
-        "1. Trading-Radar\\n"
-        "- Quantitative Marktbreite (SMA50) 7/11\\n"
-        "Vorher: Quantitative Marktbreite (SMA50) 6/11 → Nachher: 9/11\\n"
-        "Strategische Schwelle: Quantitative Marktbreite (SMA50) 7/11\\n"
-        "Indizes/Marktbreite: ISM Manufacturing PMI 55.4\\n"
-        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\\n"
-        "SMA50: 9/11 von 11 ETFs\\n"
-        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\\n"
-        "2. Thesen-Update\\n"
-        "3. Ereignisradar\\n"
-        "4. Assetklassenvergleich\\n"
-        "Datenstichtag: 2026-11-20\\n"
-        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\\n"
-        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\\n"
-        "5. Technische Kandidaten\\n"
+        "1. Trading-Radar\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n"
+        "Vorher: Quantitative Marktbreite (SMA50) 6/11 → Nachher: 9/11\n"
+        "Strategische Schwelle: Quantitative Marktbreite (SMA50) 7/11\n"
+        "Indizes/Marktbreite: ISM Manufacturing PMI 55.4\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\n"
+        "3. Ereignisradar\n"
+        "4. Assetklassenvergleich\n"
+        "Datenstichtag: 2026-11-20\n"
+        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\n"
+        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\n"
+        "5. Technische Kandidaten\n"
     )
     result = trading_radar_szenarien_ergänzen(report)
     section1 = result.split("2. Thesen-Update", 1)[0]
