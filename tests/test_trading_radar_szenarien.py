@@ -239,3 +239,24 @@ def test_bold_markdown_baseline_status_is_removed_before_deterministic_status():
     assert "**ERFÜLLT**" not in baseline
     assert "Status: NICHT ERFÜLLT" in baseline
     assert not validate_scenario_condition_consistency(result)
+
+def test_bold_current_breadth_bullet_is_reconciled_to_live_snapshot():
+    report = (
+        "1. Trading-Radar\n"
+        "- **Quantitative Marktbreite** (SMA50) 7/11\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\n"
+        "3. Ereignisradar\n"
+        "4. Assetklassenvergleich\n"
+        "Datenstichtag: 2026-11-20\n"
+        "Gesundheit-ETF (XLV) 1M +0.50%; 3M +1.84%\n"
+        "Energie-ETF (XLE) 1M +0.20%; 3M -3.55%\n"
+        "5. Technische Kandidaten\n"
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "- **Quantitative Marktbreite** (SMA50) 7/11" not in section1
+    assert "- Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11" in section1
