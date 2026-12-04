@@ -168,13 +168,13 @@ def test_fomc_event_is_enriched_from_project_calendar_and_official_source(tmp_pa
     assert "federalreserve.gov" in result
     assert "Quellenprüfung: LIVE_VERIFIZIERT" in result
     assert "Event-ID: FOMC_DECISION" in result
-    assert "Event-ID: FOMC_PRESS_CONFERENCE" in result
-    assert "Ereignis: FOMC Pressekonferenz" in result
-    assert "Uhrzeit: 14:30" in result
+    assert "Event-ID: FOMC_PRESS_CONFERENCE" not in result
+    assert "Ereignis: FOMC Pressekonferenz" not in result
+    assert "Uhrzeit: 14:30" not in result
 
 
 
-def test_fomc_enrichment_emits_separate_press_conference_event_identity(tmp_path):
+def test_fomc_enrichment_verifies_only_the_requested_event_identity(tmp_path):
     from trading_radar_market_first import _enrich_fomc_event, normalize_event_section
     import json
 
@@ -194,14 +194,14 @@ def test_fomc_enrichment_emits_separate_press_conference_event_identity(tmp_path
         verification_results=results,
     )
     assert results[("2026-10-28", "DECISION")].event_id == "FOMC_DECISION"
-    assert results[("2026-10-28", "PRESS_CONFERENCE")].event_id == "FOMC_PRESS_CONFERENCE"
+    assert ("2026-10-28", "PRESS_CONFERENCE") not in results
     normalized, findings = normalize_event_section(
         "Datenstand: 2026-10-28T04:29:51+00:00\n"
         "3. Ereignisradar\n" + enriched + "\n4. Assetklassenvergleich\n",
         fomc_requester=lambda *a, **k: Response(),
     )
     assert normalized.count("- Ereignis: FOMC-Zinsentscheid") == 1
-    assert normalized.count("- Ereignis: FOMC Pressekonferenz") == 1
+    assert normalized.count("- Ereignis: FOMC Pressekonferenz") == 0
     assert "Ereignis ohne verifizierte Quelle" not in findings
 
 def test_fomc_page_wide_matches_cannot_verify_different_calendar_rows(tmp_path):
@@ -834,7 +834,7 @@ def test_fomc_separate_press_row_is_bound_to_the_confirmed_meeting_end_date():
     assert press.verified and press.event_id == "FOMC_PRESS_CONFERENCE"
     assert not wrong_day.verified
 
-def test_fomc_decision_evidence_cannot_verify_press_conference_event():
+def test_fomc_decision_and_press_evidence_cannot_verify_each_other():
     from datetime import date
     from trading_radar_market_first import _verify_fomc_official_source, normalize_event
 
@@ -859,6 +859,12 @@ def test_fomc_decision_evidence_cannot_verify_press_conference_event():
         "source_verification": "LIVE_VERIFIZIERT",
     }, verification_evidence=press)
     assert press_event["source_verified"] is True
+    decision_event = normalize_event({
+        "name": "FOMC-Zinsentscheid", "date": "2026-10-28",
+        "source": "Federal Reserve official calendar https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+        "source_verification": "LIVE_VERIFIZIERT",
+    }, verification_evidence=press)
+    assert decision_event["source_verified"] is False
 
 def test_event_scenario_bullets_remain_in_same_event_record(monkeypatch):
     import trading_radar_market_first as market_first

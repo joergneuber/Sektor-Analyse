@@ -234,6 +234,114 @@ Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
     ) is None
 
 
+
+def test_fomc_identity_supports_event_clock_format_and_keeps_minutes_separate():
+    decision = """- Ereignis-Uhrzeit: 09.12.2026 14:00
+- Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+- Datum: 2026-12-09
+- Uhrzeit: 14:00
+"""
+    press = """- Ereignis-Uhrzeit: 09.12.2026 14:30
+- Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+- Datum: 2026-12-09
+- Uhrzeit: 14:30
+"""
+    minutes = """- Ereignis-Uhrzeit: 09.12.2026 14:00
+- Kennzahl: FOMC Minutes / Sitzungsprotokoll
+- Datum: 2026-12-09
+"""
+    assert _fomc_event_kind_from_record(decision) == "DECISION"
+    assert _fomc_event_kind_from_record(press) == "PRESS_CONFERENCE"
+    assert _fomc_event_kind_from_record(minutes) == "MINUTES"
+
+
+def test_fomc_event_clock_report_verifies_decision_and_press_independently():
+    report_text = """Datenstand: 2026-12-03T11:00:00+00:00
+3. Ereignisradar
+- Ereignis-Uhrzeit: 09.12.2026 14:00
+- Datum: 2026-12-09
+- Uhrzeit: 14:00
+- Zeitzone: America/New_York
+- Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+- Quelle: Federal Reserve official calendar
+- Quellenprüfung: NICHT VERIFIZIERT
+- Ereignis-Uhrzeit: 09.12.2026 14:30
+- Datum: 2026-12-09
+- Uhrzeit: 14:30
+- Zeitzone: America/New_York
+- Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+- Quelle: Federal Reserve official calendar
+- Quellenprüfung: NICHT VERIFIZIERT
+- Ereignis-Uhrzeit: 09.12.2026 14:00
+- Datum: 2026-12-09
+- Uhrzeit: 14:00
+- Zeitzone: America/New_York
+- Kennzahl: FOMC Minutes / Sitzungsprotokoll
+- Quelle: Federal Reserve official calendar
+- Quellenprüfung: NICHT VERIFIZIERT
+
+4. Assetklassenvergleich
+"""
+
+    class MonthlyResponse:
+        status_code = 200
+        url = "https://www.federalreserve.gov/newsevents/2026-december.htm"
+        text = """<html><body><h2>December 2026</h2><h3>FOMC Meetings</h3>
+        <p>Time:</p><p>Release Date(s):</p>
+        <p>2:30 p.m.</p><p>FOMC Press Conference</p><p>9</p>
+        <p>2:00 p.m.</p><p>FOMC Meeting</p>
+        <p>Two-day meeting, December 8 - 9</p><p>Press Conference</p><p>9</p>
+        <h3>Statistical Releases</h3></body></html>"""
+
+    normalized, findings = normalize_event_section(
+        report_text,
+        fomc_requester=lambda *args, **kwargs: MonthlyResponse(),
+        today=date(2026, 12, 3),
+    )
+    section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    assert section.count("Event-ID: FOMC_DECISION") == 1
+    assert section.count("Event-ID: FOMC_PRESS_CONFERENCE") == 1
+    assert section.count("Event-ID: FOMC_MINUTES") == 1
+    assert section.count("Quellenprüfung: LIVE_VERIFIZIERT") == 2
+    assert "FOMC_MINUTES" in section
+    assert "Quellenprüfung: NICHT VERIFIZIERT" in section
+    assert any("FOMC-Ereignis nicht live" in finding for finding in findings)
+
+    # A wrong press-conference date must not inherit the decision's valid
+    # evidence merely because both records belong to the same FOMC meeting.
+    wrong_press_date = report_text.replace(
+        "Ereignis-Uhrzeit: 09.12.2026 14:30\n- Datum: 2026-12-09",
+        "Ereignis-Uhrzeit: 10.12.2026 14:30\n- Datum: 2026-12-10",
+        1,
+    )
+    wrong_date_normalized, wrong_date_findings = normalize_event_section(
+        wrong_press_date,
+        fomc_requester=lambda *args, **kwargs: MonthlyResponse(),
+        today=date(2026, 12, 3),
+    )
+    wrong_date_section = wrong_date_normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    assert wrong_date_section.count("Quellenprüfung: LIVE_VERIFIZIERT") == 1
+    assert "FOMC Pressekonferenz" in wrong_date_section
+    assert "Quellenprüfung: NICHT VERIFIZIERT" in wrong_date_section
+    assert any("FOMC-Ereignis nicht live" in finding for finding in wrong_date_findings)
+
+    # The same report layout without leading bullets remains segmentable.
+    unbulleted_headers = report_text.replace(
+        "- Ereignis-Uhrzeit:", "Ereignis-Uhrzeit:"
+    )
+    unbulleted_normalized, unbulleted_findings = normalize_event_section(
+        unbulleted_headers,
+        fomc_requester=lambda *args, **kwargs: MonthlyResponse(),
+        today=date(2026, 12, 3),
+    )
+    assert unbulleted_normalized.count("Event-ID: FOMC_DECISION") == 1
+    assert unbulleted_normalized.count("Event-ID: FOMC_PRESS_CONFERENCE") == 1
+    assert "FOMC-Ereignis nicht live" in " ".join(unbulleted_findings)
+
 def test_fomc_record_identity_rejects_unknown_explicit_event_id():
     record = """- Ereignis: FOMC Pressekonferenz
 Event-ID: FOMC_OTHER
@@ -248,6 +356,13 @@ Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
         "Event-ID: FOMC_OTHER", "**Event-ID**: FOMC_OTHER"
     )
     assert _fomc_event_kind_from_record(bold_unknown_id_record) is None
+
+    conflicting_metric = """- Ereignis-Uhrzeit: 09.12.2026 14:00
+Event-ID: FOMC_DECISION
+Kennzahl: FOMC Minutes / Sitzungsprotokoll
+Datum: 2026-12-09
+"""
+    assert _fomc_event_kind_from_record(conflicting_metric) is None
 
 def test_fomc_duplicate_press_record_is_merged_without_promoting_unverified_decision():
     report_text = """Datenstand: 2026-12-03T11:00:00+00:00
