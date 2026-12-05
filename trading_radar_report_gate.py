@@ -315,6 +315,14 @@ def validate_scenario_condition_consistency(text: str) -> list[str]:
     )
     starts = []
     errors = []
+    if re.search(
+        r"(?im)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?Szenarien[- ]Definition(?:\*\*)?\s*:",
+        executive,
+    ):
+        errors.append(
+            "M-09-SZENARIO: Legacy-Block 'Szenarien-Definition' ist nicht zulässig; "
+            "Eintrittsbedingungen dürfen nur in den drei kanonischen Szenarioblöcken stehen."
+        )
     for display, pattern in labels:
         found = list(re.finditer(r"(?im)^\s*" + pattern + r"\s*:", executive))
         if len(found) > 1:

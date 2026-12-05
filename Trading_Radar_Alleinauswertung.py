@@ -23388,6 +23388,17 @@ def speichere_ergebnis(text, eingabedateien=None):
         validation_errors.extend(
             "Ereignisradar: " + finding for finding in final_event_dedupe_findings
         )
+        # Final serialization invariant: scenario text is regenerated only
+        # after every report transformation that can affect the final output.
+        # This prevents an earlier normalization/repair stage from leaving or
+        # reintroducing a stale Gemini scenario block beside the live snapshot.
+        try:
+            text = _trading_radar_szenarien_ergänzen(text)
+        except Exception as final_scenario_exc:
+            validation_errors.append(
+                "Finale Szenario-Synchronisierung nicht ausführbar: "
+                f"{type(final_scenario_exc).__name__}: {final_scenario_exc}"
+            )
         # Re-run the authoritative report gate on the exact final text after
         # scenario, identity, event, and predecessor-delta normalization.
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"

@@ -70,10 +70,38 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
             body[legacy_definition.end():],
         )
         if legacy_end:
+            # Preserve the market-regime narrative when an explicit boundary
+            # exists, but remove the legacy definition itself.
             body = (
                 body[:legacy_definition.start()]
                 + body[legacy_definition.end() + legacy_end.start():]
             )
+        else:
+            # No known scenario heading follows the legacy block. Remove only
+            # its contiguous list block; preserve any later executive fields
+            # (for example Marktregime or VIX) that may follow it.
+            tail = body[legacy_definition.end():]
+            offset = 0
+            boundary = None
+            for line in tail.splitlines(keepends=True):
+                if not line.strip():
+                    offset += len(line)
+                    continue
+                bullet = re.match(r"^[ \t]*[-*•]\s+(?P<item>.+?)\s*$", line)
+                if bullet and re.match(
+                    r"(?i)^(?:Eintrittsbedingung|Bestätigungstrigger|Invalidierungstrigger|"
+                    r"Zeithorizont|Aktuelle Indikatoren|Indikatoren|Konsequenz|Status|"
+                    r"Basisszenario|Positives Alternativszenario|Negatives Alternativszenario)\s*:",
+                    bullet.group("item"),
+                ):
+                    offset += len(line)
+                    continue
+                boundary = offset
+                break
+            if boundary is None:
+                body = body[:legacy_definition.start()]
+            else:
+                body = body[:legacy_definition.start()] + tail[boundary:]
 
     body = re.sub(
         r"(?im)^\s*(?:Positives Alternativszenario|Negatives Alternativszenario):[^\r\n]*(?:\r?\n(?!\s*\d+\s*[.·])[^\r\n]*)*",
@@ -188,10 +216,37 @@ def trading_radar_szenarien_ergänzen(text: str) -> str:
             r"[ \t]*:?[ \t]*\d+[ \t]*/[ \t]*\d+"
             r"(?:[ \t]+Sektor-ETFs über ihrem 50-Tage-Durchschnitt)?[ \t]*$"
         )
-        body = executive_breadth_bullet.sub(
-            lambda match: match.group("bullet") + canonical_metric,
+        def _rewrite_current_executive_breadth(source: str) -> str:
+            return executive_breadth_bullet.sub(
+                lambda match: match.group("bullet") + canonical_metric,
+                source,
+            )
+
+        # The predecessor delta archive is historical evidence. It may contain
+        # a legitimately different previous-run value (e.g. 7/11) and must not
+        # be rewritten to today's live snapshot. Restrict standalone metric
+        # normalization to the current prose after that archived block.
+        delta_archive = re.search(
+            r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*$",
             body,
         )
+        if delta_archive:
+            delta_end = re.search(
+                r"(?im)^[ \t]*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|"
+                r"Belegte Verlierer|Nächste beobachtbare)\b",
+                body[delta_archive.end():],
+            )
+            if delta_end:
+                current_start = delta_archive.end() + delta_end.start()
+                body = (
+                    body[:current_start]
+                    + _rewrite_current_executive_breadth(body[current_start:])
+                )
+            # If the historical archive has no explicit end marker, do not
+            # guess where current prose begins. The canonical summary line
+            # above is still reconciled from the live snapshot.
+        else:
+            body = _rewrite_current_executive_breadth(body)
 
     xlv = number(
         r"(?i)(?:Gesundheit-ETF|XLV)\s*\(XLV\)\s*1M\s*[+-]?[0-9]+(?:[.,][0-9]+)?%?\s*;\s*3M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%",
