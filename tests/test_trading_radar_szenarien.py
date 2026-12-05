@@ -336,3 +336,138 @@ def test_non_eleven_market_breadth_cannot_change_fixed_strategy_denominator():
     assert "Marktbreite muss messbar vorliegen" in result
     assert "Datenlücke: Marktbreite fehlt" in result
     assert "Marktbreite mindestens 7/11" not in result
+
+
+def test_legacy_definition_without_following_boundary_is_removed_from_section_end():
+    report = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+Szenarien-Definition:
+  - Eintrittsbedingung: Marktbreite >= 7/11 UND (Gesundheit-ETF (XLV) 3M-Relative-Stärke > 0.00% ODER Energie-ETF (XLE) 3M-Relative-Stärke > 0.00%)
+  - Aktuelle Indikatoren: Marktbreite 7/11, Gesundheit-ETF (XLV) 3M +8.54 %, Energie-ETF (XLE) 3M -1.21 %
+  - Status: NICHT ERFÜLLT
+2. Thesen-Update
+These.
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Gemeinsamer Datenstichtag: 2026-12-04
+Gesundheit-ETF (XLV) 1M -2.26%; 3M +8.54%
+Energie-ETF (XLE) 1M -0.96%; 3M -1.21%
+5. Technische Kandidaten
+Keine.
+"""
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "Szenarien-Definition:" not in section1
+    assert "Aktuelle Indikatoren: Marktbreite 7/11" not in section1
+    assert section1.count("Basisszenario:") == 1
+    assert section1.count("Positives Alternativszenario:") == 1
+    assert section1.count("Negatives Alternativszenario:") == 1
+    assert "Eintrittsbedingung: Marktbreite mindestens 7/11 und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE)" in section1
+    assert "Indikatoren: Marktbreite 9/11" in section1
+    assert "Status: NICHT ERFÜLLT" in section1
+    assert "Status: TRIGGER AUSGELÖST" in section1
+    assert not validate_scenario_condition_consistency(result)
+
+
+def test_scenario_enrichment_is_idempotent_after_legacy_cleanup():
+    report = _report(breadth_value="9/11", xle_3m="-1.21")
+    first = trading_radar_szenarien_ergänzen(report)
+    second = trading_radar_szenarien_ergänzen(first)
+
+    assert second == first
+
+
+def test_report_gate_rejects_legacy_scenario_definition_even_if_canonical_blocks_exist():
+    report = trading_radar_szenarien_ergänzen(_report(breadth_value="9/11"))
+    report = report.replace(
+        "2. Thesen-Update",
+        "Szenarien-Definition:\n  - Eintrittsbedingung: Marktbreite >= 7/11 ODER Gesundheit-ETF (XLV) 3M-Relative-Stärke > 0.00%\n\n2. Thesen-Update",
+        1,
+    )
+    errors = validate_scenario_condition_consistency(report)
+
+    assert any("Legacy-Block 'Szenarien-Definition'" in item for item in errors), errors
+
+
+
+def test_legacy_definition_without_boundary_preserves_following_executive_fields():
+    report = """1. Trading-Radar
+Indizes/Marktbreite: Quantitative Marktbreite (SMA50): 9/11 Sektor-ETFs.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+Szenarien-Definition:
+  - Eintrittsbedingung: Marktbreite >= 7/11 UND XLV > 0 UND XLE > 0
+  - Aktuelle Indikatoren: Marktbreite 7/11
+  - Status: NICHT ERFÜLLT
+
+Marktregime: Risk-on mit Einschränkungen
+Volatilität VIX: 21.67
+2. Thesen-Update
+These.
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Gemeinsamer Datenstichtag: 2026-12-04
+Gesundheit-ETF (XLV) 1M -2.26%; 3M +8.54%
+Energie-ETF (XLE) 1M -0.96%; 3M -1.21%
+5. Technische Kandidaten
+Keine.
+"""
+    result = trading_radar_szenarien_ergänzen(report)
+    section1 = result.split("2. Thesen-Update", 1)[0]
+
+    assert "Szenarien-Definition:" not in section1
+    assert "Marktregime: Risk-on mit Einschränkungen" in section1
+    assert "Volatilität VIX: 21.67" in section1
+    assert "Indikatoren: Marktbreite 9/11" in section1
+
+
+
+def test_predecessor_delta_market_breadth_is_preserved_while_current_metric_is_reconciled():
+    report = _report(include_breadth=False, breadth_value="9/11").replace(
+        "2. Thesen-Update",
+        "ENTFALLEN AUS DER DELTA-LISTE:\\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n\n"
+        "Stärkste Belege: vorheriger Messwert 7/11 ist historisch.\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update",
+        1,
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+    delta = result.split("ENTFALLEN AUS DER DELTA-LISTE:", 1)[1].split(
+        "Stärkste Belege:", 1
+    )[0]
+    current = result.split("Stärkste Belege:", 1)[1].split(
+        "2. Thesen-Update", 1
+    )[0]
+
+    assert "- Quantitative Marktbreite (SMA50) 7/11" in delta
+    assert "- Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-11-20): 9/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt" in current
+
+
+
+def test_delta_archive_without_end_marker_is_not_rewritten_by_live_snapshot():
+    report = _report(include_breadth=False, breadth_value="9/11").replace(
+        "2. Thesen-Update",
+        "ENTFALLEN AUS DER DELTA-LISTE:\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n\n"
+        "- Quantitative Marktbreite (SMA50) 7/11\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Marktbreite Sektor-ETFs: SMA50: 9/11 von 11 ETFs\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update",
+        1,
+    )
+    result = trading_radar_szenarien_ergänzen(report)
+
+    assert result.count("- Quantitative Marktbreite (SMA50) 7/11") == 2
+    assert "Indikatoren: Marktbreite 9/11" in result
