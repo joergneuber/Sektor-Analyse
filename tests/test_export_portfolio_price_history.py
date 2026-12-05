@@ -208,3 +208,52 @@ def test_read_prices_supports_repeated_parallel_calls_without_open_handles(tmp_p
 
     assert all(len(rows) == 2 for rows, _ in results)
     assert len(opened) == 8
+
+
+def test_export_reports_missing_expected_exchange_sessions(tmp_path):
+    db = tmp_path / "prices.sqlite"
+    _db(db)
+    summary = export(
+        db, _positions(), pd.Timestamp("2026-11-25").date(),
+        pd.Timestamp("2026-11-27").date(), tmp_path / "out",
+    )
+    aaa = next(item for item in summary["coverage"] if item["ticker"] == "AAA.DE")
+    assert aaa["status"] == "BARS_PRESENT_WITH_MISSING_SESSIONS"
+    assert aaa["session_status"] == "MISSING_EXPECTED_SESSIONS"
+    assert aaa["missing_expected_dates"] == ["2026-11-25", "2026-11-27"]
+    assert aaa["expected_sessions_assessed"] is True
+    assert aaa["quality_gate_performed"] is False
+    assert summary["status"] == "EXPORTED_WITH_ISSUES"
+
+
+def test_export_does_not_claim_session_coverage_when_calendar_unknown(tmp_path, monkeypatch):
+    import export_portfolio_price_history as exporter
+    db = tmp_path / "prices.sqlite"
+    _db(db)
+    monkeypatch.setattr(
+        "ohlcv_quality_gate._calendar_sessions", lambda *args: None
+    )
+    summary = export(
+        db, _positions(), pd.Timestamp("2026-11-25").date(),
+        pd.Timestamp("2026-11-27").date(), tmp_path / "out",
+    )
+    aaa = next(item for item in summary["coverage"] if item["ticker"] == "AAA.DE")
+    assert aaa["status"] == "BARS_PRESENT_CALENDAR_UNVERIFIED"
+    assert aaa["missing_expected_dates"] is None
+    assert summary["status"] == "EXPORTED_WITH_ISSUES"
+
+
+def test_export_checks_sessions_only_while_position_was_active(tmp_path):
+    db = tmp_path / "prices.sqlite"
+    _db(db)
+    positions = _positions().copy()
+    positions.loc[positions["Ticker"] == "AAA.DE", "Einstiegsdatum"] = "26.11.2026"
+    summary = export(
+        db, positions, pd.Timestamp("2026-11-25").date(),
+        pd.Timestamp("2026-11-27").date(), tmp_path / "out",
+    )
+    aaa = next(item for item in summary["coverage"] if item["ticker"] == "AAA.DE")
+    assert aaa["expected_session_count"] == 2
+    assert aaa["missing_expected_dates"] == ["2026-11-27"]
+    assert "2026-11-25" not in aaa["missing_expected_dates"]
+    assert aaa["status"] == "BARS_PRESENT_WITH_MISSING_SESSIONS"

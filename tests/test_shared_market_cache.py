@@ -152,3 +152,94 @@ def test_shared_batch_refreshes_lagging_cached_ticker(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
     out = mc.get_yf_histories(["AAPL"])
     assert float(out["AAPL"]["Close"].iloc[-1]) == 104.0
+
+
+
+def test_lsug_market_cache_requests_structural_gate_without_synthetic_lsug_history(monkeypatch):
+    import market_cache as mc
+    import ohlcv_quality_gate as qg
+    from types import SimpleNamespace
+    mc = importlib.reload(mc)
+
+    captured = {}
+    def fake_gate(frame, ticker, **kwargs):
+        captured["ticker"] = ticker
+        captured.update(kwargs)
+        quality = SimpleNamespace(
+            quality_status="INCOMPLETE",
+            reason_codes=("LAST_3_EXPECTED_BARS_INVALID",),
+            to_dict=lambda: {
+                "ticker": ticker, "quality_status": "INCOMPLETE",
+                "reason_codes": ["LAST_3_EXPECTED_BARS_INVALID"],
+            },
+        )
+        return frame, quality
+
+    monkeypatch.setattr(qg, "apply_ohlcv_quality_gate", fake_gate)
+    index = pd.to_datetime(["2026-12-03", "2026-12-04"])
+    frame = pd.DataFrame({
+        "Open": [2.4, 2.4], "High": [2.4, 2.4], "Low": [2.4, 2.4],
+        "Close": [2.4, 2.4], "Volume": [100, 200],
+    }, index=index)
+    checked = mc._quality_checked_frame("LSUG.MI", frame, as_of="2026-12-05T12:00:00Z")
+    assert captured["ticker"] == "LSUG.MI"
+    assert captured["require_structure"] is True
+    assert checked.empty
+    assert checked.attrs["ohlcv_quality"]["quality_status"] == "INCOMPLETE"
+
+
+def test_lsug_get_yf_history_enforces_three_latest_expected_sessions(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+
+    # Synthetic LSUG-only target fixture: two completed sessions, no invented 02.12 bar.
+    frame = pd.DataFrame(
+        {
+            "Open": [2.40, 2.40],
+            "High": [2.40, 2.42],
+            "Low": [2.39, 2.38],
+            "Close": [2.40, 2.42],
+            "Volume": [100.0, 200.0],
+        },
+        index=pd.to_datetime(["2026-12-03", "2026-12-04"]),
+    )
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: frame.copy())
+    original_gate = mc._quality_checked_frame
+
+    def fixed_as_of(ticker, raw, **kwargs):
+        kwargs["as_of"] = pd.Timestamp("2026-12-05T23:59:00Z")
+        return original_gate(ticker, raw, **kwargs)
+
+    monkeypatch.setattr(mc, "_quality_checked_frame", fixed_as_of)
+    checked = mc.get_yf_history("LSUG.MI")
+    quality = checked.attrs.get("ohlcv_quality", {})
+    assert checked.empty
+    assert quality.get("quality_status") == "INCOMPLETE"
+    assert "LAST_3_EXPECTED_BARS_INVALID" in quality.get("reason_codes", [])
+
+
+def test_non_lsug_market_cache_keeps_default_structure_policy(monkeypatch):
+    import market_cache as mc
+    import ohlcv_quality_gate as qg
+    from types import SimpleNamespace
+    mc = importlib.reload(mc)
+
+    captured = {}
+
+    def fake_gate(frame, ticker, **kwargs):
+        captured.update(kwargs)
+        quality = SimpleNamespace(
+            quality_status="PASS",
+            reason_codes=(),
+            to_dict=lambda: {"ticker": ticker, "quality_status": "PASS", "reason_codes": []},
+        )
+        return frame, quality
+
+    monkeypatch.setattr(qg, "apply_ohlcv_quality_gate", fake_gate)
+    frame = pd.DataFrame(
+        {"Open":[10.,11.],"High":[11.,12.],"Low":[9.,10.],"Close":[10.,11.],"Volume":[100.,100.]},
+        index=pd.to_datetime(["2026-12-03","2026-12-04"]),
+    )
+    checked = mc._quality_checked_frame("SYNTH_CTRL_ETC.MI", frame, as_of="2026-12-05T12:00:00Z")
+    assert not checked.empty
+    assert captured["require_structure"] is False
