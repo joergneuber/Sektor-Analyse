@@ -216,6 +216,13 @@ def _quality_checked_frame(
 ) -> pd.DataFrame:
     if frame is None or frame.empty:
         return pd.DataFrame()
+    # For LSUG, callers of this shared market-cache path require all of the
+    # latest three expected exchange sessions to be valid. The general gate
+    # otherwise permits older, isolated exclusions as PASS_WITH_EXCLUSIONS.
+    # Keep this stricter contract ticker-scoped; direct provider consumers
+    # outside market_cache are not covered by this guard.
+    if str(ticker or "").strip().upper() == "LSUG.MI":
+        require_structure = True
     try:
         from ohlcv_quality_gate import apply_ohlcv_quality_gate, _calendar_sessions
         idx = pd.to_datetime(frame.index, errors="coerce")

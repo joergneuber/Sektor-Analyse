@@ -160,17 +160,68 @@ def export(db_path: Path, positions: pd.DataFrame, start: dt.date, end: dt.date,
     for row in price_rows:
         rows_by_ticker.setdefault(row["ticker"], []).append(row)
 
+    # Coverage is calendar-aware: rows in SQLite do not prove that every
+    # expected exchange session is represented. This is deliberately a
+    # session-presence assessment, not an OHLCV quality-gate approval.
+    from ohlcv_quality_gate import _calendar_sessions
+
+    active_intervals: dict[str, set[tuple[dt.date, dt.date]]] = {}
+    for item in selected:
+        if not item["ohlcv_required"]:
+            continue
+        # These fields were serialized by this module as ISO dates; parse
+        # them strictly to avoid dayfirst=True reinterpreting YYYY-MM-DD.
+        interval_start = dt.date.fromisoformat(item["active_from"])
+        interval_end = dt.date.fromisoformat(item["active_to"])
+        if interval_start is not None and interval_end is not None:
+            active_intervals.setdefault(item["ticker"], set()).add((interval_start, interval_end))
+
     coverage = []
     for ticker in required_tickers:
         rows = rows_by_ticker.get(ticker, [])
+        expected_set: set[str] = set()
+        calendar_known = True
+        for interval_start, interval_end in sorted(active_intervals.get(ticker, set())):
+            interval_sessions = _calendar_sessions(
+                ticker, interval_start.isoformat(), interval_end.isoformat()
+            )
+            if interval_sessions is None:
+                calendar_known = False
+                break
+            expected_set.update(interval_sessions)
+        expected_sessions = sorted(expected_set) if calendar_known else None
+        present_dates = {str(row["date"])[:10] for row in rows}
+        if expected_sessions is None:
+            missing_dates = None
+            session_status = "CALENDAR_UNVERIFIED"
+        else:
+            missing_dates = sorted(set(expected_sessions) - present_dates)
+            session_status = (
+                "EXPECTED_SESSIONS_COMPLETE" if not missing_dates
+                else "MISSING_EXPECTED_SESSIONS"
+            )
+        if not rows:
+            status = "NO_BARS_IN_WINDOW"
+        elif session_status == "CALENDAR_UNVERIFIED":
+            status = "BARS_PRESENT_CALENDAR_UNVERIFIED"
+        elif missing_dates:
+            status = "BARS_PRESENT_WITH_MISSING_SESSIONS"
+        else:
+            status = "BARS_PRESENT_EXPECTED_SESSIONS_COMPLETE"
         coverage.append({
             "ticker": ticker,
-            "status": "BARS_PRESENT" if rows else "NO_BARS_IN_WINDOW",
+            "status": status,
+            "session_status": session_status,
             "bar_count": len(rows),
             "first_bar": rows[0]["date"] if rows else None,
             "last_bar": rows[-1]["date"] if rows else None,
-            "missing_expected_dates_not_assessed": True,
-            "quality_gate_not_run": True,
+            "expected_session_count": len(expected_sessions) if expected_sessions is not None else None,
+            "present_expected_session_count": (
+                len(set(expected_sessions) & present_dates) if expected_sessions is not None else None
+            ),
+            "missing_expected_dates": missing_dates,
+            "expected_sessions_assessed": expected_sessions is not None,
+            "quality_gate_performed": False,
         })
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -180,7 +231,9 @@ def export(db_path: Path, positions: pd.DataFrame, start: dt.date, end: dt.date,
     _write_csv(out_dir / "portfolio_instruments_metadata.csv", instruments)
     (out_dir / "portfolio_export_issues.json").write_text(json.dumps(issues, ensure_ascii=False, indent=2), encoding="utf-8")
     summary = {
-        "status": "EXPORTED_WITH_ISSUES" if issues or any(x["status"] != "BARS_PRESENT" for x in coverage) else "EXPORTED",
+        "status": "EXPORTED_WITH_ISSUES" if issues or any(
+            x["status"] not in {"BARS_PRESENT_EXPECTED_SESSIONS_COMPLETE"} for x in coverage
+        ) else "EXPORTED",
         "start_date": start.isoformat(), "end_date": end.isoformat(),
         "position_rows_exported": len(selected),
         "ohlcv_tickers_requested": required_tickers,
@@ -189,6 +242,7 @@ def export(db_path: Path, positions: pd.DataFrame, start: dt.date, end: dt.date,
         "coverage": coverage,
         "calculation_performed": False,
         "quality_gate_performed": False,
+        "expected_session_presence_assessed": True,
         "source_database": db_path.name,
         "source_tables": ["bars", "instruments"],
         "price_fields": ["close", "adj_close"],
