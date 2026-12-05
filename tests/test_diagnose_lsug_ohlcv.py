@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 import requests
+import pytest
 
 import diagnose_lsug_ohlcv as diag
 
@@ -386,3 +387,254 @@ def test_run_does_not_parse_stooq_csv_after_http_failure(tmp_path, monkeypatch):
     assert result["providers"]["stooq_candidate"]["daily_csv_accepted_for_parsing"] is False
     assert result["comparisons"][0]["stooq_candidate"] is None
     assert result["comparisons"][0]["stooq_candidate_valid"] is False
+
+
+def _stooq_response(status=200, content_type="text/csv", http_ok=True):
+    return {
+        "http_status": status,
+        "http_ok": http_ok,
+        "response_headers": {"Content-Type": content_type},
+    }
+
+
+def test_stooq_http_200_html_content_type_is_not_csv():
+    body = b"<!doctype html><html><script>window.__verify('/__verify')</script></html>"
+    result = diag.classify_stooq_csv_response(
+        _stooq_response(content_type="text/html; charset=utf-8"), body
+    )
+    assert result["accepted"] is False
+    assert result["reason"] == "html_or_browser_challenge"
+    assert result["content_type"] == "text/html"
+    assert diag.parse_stooq_csv(body) == {}
+
+
+def test_stooq_browser_verification_body_is_rejected_even_with_csv_content_type():
+    body = (
+        b"<html><body>Browser verification required"
+        b"<script src='/__verify'></script></body></html>"
+    )
+    result = diag.classify_stooq_csv_response(_stooq_response(), body)
+    assert result["accepted"] is False
+    assert result["reason"] == "html_or_browser_challenge"
+    assert diag.parse_stooq_csv(body) == {}
+
+
+def test_stooq_arbitrary_html_is_not_csv():
+    body = b"<html><body>Service temporarily unavailable</body></html>"
+    result = diag.classify_stooq_csv_response(
+        _stooq_response(content_type="text/html"), body
+    )
+    assert result["accepted"] is False
+    assert diag.parse_stooq_csv(body) == {}
+
+
+def test_stooq_valid_csv_requires_csv_content_type_and_valid_header():
+    body = (
+        b"Date,Open,High,Low,Close,Volume\n"
+        b"2026-12-02,2.456,2.500,2.412,2.430,1000\n"
+    )
+    result = diag.classify_stooq_csv_response(_stooq_response(), body)
+    assert result["accepted"] is True
+    assert result["reason"] == "accepted_csv"
+    assert result["body_format"]["row_count"] == 1
+    assert diag.parse_stooq_csv(body)["2026-12-02"]["close"] == "2.430"
+
+
+def test_stooq_html_with_csv_like_fragments_is_not_csv():
+    body = (
+        b"<html><body>Date,Open,High,Low,Close,Volume"
+        b"<div>2026-12-02,2.4,2.5,2.3,2.4,100</div></body></html>"
+    )
+    result = diag.classify_stooq_csv_response(_stooq_response(), body)
+    assert result["accepted"] is False
+    assert result["reason"] == "html_or_browser_challenge"
+
+
+def test_stooq_empty_body_is_rejected():
+    result = diag.classify_stooq_csv_response(_stooq_response(), b"")
+    assert result["accepted"] is False
+    assert result["reason"] == "empty_body"
+    assert diag.parse_stooq_csv(b"") == {}
+
+
+def test_stooq_invalid_header_is_rejected():
+    body = b"Date,Price,Something\n2026-12-02,2.4,x\n"
+    result = diag.classify_stooq_csv_response(_stooq_response(), body)
+    assert result["accepted"] is False
+    assert result["reason"] == "invalid_csv_header"
+    assert diag.parse_stooq_csv(body) == {}
+
+
+def test_stooq_malformed_csv_row_is_rejected():
+    body = (
+        b"Date,Open,High,Low,Close,Volume\n"
+        b"2026-12-02,2.4,2.5,2.3\n"
+    )
+    result = diag.classify_stooq_csv_response(_stooq_response(), body)
+    assert result["accepted"] is False
+    assert result["reason"] == "malformed_csv_row"
+
+
+@pytest.mark.parametrize("status", [403, 429, 500])
+def test_stooq_non_success_http_status_is_rejected(status):
+    body = b"Date,Open,High,Low,Close,Volume\n"
+    result = diag.classify_stooq_csv_response(
+        _stooq_response(status=status, http_ok=False), body
+    )
+    assert result["accepted"] is False
+    assert result["reason"] == "http_not_successful"
+
+
+def test_stooq_transport_error_is_rejected_even_with_csv_fixture():
+    body = b"Date,Open,High,Low,Close,Volume\n"
+    result = diag.classify_stooq_csv_response(
+        {"http_status": None, "http_ok": False, "response_headers": {}}, body
+    )
+    assert result["accepted"] is False
+    assert result["reason"] == "http_not_successful"
+
+
+def test_provider_coverage_is_incomplete_when_no_required_provider_has_usable_bars():
+    comparisons = [
+        {
+            "date": day,
+            "yahoo_repair_false": {"valid": False},
+            "yahoo_repair_true": {"valid": False},
+            "stooq_candidate_valid": False,
+        }
+        for day in diag.TARGET_DATES
+    ]
+    result = diag.assess_provider_coverage(comparisons, stooq_identity_verified=False)
+    assert result["provider_coverage_status"] == "INCOMPLETE"
+    assert result["diagnostic_completeness"] == "INCOMPLETE"
+    assert result["provider_status"]["yahoo_repair_false"]["status"] == "UNAVAILABLE"
+    assert result["provider_status"]["yahoo_repair_true"]["status"] == "UNAVAILABLE"
+    assert result["provider_status"]["stooq"]["status"] == "UNAVAILABLE"
+
+
+def test_provider_coverage_is_partial_when_only_one_required_provider_is_usable():
+    comparisons = [
+        {
+            "date": day,
+            "yahoo_repair_false": {"valid": day != "2026-12-04"},
+            "yahoo_repair_true": {"valid": False},
+            "stooq_candidate_valid": True,
+        }
+        for day in diag.TARGET_DATES
+    ]
+    result = diag.assess_provider_coverage(comparisons, stooq_identity_verified=False)
+    assert result["provider_coverage_status"] == "PARTIAL"
+    assert result["provider_status"]["yahoo_repair_false"]["status"] == "PARTIAL"
+    assert result["provider_status"]["yahoo_repair_true"]["status"] == "UNAVAILABLE"
+    assert result["provider_status"]["stooq"]["status"] == "UNAVAILABLE"
+
+
+def test_provider_coverage_complete_requires_both_providers_all_target_dates():
+    comparisons = [
+        {
+            "date": day,
+            "yahoo_repair_false": {"valid": True},
+            "yahoo_repair_true": {"valid": True},
+            "stooq_candidate_valid": True,
+        }
+        for day in diag.TARGET_DATES
+    ]
+    result = diag.assess_provider_coverage(comparisons, stooq_identity_verified=True)
+    assert result["provider_coverage_status"] == "COMPLETE"
+    assert all(
+        item["status"] == "COMPLETE"
+        for item in result["provider_status"].values()
+    )
+
+
+def test_run_marks_http_200_stooq_html_as_technical_success_but_incomplete(
+    tmp_path, monkeypatch
+):
+    db = tmp_path / "historical.sqlite"
+    make_db(db)
+    out = tmp_path / "out"
+    yahoo = {
+        "library": "yfinance", "library_version": "test",
+        "repair_false": {"status": "returned", "frame": {"rows": []}},
+        "repair_true": {"status": "request_error", "error": "fixture failure"},
+    }
+
+    def fake_capture(session, url, *, params=None, timeout=25, raw_path):
+        raw_path.parent.mkdir(parents=True, exist_ok=True)
+        if "stooq.com/q/d/l/" in url:
+            body, status, ctype, ok = (
+                b"<html><script>verify('/__verify')</script></html>",
+                200, "text/html; charset=utf-8", True,
+            )
+        elif "stooq.com/q/?s=" in url:
+            body, status, ctype, ok = b"<html></html>", 200, "text/html", True
+        else:
+            body, status, ctype, ok = b"fixture", 200, "application/json", True
+        raw_path.write_bytes(body)
+        return {
+            "status": "http_response", "captured_at_utc": "2026-12-05T00:00:00+00:00",
+            "request_url": url, "http_status": status,
+            "response_headers": {"Content-Type": ctype},
+            "body_path": str(raw_path), "body_kind": "http_response_body",
+            "body_is_provider_response": True, "body_size_bytes": len(body),
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+            "body_saved": True, "http_ok": ok, "error": None,
+        }
+
+    monkeypatch.setattr(diag, "capture_response", fake_capture)
+    monkeypatch.setattr(diag, "fetch_yfinance_histories", lambda raw_dir: yahoo)
+    result = diag.run(out, db, timeout=1)
+
+    assert result["technical_execution_status"] == "SUCCESS"
+    assert result["provider_coverage_status"] == "INCOMPLETE"
+    assert result["diagnostic_completeness"] == "INCOMPLETE"
+    assert result["providers"]["stooq_candidate"]["daily_csv_accepted_for_parsing"] is False
+    assert result["providers"]["stooq_candidate"]["daily_csv_classification"]["reason"] == "html_or_browser_challenge"
+    assert all(item["stooq_candidate"] is None for item in result["comparisons"])
+    report = json.loads((out / "lsug_ohlcv_diagnostic.json").read_text())
+    assert report["technical_execution_status"] == "SUCCESS"
+    assert report["provider_coverage_status"] == "INCOMPLETE"
+    manifest = json.loads((out / "sha256_manifest.json").read_text())
+    assert manifest["files"]["lsug_ohlcv_diagnostic.json"]["sha256"] == hashlib.sha256(
+        (out / "lsug_ohlcv_diagnostic.json").read_bytes()
+    ).hexdigest()
+
+
+def test_stooq_content_type_lookup_is_case_insensitive():
+    body = b"Date,Open,High,Low,Close,Volume\n"
+    response = {
+        "http_status": 200,
+        "http_ok": True,
+        "response_headers": {"content-type": "text/csv; charset=utf-8"},
+    }
+    assert diag.classify_stooq_csv_response(response, body)["accepted"] is True
+
+
+def test_stooq_csv_body_with_html_content_type_is_rejected():
+    body = (
+        b"Date,Open,High,Low,Close,Volume\n"
+        b"2026-12-02,2.4,2.5,2.3,2.4,100\n"
+    )
+    result = diag.classify_stooq_csv_response(
+        _stooq_response(content_type="text/html; charset=utf-8"), body
+    )
+    assert result["accepted"] is False
+    assert result["reason"] == "content_type_not_csv"
+
+
+def test_failed_yahoo_repair_check_prevents_full_provider_comparison():
+    comparisons = [
+        {
+            "date": day,
+            "yahoo_repair_false": {"valid": True},
+            "yahoo_repair_true": {"valid": False},
+            "stooq_candidate_valid": True,
+        }
+        for day in diag.TARGET_DATES
+    ]
+    result = diag.assess_provider_coverage(comparisons, stooq_identity_verified=True)
+    assert result["provider_status"]["yahoo_repair_false"]["status"] == "COMPLETE"
+    assert result["provider_status"]["yahoo_repair_true"]["status"] == "UNAVAILABLE"
+    assert result["provider_status"]["stooq"]["status"] == "COMPLETE"
+    assert result["provider_coverage_status"] == "PARTIAL"
+    assert result["diagnostic_completeness"] == "PARTIAL"
