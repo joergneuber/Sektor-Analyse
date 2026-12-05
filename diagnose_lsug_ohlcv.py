@@ -12,6 +12,7 @@ import csv
 import datetime as dt
 import hashlib
 import html
+import io
 import json
 import os
 import sqlite3
@@ -401,23 +402,165 @@ def validate_ohlcv(bar: dict[str, Any] | None) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
-def parse_stooq_csv(body: bytes) -> dict[str, dict[str, Any]]:
-    import csv
-    import io
+STOOQ_CSV_REQUIRED_COLUMNS = ("Date", "Open", "High", "Low", "Close", "Volume")
+STOOQ_CSV_CONTENT_TYPES = {
+    "text/csv",
+    "application/csv",
+    "application/vnd.ms-excel",
+}
 
+
+def inspect_stooq_csv_body(body: bytes) -> dict[str, Any]:
+    """Fail-closed structural check; never treats an HTML challenge as CSV."""
+    if not body or not body.strip():
+        return {"valid": False, "reason": "empty_body", "header": None, "row_count": 0}
     text = body.decode("utf-8-sig", errors="replace")
-    if not text.strip() or text.lower().startswith("no data"):
+    stripped = text.lstrip()
+    lowered = stripped[:512].lower()
+    if (
+        lowered.startswith("<!doctype html")
+        or lowered.startswith("<html")
+        or "<html" in lowered
+        or "<script" in lowered
+        or "/__verify" in lowered
+        or "browser verification" in lowered
+        or "checking your browser" in lowered
+        or "enable javascript" in lowered
+        or "verify you are human" in lowered
+        or "cloudflare" in lowered
+        or ("javascript" in lowered and ("verify" in lowered or "challenge" in lowered))
+    ):
+        return {"valid": False, "reason": "html_or_browser_challenge", "header": None, "row_count": 0}
+    if stripped.lower().startswith("no data"):
+        return {"valid": False, "reason": "provider_no_data", "header": None, "row_count": 0}
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        header = next(reader, None)
+        if header is None:
+            return {"valid": False, "reason": "missing_csv_header", "header": None, "row_count": 0}
+        normalized = [cell.strip() for cell in header]
+        if not set(STOOQ_CSV_REQUIRED_COLUMNS).issubset(normalized):
+            return {
+                "valid": False, "reason": "invalid_csv_header",
+                "header": normalized, "row_count": 0,
+            }
+        expected_width = len(normalized)
+        row_count = 0
+        for row in reader:
+            if not row or all(not cell.strip() for cell in row):
+                continue
+            if len(row) != expected_width:
+                return {
+                    "valid": False, "reason": "malformed_csv_row",
+                    "header": normalized, "row_count": row_count,
+                }
+            row_count += 1
+        return {
+            "valid": True, "reason": "valid_csv_structure",
+            "header": normalized, "row_count": row_count,
+        }
+    except (csv.Error, StopIteration, UnicodeError):
+        return {"valid": False, "reason": "csv_parse_error", "header": None, "row_count": 0}
+
+
+def classify_stooq_csv_response(response: dict[str, Any], body: bytes) -> dict[str, Any]:
+    """A successful HTTP code alone is never sufficient to accept a Stooq CSV."""
+    status = response.get("http_status")
+    headers = response.get("response_headers") or {}
+    content_type_value = next(
+        (value for key, value in headers.items() if str(key).lower() == "content-type"),
+        "",
+    )
+    content_type = str(content_type_value).split(";", 1)[0].strip().lower()
+    body_check = inspect_stooq_csv_body(body)
+    if not response.get("http_ok", False) or not isinstance(status, int) or not 200 <= status < 300:
+        reason = "http_not_successful"
+        accepted = False
+    elif not body_check["valid"]:
+        reason = body_check["reason"]
+        accepted = False
+    elif content_type not in STOOQ_CSV_CONTENT_TYPES:
+        reason = "content_type_not_csv"
+        accepted = False
+    else:
+        reason = "accepted_csv"
+        accepted = True
+    return {
+        "accepted": accepted,
+        "reason": reason,
+        "http_status": status,
+        "content_type": content_type or None,
+        "body_format": body_check,
+    }
+
+
+def parse_stooq_csv(body: bytes) -> dict[str, dict[str, Any]]:
+    """Parse only structurally valid Stooq CSV; invalid bodies produce no bars."""
+    check = inspect_stooq_csv_body(body)
+    if not check["valid"]:
         return {}
     output: dict[str, dict[str, Any]] = {}
-    for row in csv.DictReader(io.StringIO(text)):
+    reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig", errors="strict")))
+    for row in reader:
         day = str(row.get("Date", ""))[:10]
-        if day:
-            output[day] = {
-                "open": row.get("Open"), "high": row.get("High"),
-                "low": row.get("Low"), "close": row.get("Close"),
-                "volume": row.get("Volume"),
-            }
+        try:
+            dt.date.fromisoformat(day)
+        except (TypeError, ValueError):
+            return {}
+        output[day] = {
+            "open": row.get("Open"), "high": row.get("High"),
+            "low": row.get("Low"), "close": row.get("Close"),
+            "volume": row.get("Volume"),
+        }
     return output
+
+
+def assess_provider_coverage(
+    comparisons: list[dict[str, Any]],
+    stooq_identity_verified: bool,
+) -> dict[str, Any]:
+    """Measure all mandatory provider checks; HTTP success alone never counts."""
+    check_dates: dict[str, list[str]] = {
+        "yahoo_repair_false": [],
+        "yahoo_repair_true": [],
+        "stooq": [],
+    }
+    for item in comparisons:
+        day = item["date"]
+        for key in ("yahoo_repair_false", "yahoo_repair_true"):
+            if bool((item.get(key) or {}).get("valid")):
+                check_dates[key].append(day)
+        if stooq_identity_verified and item.get("stooq_candidate_valid"):
+            check_dates["stooq"].append(day)
+
+    check_status = {}
+    for name, dates in check_dates.items():
+        missing = [day for day in TARGET_DATES if day not in dates]
+        status = "COMPLETE" if not missing else ("PARTIAL" if dates else "UNAVAILABLE")
+        check_status[name] = {
+            "status": status,
+            "usable_target_dates": dates,
+            "missing_target_dates": missing,
+            "usable_date_count": len(dates),
+        }
+
+    all_complete = all(item["status"] == "COMPLETE" for item in check_status.values())
+    any_usable = any(item["usable_date_count"] for item in check_status.values())
+    overall = "COMPLETE" if all_complete else ("PARTIAL" if any_usable else "INCOMPLETE")
+    return {
+        "required_provider_checks": [
+            "yahoo_repair_false", "yahoo_repair_true", "stooq"
+        ],
+        "provider_status": check_status,
+        "provider_coverage_status": overall,
+        "diagnostic_completeness": overall,
+        "coverage_rule": (
+            "COMPLETE requires complete valid OHLCV coverage for all target dates "
+            "from Yahoo repair=False, Yahoo repair=True and the identity-verified "
+            "Stooq candidate; PARTIAL requires at least one usable provider-check/"
+            "date observation; otherwise INCOMPLETE."
+        ),
+    }
 
 
 def identity_verified_from_stooq_page(body: bytes) -> bool:
@@ -595,14 +738,17 @@ def run(output_dir: Path, db_path: Path, timeout: int = 25) -> dict[str, Any]:
         stooq_quote.get("http_ok", False)
         and identity_verified_from_stooq_page(quote_body)
     )
+    stooq_body = (raw_dir / "stooq_candidate_daily.csv").read_bytes()
+    stooq_csv_classification = classify_stooq_csv_response(stooq_csv, stooq_body)
     stooq_bars = (
-        parse_stooq_csv((raw_dir / "stooq_candidate_daily.csv").read_bytes())
-        if stooq_csv.get("http_ok", False) else {}
+        parse_stooq_csv(stooq_body)
+        if stooq_csv_classification["accepted"] else {}
     )
     write_json(raw_dir / "stooq_metadata.json", {
         "candidate_symbol": STOOQ_CANDIDATE,
         "quote_page": stooq_quote,
         "daily_csv": stooq_csv,
+        "daily_csv_classification": stooq_csv_classification,
         "identity_verification": (
             "VERIFIED_BY_ISIN_AND_VENUE_IN_STOOQ_PAGE"
             if stooq_identity_verified else
@@ -644,9 +790,14 @@ def run(output_dir: Path, db_path: Path, timeout: int = 25) -> dict[str, Any]:
     comparisons = classify_evidence(
         database["target_date_bars"], yahoo, stooq_bars, stooq_identity_verified
     )
+    provider_coverage = assess_provider_coverage(comparisons, stooq_identity_verified)
     result = {
         "diagnostic": "LSUG.MI_read_only_provider_forensics",
         "created_at_utc": utc_now(),
+        "technical_execution_status": "RUNNING",
+        "provider_coverage_status": provider_coverage["provider_coverage_status"],
+        "diagnostic_completeness": provider_coverage["diagnostic_completeness"],
+        "provider_coverage": provider_coverage,
         "scope": {
             "ticker": TICKER, "isin": ISIN, "target_dates": list(TARGET_DATES),
             "no_other_tickers_examined": True,
@@ -660,7 +811,8 @@ def run(output_dir: Path, db_path: Path, timeout: int = 25) -> dict[str, Any]:
                 "identity_verified": stooq_identity_verified,
                 "quote_page": stooq_quote,
                 "daily_csv": stooq_csv,
-                "daily_csv_accepted_for_parsing": bool(stooq_csv.get("http_ok", False)),
+                "daily_csv_accepted_for_parsing": stooq_csv_classification["accepted"],
+                "daily_csv_classification": stooq_csv_classification,
             },
             "borsa_italiana_official": borsa,
             "wisdomtree_instrument_listing": wisdomtree,
@@ -704,6 +856,21 @@ def run(output_dir: Path, db_path: Path, timeout: int = 25) -> dict[str, Any]:
         f"- Datenbank unverändert: {database['source_unchanged']}",
         f"- Datenbank-Instrumentenidentität: {database['instrument_identity']['status']}",
         f"- Datenbank-SHA-256: {database['file_before']['sha256_before']}",
+        f"- Technische Ausführung: {result['technical_execution_status']}",
+        f"- Providerabdeckung: {result['provider_coverage_status']}",
+        f"- Diagnostische Vollständigkeit: {result['diagnostic_completeness']}",
+        "", "## Pflichtprovider-Abdeckung", "",
+        "| Provider | Status | Verwertbare Zieltage | Fehlende Zieltage |",
+        "|---|---|---|---|",
+        *[
+            f"| {name} | {entry['status']} | "
+            f"{', '.join(entry['usable_target_dates']) or '—'} | "
+            f"{', '.join(entry['missing_target_dates']) or '—'} |"
+            for name, entry in provider_coverage["provider_status"].items()
+        ],
+        f"- Stooq-CSV-Klassifikation: {stooq_csv_classification['reason']}",
+        f"- Stooq-Content-Type: {stooq_csv_classification['content_type'] or 'nicht angegeben'}",
+        f"- Stooq-CSV zum Parsing freigegeben: {stooq_csv_classification['accepted']}",
         f"- Stooq-Symbolidentität `lsug.it`: {'VERIFIZIERT' if stooq_identity_verified else 'NICHT VERIFIZIERT'}",
         "", "## Gespeicherte Datenbank-Bars", "",
         "| Datum | Open | High | Low | Close | Volume | Source |",
@@ -763,6 +930,28 @@ def run(output_dir: Path, db_path: Path, timeout: int = 25) -> dict[str, Any]:
         raise RuntimeError("SQLite-Quelldatei wurde waehrend der Diagnose veraendert")
     if database["integrity_check"] != "ok":
         raise RuntimeError(f"SQLite quick_check fehlgeschlagen: {database['integrity_check']}")
+
+    # Publish SUCCESS only after every evidence artifact exists and DB checks pass.
+    result["technical_execution_status"] = "SUCCESS"
+    write_json(output_dir / "lsug_ohlcv_diagnostic.json", result)
+    report_path = output_dir / "lsug_ohlcv_diagnostic.md"
+    report_text = report_path.read_text(encoding="utf-8")
+    report_path.write_text(
+        report_text.replace("- Technische Ausführung: RUNNING",
+                            "- Technische Ausführung: SUCCESS"),
+        encoding="utf-8",
+    )
+    final_manifest = {}
+    for file in sorted(output_dir.rglob("*")):
+        if file.is_file() and file.name != "sha256_manifest.json":
+            final_manifest[str(file.relative_to(output_dir))] = {
+                "size_bytes": file.stat().st_size,
+                "sha256": sha256_file(file),
+            }
+    write_json(output_dir / "sha256_manifest.json", {
+        "created_at_utc": utc_now(),
+        "files": final_manifest,
+    })
     return result
 
 
@@ -777,9 +966,10 @@ def main() -> int:
     args = parser.parse_args()
     result = run(args.output_dir, args.db, timeout=args.timeout)
     print(
-        "LSUG_DIAGNOSTIC=PASS "
+        "LSUG_DIAGNOSTIC=TECHNICAL_SUCCESS "
+        f"| provider_coverage={result['provider_coverage_status']} "
         f"| database_unchanged={result['database']['source_unchanged']} "
-        f"| stooq_identity_verified={result['providers']['stooq_candidate']['identity_verified']} "
+        f"| stooq_csv_accepted={result['providers']['stooq_candidate']['daily_csv_accepted_for_parsing']} "
         f"| dates={len(result['comparisons'])}"
     )
     return 0
