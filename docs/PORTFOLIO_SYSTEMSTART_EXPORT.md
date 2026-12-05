@@ -13,7 +13,7 @@ Die Positionsdaten werden ausschließlich aus dem produktiven Google-Drive-Maste
 
 ## Ausführung
 
-1. Die vier Dateien aus diesem Änderungspaket in die angegebenen Repository-Pfade übernehmen.
+1. Die Dateien aus diesem Änderungspaket in die angegebenen Repository-Pfade übernehmen.
 2. Die Änderungen selbst auf GitHub hochladen (der Assistent nimmt keine GitHub-Schreibaktionen vor).
 3. In GitHub unter **Actions** den Workflow **Portfolio Systemstart – historische Kursdaten exportieren** auswählen.
 4. `Run workflow` mit den Standarddaten `2026-08-07` und `2026-11-26` starten.
@@ -25,7 +25,7 @@ Der Workflow benötigt das bereits im Projekt verwendete Repository-Secret `GDRI
 
 - `portfolio_positions.csv`: relevante offene und geschlossene Positionsdatensätze einschließlich OS-Feldern. EUNL bleibt enthalten, wenn es tatsächlich gehalten wird.
 - `portfolio_historical_prices.csv`: alle in SQLite vorhandenen täglichen OHLCV-Bars für relevante Aktien/ETFs und EUNL, einschließlich `close`, `adj_close` und `bars.source`.
-- `portfolio_instrument_coverage.csv`: Anzahl und Zeitraum der exportierten Bars pro Ticker.
+- `portfolio_instrument_coverage.csv`: Anzahl und Zeitraum der exportierten Bars pro Ticker sowie erwartete Handelssitzungen, fehlende erwartete Daten und Kalenderprüfstatus. `BARS_PRESENT` wird nicht mehr als pauschaler Vollständigkeitsnachweis verwendet.
 - `portfolio_instruments_metadata.csv`: SQLite-Instrument-Metadaten.
 - `portfolio_export_issues.json`: fehlerhafte oder widersprüchliche Positionszeilen.
 - `portfolio_export_summary.json`: Umfang, Status und ausdrückliche Grenzen des Exports.
@@ -38,7 +38,7 @@ Der Workflow benötigt das bereits im Projekt verwendete Repository-Secret `GDRI
 - Geschlossene Positionen nach dem Systemstart bleiben bis zum tatsächlichen Ausstieg enthalten.
 - EUNL wird als echte Position genau einmal exportiert, wenn es tatsächlich gehalten wird. Ist es nicht gehalten, wird nur eine Benchmark-Marktpreisreihe angefordert; daraus entsteht keine synthetische Portfolio-Position.
 - Optionsscheine werden anhand `Produkt_Typ` oder `OS_WKN` erkannt. Für sie werden keine Basiswert-OHLCV-Daten als Optionsscheinrendite verwendet. Ihre eigenen OS-Kurse bleiben in `portfolio_positions.csv`.
-- Der Exporter berechnet ausdrücklich **keine Rendite** und führt ausdrücklich **keinen Quality Gate** aus. Er markiert daher, dass die Vollständigkeit erwarteter Handelstage noch nicht bewertet wurde. Fehlende Daten werden nicht ergänzt oder geschätzt.
+- Der Exporter berechnet ausdrücklich **keine Rendite** und führt ausdrücklich **keinen OHLCV-Quality-Gate** aus. Er prüft aber die reine Sitzungsvollständigkeit anhand des Börsenkalenders. Fehlende erwartete Handelstage werden einzeln ausgewiesen; ein unbekannter Kalender wird als `CALENDAR_UNVERIFIED` markiert. Diese Kalenderprüfung ist keine Qualitätsfreigabe. Fehlende Daten werden nicht ergänzt oder geschätzt.
 - `Close` und `Adj Close` werden getrennt ausgegeben. Es werden keine Dividenden-, Währungs- oder sonstigen Anpassungsannahmen getroffen.
 
 ## Nachgelagerte Auswertung
