@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install "pandas<3.1" exchange-calendars yfinance requests pytest
+          python -m pip install "pandas<3.1" exchange-calendars yfinance scikit-learn requests pytest
 
       - name: LSUG-Diagnose und Regressionstest prüfen
         run: |
