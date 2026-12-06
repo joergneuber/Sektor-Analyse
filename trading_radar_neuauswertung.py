@@ -61,6 +61,11 @@ MARKT-FIRST-ABNAHME:
   "Bestätigungstrigger:", "Invalidierungstrigger:", "Konfidenz:" und "Status:" ausgeben.
   Jedes Feld muss pro These konkret und nichtleer sein; Erwähnungen außerhalb des Datensatzes
   zählen nicht. Fehlende Evidenz und bedingte Trigger ausdrücklich benennen.
+  Im lesbaren Abschnitt genau eine Identitätszeile je These verwenden: "Thesis ID: <id>".
+  Dieselbe ID nicht nochmals als "Thesen-ID" oder in einem zweiten Kurzdatensatz wiederholen.
+  Status, Version und Alternative stehen im selben Datensatz; das strukturierte JSON folgt
+  einmalig am Ende des Abschnitts. Der deterministische Register-Nachweis wird vom Programm
+  ergänzt und darf nicht als weiterer Thesen-Datensatz formatiert werden.
 - Abschnitt 1 muss Basisszenario, positives Alternativszenario und negatives Alternativszenario
   getrennt ausweisen. Jedes Szenario benötigt Eintrittsbedingung, Bestätigungstrigger,
   Invalidierungstrigger, Zeithorizont, relevante Indikatoren und Konsequenz für die
@@ -166,9 +171,16 @@ AUSGABE mit genau diesen acht Ueberschriften:
 5 · Technische Kandidaten — Asset/Ticker, Richtung, Bestaetigung, Trigger, Stop,
    TP1/TP2, CRV, Datenstand, Gegenargumente, Regelstatus. Fehlendes FEHLT.
 6 · Portfolio & Risiko — Quellpositionen, Stops/TPs/Status unveraendert, These- und
-   Ereigniswirkung, Konzentration/Korrelation nur wenn Daten vorliegen.
+   Ereigniswirkung, Konzentration/Korrelation nur wenn Daten vorliegen. Stop-Abstand und
+   Stop-Naehe nur behaupten, wenn der konkrete Stopwert und der dazugehoerige Kurs aus
+   derselben Positionsquelle belegt sind; Verlustprozente oder allgemeine Markttexte sind
+   kein Nachweis fuer "enge Stopps" oder einen unmittelbar bevorstehenden Stop-Ausloeser.
 7 · MSCI-Vergleich — vorhandene Benchmark-Quelle, gleicher Zeitraum, Portfolio- und
    durchschnittliche System-Performance trennen; Prozentpunkte nur aus Berechnungen.
+   Benchmark-Start und Bewertungsstichtag/Ende explizit als ISO-Daten nennen; die Anzahl
+   berechneter, ausgeschlossener und außerhalb des Zeitraums liegender Benchmark-Trades
+   getrennt ausweisen. Die Benchmark-Stichprobe nicht mit der gesamten Portfolio-
+   Performance-Datenbasis gleichsetzen; geschlossene Trades enden am individuellen Exit-Tag.
 8 · Daten-/Pruefanhang — Quellen/Datenstaende, Luecken/Konflikte, Validierung/Laufdetails.
    OHLCV-Qualitaet mit vier disjunkten Klassen VALID/MISSING/STALE/INVALID ausweisen;
    die Summe muss der Symbolmenge entsprechen. Commit-SHA, Workflow-Run-ID, Datei-/Eingabe-
@@ -385,7 +397,7 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
 
     id_pattern = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+){2,})(?![A-Za-z0-9])")
     explicit_id_pattern = re.compile(
-        r"(?i)\b(?:Thesen-ID|thesis_id)\s*[:=]\s*([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)"
+        r"(?i)\b(?:Thesis[ \t]+ID|Thesen-ID|thesis_id)\s*[:=]\s*([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)"
     )
 
     compact_record_id_pattern = re.compile(
@@ -601,6 +613,118 @@ def validate_radar_report(report: str) -> list[str]:
         errors.append(str(exc))
     return errors
 
+def _collapse_exact_thesis_identity_echoes(report: str) -> str:
+    """Remove a repeated identity-only echo inside one otherwise complete thesis record.
+
+    Gemini occasionally renders a complete ``Thesis ID`` header and then repeats
+    the same stable ID with only already-identical Alternative/Status fields.
+    That is one record, not two. Collapse only this provable echo; any differing
+    value or additional prose is retained so the strict validators fail closed.
+    """
+    text = str(report or "")
+    section2 = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*$", text
+    )
+    section3 = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar[^\r\n]*$", text
+    )
+    if not section2 or not section3 or section2.start() >= section3.start():
+        return text
+    body_start, body_end = section2.end(), section3.start()
+    original_body = text[body_start:body_end]
+    evidence = re.search(r"(?im)^[ \t]*THESENREGISTER-(?:VERGLEICH|GRUND)\s*:", original_body)
+    content_body = original_body[:evidence.start()] if evidence else original_body
+    compact = re.search(r"(?im)^[ \t]*Thesenregister\s*[–-]\s*kompakte Übersicht\s*:", content_body)
+    fence = re.search(r"(?m)^```", content_body)
+    boundaries = [match.start() for match in (compact, fence) if match]
+    primary_end = min(boundaries) if boundaries else len(content_body)
+    primary = content_body[:primary_end]
+    preserved_suffix = content_body[primary_end:] + (original_body[evidence.start():] if evidence else "")
+
+    marker_re = re.compile(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?"
+        r"(?:Thesis[ \t]+ID|Thesen-ID|These-ID|Thesis-ID|thesis_id)"
+        r"(?:\*\*|__)?[ \t]*:[ \t]*(?P<identity>[^\r\n]+)$"
+    )
+    markers = list(marker_re.finditer(primary))
+    if len(markers) < 2:
+        return text
+
+    def canonical_id(raw: str) -> str:
+        return raw.split("|", 1)[0].split("(", 1)[0].strip().strip("`* ")
+
+    def field_map(source: str) -> dict[str, str] | None:
+        found: dict[str, str] = {}
+        for line in source.splitlines():
+            for match in re.finditer(
+                r"(?i)(?:^|\|)[ \t]*(Alternative(?:szenario)?|Status|Version|Konfidenz)"
+                r"[ \t]*:?[ \t]+([^|\r\n]+)", line,
+            ):
+                key = match.group(1).casefold()
+                value = re.sub(r"\s+", " ", match.group(2)).strip().strip(".*` ").casefold()
+                if not value:
+                    continue
+                # Conflicting repetitions make the preceding record ambiguous.
+                # Never use the last occurrence as authority: doing so could
+                # erase a distinct duplicate-ID record during echo cleanup.
+                if key in found and found[key] != value:
+                    return None
+                found[key] = value
+        return found
+
+    removals: list[tuple[int, int]] = []
+    for index, marker in enumerate(markers):
+        identity = canonical_id(marker.group("identity"))
+        earlier = [item for item in markers[:index] if canonical_id(item.group("identity")) == identity]
+        if not identity or not earlier:
+            continue
+        block_end = markers[index + 1].start() if index + 1 < len(markers) else len(primary)
+        echo = primary[marker.end():block_end]
+        echo_fields: list[tuple[str, str]] = []
+        safe = True
+        for line in echo.splitlines():
+            if not line.strip():
+                continue
+            match = re.match(
+                r"^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?"
+                r"(Alternative(?:szenario)?|Status|Version|Konfidenz)"
+                r"(?:\*\*|__)?[ \t]*:?[ \t]+([^\r\n]+?)\s*$", line, re.I,
+            )
+            if not match:
+                safe = False
+                break
+            echo_fields.append((match.group(1).casefold(), re.sub(r"\s+", " ", match.group(2)).strip().strip(".*` ").casefold()))
+        # Compare against the immediately preceding record for THIS identity.
+        # A section-wide field map can accidentally borrow the last Alternative /
+        # Status / Version from an unrelated thesis and erase a conflicting
+        # duplicate-ID record. Bound the reference fields to the prior matching
+        # identity block so only a provable echo is collapsed.
+        previous_marker = earlier[-1]
+        previous_index = markers.index(previous_marker)
+        previous_block_end = (
+            markers[previous_index + 1].start()
+            if previous_index + 1 < len(markers)
+            else marker.start()
+        )
+        prior_record = primary[previous_marker.start():previous_block_end]
+        prior_fields = field_map(prior_record)
+        if prior_fields is None or not echo_fields or not safe or any(
+            key not in prior_fields or prior_fields[key] != value
+            for key, value in echo_fields
+        ):
+            continue
+        removals.append((marker.start(), block_end))
+
+    if not removals:
+        return text
+    # Right-to-left edits preserve all offsets and leave the structured JSON and
+    # register evidence untouched.
+    for start, end in reversed(removals):
+        primary = primary[:start] + primary[end:]
+    new_body = primary + preserved_suffix
+    return text[:body_start] + new_body + text[body_end:]
+
+
 def normalize_market_first_report_structure(report: str) -> str:
     """Add explicit labels only when the report already contains the supporting evidence.
 
@@ -608,7 +732,7 @@ def normalize_market_first_report_structure(report: str) -> str:
     It also expands an explicit zero-candidate statement into the required four
     empty groups; it never reclassifies or discards a candidate record.
     """
-    text = str(report or "")
+    text = _collapse_exact_thesis_identity_echoes(str(report or ""))
 
     # A structured thesis payload is the authoritative source for thesis fields.
     # Gemini can omit a field from the readable primary record while still
@@ -641,7 +765,7 @@ def normalize_market_first_report_structure(report: str) -> str:
                 r"These-Name\s+nicht\s+aufgeloest\s*\(ID\)|"
                 r"Name\s+nicht\s+aufgelöst\s*\(ID\)|"
                 r"Name\s+nicht\s+aufgeloest\s*\(ID\)|"
-                r"Thesen-ID|These-ID|Thesis-ID|thesis_id)"
+                r"Thesis[ \t]+ID|Thesen-ID|These-ID|Thesis-ID|thesis_id)"
                 r"(?:\*\*|__)?\s*:\s*(?P<thesis_id>[^\r\n]+)"
             )
             id_markers = list(id_pattern.finditer(primary_body))
@@ -961,18 +1085,22 @@ def audit_market_first_content(report: str) -> list[str]:
     market = body_for("trading-radar")
     rotation = body_for("assetklassenvergleich")
     thesis_full = body_for("thesen-update")
-    thesis = thesis_full
+    evidence_marker = re.search(
+        r"(?im)^[ \t]*THESENREGISTER-(?:VERGLEICH|GRUND)\s*:", thesis_full
+    )
+    thesis_content = thesis_full[:evidence_marker.start()] if evidence_marker else thesis_full
+    thesis = thesis_content
     compact_register_body = ""
     # The compact register is not a primary prose record. It may be used only
     # as a strict structured fallback when the deterministic persisted register
     # comparison is PASS and every required field is explicitly present.
     compact_register = re.search(
         r"(?im)^[ \t]*Thesenregister\s*[–-]\s*kompakte Übersicht\s*:",
-        thesis_full,
+        thesis_content,
     )
     if compact_register:
-        compact_register_body = thesis_full[compact_register.start():]
-        thesis = thesis_full[:compact_register.start()]
+        compact_register_body = thesis_content[compact_register.start():]
+        thesis = thesis_content[:compact_register.start()]
     candidates = body_for("technische kandidaten")
     if not market:
         errors.append("MARKT-FIRST: Marktregime-Abschnitt fehlt")
@@ -1089,7 +1217,7 @@ def audit_market_first_content(report: str) -> list[str]:
                 r"These-Name\s+nicht\s+aufgeloest\s*\(ID\)|"
                 r"Name\s+nicht\s+aufgelöst\s*\(ID\)|"
                 r"Name\s+nicht\s+aufgeloest\s*\(ID\)|"
-                r"Thesen-ID|These-ID|Thesis-ID|thesis_id)"
+                r"Thesis[ \t]+ID|Thesen-ID|These-ID|Thesis-ID|thesis_id)"
                 r"(?:\*\*|__)?\s*:",
                 thesis,
             )

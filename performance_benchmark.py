@@ -393,7 +393,11 @@ def _load_positions():
 
 def calculate_benchmark():
     df = _load_positions()
-    valuation_date = max(dt.datetime.now().date(), STICHTAG)
+    report_date = dt.datetime.now().date()
+    # Der Berichtstag ist der dynamische Bewertungsstichtag, sobald der
+    # fest definierte Systemstart erreicht ist. Vor dem Systemstart bleibt
+    # der Bewertungsstichtag auf dem Startdatum begrenzt.
+    valuation_date = max(report_date, STICHTAG)
     empty_history = pd.Series(dtype=float)
     expected = []
     benchmark_rows = []
@@ -461,16 +465,21 @@ def calculate_benchmark():
 
     eligible_tickers = sorted({x["ticker"] for x in expected if not x["reasons"] and x["ticker"]})
     histories = {}
-    if eligible_tickers:
-        for ticker in sorted(set(eligible_tickers) | {BENCHMARK_TICKER}):
-            try:
-                histories[ticker] = _download_close(
-                    ticker, STICHTAG - dt.timedelta(days=5), valuation_date
-                )
-            except Exception as exc:
-                print(f"WARNUNG: Benchmark-Kursdaten für {ticker} nicht ladbar: {exc}")
-                histories[ticker] = empty_history.copy()
+    # EUNL.DE wird immer geladen, damit der tatsächlich letzte verfügbare
+    # Benchmark-Schlusskurs auch dann ausgewiesen werden kann, wenn keine
+    # Systemposition für den Tradevergleich qualifiziert ist.
+    for ticker in sorted(set(eligible_tickers) | {BENCHMARK_TICKER}):
+        try:
+            histories[ticker] = _download_close(
+                ticker, STICHTAG - dt.timedelta(days=5), valuation_date
+            )
+        except Exception as exc:
+            print(f"WARNUNG: Benchmark-Kursdaten für {ticker} nicht ladbar: {exc}")
+            histories[ticker] = empty_history.copy()
     benchmark_hist = histories.get(BENCHMARK_TICKER, empty_history)
+    _, benchmark_last_close_date = _price_on_or_before(
+        benchmark_hist, valuation_date
+    )
 
     missing_start, missing_end, missing_bench_start, missing_bench_end = [], [], [], []
     trade_results = []
@@ -604,9 +613,14 @@ def calculate_benchmark():
 
     lines = [
         "LIVE-BENCHMARK vs. MSCI WORLD", "=" * 60,
+        f"Berichtstag: {report_date.isoformat()}",
         f"Bewertungsstichtag: {valuation_date.isoformat()}",
+        f"Letzter verfügbarer Börsenschluss (EUNL.DE): "
+        f"{benchmark_last_close_date.isoformat() if benchmark_last_close_date else 'NICHT VERFÜGBAR'}",
         f"Start der Systemrechnung / Trading-Engine: {STICHTAG.strftime('%d.%m.%Y')}",
         f"Benchmark-Start: {STICHTAG.isoformat()}",
+        f"Benchmark-Ende: {valuation_date.isoformat()}",
+        f"Benchmark-Zeitraum: {STICHTAG.isoformat()} bis {valuation_date.isoformat()}",
         f"Benchmark: {BENCHMARK_NAME} | Ticker: {BENCHMARK_TICKER}",
         "Methode: gleichgewichteter Trade-/Signalvergleich; arithmetischer Mittelwert der Einzelrenditen; kein Backtest.",
         "EUNL.DE selbst ist aus dem Systemkorb ausgeschlossen, damit der Benchmark nicht mit sich selbst verglichen wird.",
@@ -620,7 +634,7 @@ def calculate_benchmark():
         "", "AKTUELLER OFFENER KORB", "-" * 60,
         f"Ø Performance aktuell offener Positionen (ohne EUNL.DE): {_fmt(open_avg)}",
         f"Anzahl berücksichtigter offener Positionen: {len(offene)}",
-        "", "LIVE-SYSTEM SEIT 07.08.2026", "-" * 60,
+        "", f"LIVE-SYSTEM SEIT {STICHTAG.strftime('%d.%m.%Y')} BIS {valuation_date.strftime('%d.%m.%Y')}", "-" * 60,
         f"Ø System-Performance: {_fmt(system_avg)}",
         f"Ø MSCI-World-Performance im jeweils gleichen Zeitraum: {_fmt(benchmark_avg)}",
         f"Out-/Underperformance: {_fmt(delta_avg)}",
@@ -712,7 +726,11 @@ def calculate_benchmark():
         "missing_system_end_prices": list(missing_end),
         "missing_benchmark_start_prices": list(missing_bench_start),
         "missing_benchmark_end_prices": list(missing_bench_end),
+        "report_date": report_date.isoformat(),
         "valuation_date": valuation_date.isoformat(),
+        "benchmark_last_close_date": (
+            benchmark_last_close_date.isoformat() if benchmark_last_close_date else None
+        ),
         "open_count": len(offene), "trade_count": calculated_count,
         "open_avg": open_avg, "system_avg": system_avg,
         "benchmark_avg": benchmark_avg, "delta": delta_avg,

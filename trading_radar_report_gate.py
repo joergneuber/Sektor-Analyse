@@ -1043,10 +1043,52 @@ def _us10y_provenance_fields(line: str):
 
 
 def _treasury_observation_has_complete_provenance(line: str) -> bool:
-    """Require concrete, complete provenance values on the same observation line."""
-    if "MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR" in line:
-        return False
+    """Require concrete, complete provenance values on the same observation line.
+
+    A report may append a diagnostic note after an already complete local
+    observation (for example, because other Treasury metrics share the same
+    macro sentence). That note must not invalidate the individually scoped
+    DGS10 observation. A conflict marker inside an actual provenance value
+    remains fatal.
+    """
     extracted, conflicting_fields = _us10y_provenance_fields(line)
+    if conflicting_fields == {"FOREIGN_CONTEXT"}:
+        # Gemini sometimes repeats the exact observation date immediately
+        # after a complete local provenance annotation: ``(Datenstand
+        # 2026-12-03)``. Find the exact observation (a report line may contain
+        # both live ^TNX and macro DGS10) and remove only that redundant note.
+        for label_match in _US10Y_EXPLICIT_LABEL_RE.finditer(line):
+            value_match = _US10Y_VALUE_AFTER_LABEL_RE.match(
+                line[label_match.end():label_match.end() + 100]
+            )
+            if not value_match:
+                continue
+            cursor = label_match.end() + value_match.end()
+            while cursor < len(line) and line[cursor].isspace():
+                cursor += 1
+            if cursor >= len(line) or line[cursor] != "(":
+                continue
+            depth = 0
+            annotation_end = None
+            for position in range(cursor, len(line)):
+                if line[position] == "(":
+                    depth += 1
+                elif line[position] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        annotation_end = position
+                        break
+            if annotation_end is None:
+                continue
+            suffix = line[annotation_end + 1:]
+            repeated_date = re.match(
+                r"\s*\(\s*(?:Datenstand|Datenstichtag|Beobachtungsdatum)\s*:?\s*"
+                r"(?P<date>\d{4}-\d{2}-\d{2})\s*\)", suffix, re.I
+            )
+            if repeated_date and extracted.get("observed") == repeated_date.group("date"):
+                cleaned = line[:annotation_end + 1] + suffix[repeated_date.end():]
+                extracted, conflicting_fields = _us10y_provenance_fields(cleaned)
+                break
     if conflicting_fields:
         return False
 
@@ -1061,6 +1103,11 @@ def _treasury_observation_has_complete_provenance(line: str) -> bool:
         r"MEHRFACH\s+WIDERSPRÜCHLICHE(?:\s+ANGABEN)?)\b"
     )
     required_fields = {"source", "retrieved", "observed", "unit", "delay"}
+    if any(
+        "MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR" in str(extracted.get(key, ""))
+        for key in required_fields
+    ):
+        return False
     if not required_fields.issubset(extracted) or any(
         not extracted[key] or placeholder_re.search(extracted[key])
         for key in required_fields
@@ -1154,9 +1201,11 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
     # The LIVE-BENCHMARK heading predates B44 and is present in legacy reports.
     # Only B44-specific evidence markers opt a report into the strict contract.
     b44_marker = re.search(
-        r"(?im)^Benchmark-(?:Vollständigkeit|Status|ok|Positionen|Position:|"
+        r"(?im)^(?:Benchmark-(?:Vollständigkeit|Status|ok|Positionen|Position:|"
         r"Fehlende-(?:Startpreise|Endpreise|Benchmark-Startpreise|Benchmark-Endpreise)|"
-        r"Bewertungsstichtag|Außerhalb-Bewertungszeitraum|Referenzpositionen ausgeschlossen):",
+        r"Bewertungsstichtag|Außerhalb-Bewertungszeitraum|"
+        r"Referenzpositionen ausgeschlossen):|"
+        r"Letzter verfügbarer Börsenschluss \(EUNL\.DE\):)",
         benchmark,
     )
     if not b44_marker:
@@ -1207,6 +1256,44 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
             valuation_date = datetime.date.fromisoformat(valuation[0])
         except ValueError:
             errors.append("B44: Bewertungsstichtag ist kein gültiges ISO-Datum.")
+
+    # Berichtstag und Bewertungsstichtag sind Kalendertage; der Börsenschluss
+    # ist dagegen das Datum des tatsächlich letzten verfügbaren EUNL.DE-Close.
+    report_days = re.findall(r"(?im)^Berichtstag:\s*(\d{4}-\d{2}-\d{2})\s*$", benchmark)
+    report_date = None
+    if len(report_days) != 1:
+        errors.append("B44: Berichtstag fehlt oder ist nicht eindeutig.")
+    else:
+        try:
+            report_date = datetime.date.fromisoformat(report_days[0])
+        except ValueError:
+            errors.append("B44: Berichtstag ist kein gültiges ISO-Datum.")
+
+    if benchmark_start_date and benchmark_start_date != datetime.date(2026, 8, 7):
+        errors.append("B44: Benchmark-Start muss dem fest definierten 07.08.2026 entsprechen.")
+    if report_date and benchmark_start_date and valuation_date:
+        expected_valuation = max(report_date, benchmark_start_date)
+        if valuation_date != expected_valuation:
+            errors.append("B44: Bewertungsstichtag muss dem Berichtstag entsprechen (mindestens Benchmark-Start).")
+
+    last_close_values = re.findall(
+        r"(?im)^Letzter verfügbarer Börsenschluss \(EUNL\.DE\):\s*(\d{4}-\d{2}-\d{2}|NICHT VERFÜGBAR)\s*$",
+        benchmark,
+    )
+    last_close_date = None
+    if len(last_close_values) != 1:
+        errors.append("B44: Datum des letzten verfügbaren EUNL.DE-Börsenschlusses fehlt oder ist nicht eindeutig.")
+    elif last_close_values[0] == "NICHT VERFÜGBAR":
+        if status != "failed":
+            errors.append("B44: Fehlender EUNL.DE-Börsenschluss ist nur bei fehlgeschlagener Benchmark-Datenbasis zulässig.")
+    else:
+        try:
+            last_close_date = datetime.date.fromisoformat(last_close_values[0])
+        except ValueError:
+            errors.append("B44: Letzter verfügbarer Börsenschluss ist kein gültiges ISO-Datum.")
+    if last_close_date and benchmark_start_date and valuation_date:
+        if not (benchmark_start_date <= last_close_date <= valuation_date):
+            errors.append("B44: Letzter verfügbarer Börsenschluss liegt außerhalb des Benchmark-Zeitraums.")
 
     if not re.search(r"(?im)^Benchmark:\s*.+\|\s*Ticker:\s*EUNL\.DE\s*$", benchmark):
         errors.append("B44: MSCI World / EUNL.DE ist nicht eindeutig als Benchmark ausgewiesen.")
@@ -1702,7 +1789,9 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     # portfolio-wide aggregate. Validate their identity and arithmetic even
     # when Portfolio-Gesamtperformance is explicitly unavailable.
     benchmark_section = _section_body(text, 7, SECTION_NAMES[6])
-    if not portfolio_numeric:
+    if not portfolio_numeric or re.search(
+        r"(?im)^Benchmark-Vergleichsbasis:\s*LIVE-SYSTEM\b", benchmark_section
+    ):
         numeric_benchmark = re.search(
             r"(?im)^Benchmark-Performance[^\r\n]*?([+-]?\d+(?:[,.]\d+)?)\s*%",
             benchmark_section,
@@ -1722,6 +1811,45 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             basis_line = re.search(r"(?im)^Benchmark-Vergleichsbasis:\s*([^\r\n]+)$", benchmark_section)
             if not live_basis or not basis_line or "Benchmark=EUNL.DE" not in basis_line.group(1):
                 errors.append("M-01: Numerischer Benchmarkvergleich benötigt die eindeutige Basis LIVE-SYSTEM gegen MSCI World (EUNL.DE).")
+            period_match = re.search(
+                r"(?im)^Benchmark-Zeitraum:\s*Start=(\d{4}-\d{2}-\d{2});\s*"
+                r"Ende=(\d{4}-\d{2}-\d{2})\b[^\r\n]*$",
+                benchmark_section,
+            )
+            basis_start = re.search(r"(?i)\bStart=(\d{4}-\d{2}-\d{2})\b", basis_line.group(1) if basis_line else "")
+            basis_end = re.search(r"(?i)\bEnde=(\d{4}-\d{2}-\d{2})\b", basis_line.group(1) if basis_line else "")
+            if not period_match or not basis_start or not basis_end:
+                errors.append("M-01: Numerischer Benchmarkvergleich benötigt einen expliziten Start- und Endstichtag.")
+            else:
+                try:
+                    period_start = datetime.date.fromisoformat(period_match.group(1))
+                    period_end = datetime.date.fromisoformat(period_match.group(2))
+                    if (
+                        period_end < period_start
+                        or basis_start.group(1) != period_match.group(1)
+                        or basis_end.group(1) != period_match.group(2)
+                    ):
+                        errors.append("M-01: Benchmark-Zeitraum und Vergleichsbasis sind widersprüchlich.")
+                except ValueError:
+                    errors.append("M-01: Benchmark-Zeitraum enthält kein gültiges ISO-Datum.")
+            scope_match = re.search(
+                r"(?im)^Benchmark-Umfang:\s*expected=(\d+);\s*calculated=(\d+);\s*"
+                r"excluded=(\d+);\s*out_of_scope=(\d+)\s*\.?$",
+                benchmark_section,
+            )
+            if not scope_match:
+                errors.append("M-01: Benchmark-Umfang (expected/calculated/excluded/out_of_scope) fehlt.")
+            else:
+                expected_count, calculated_count, excluded_count, _out_of_scope_count = map(int, scope_match.groups())
+                if expected_count != calculated_count + excluded_count:
+                    errors.append("M-01: Benchmark-Umfang ist rechnerisch inkonsistent.")
+                count_line = re.search(
+                    r"(?im)^Benchmark-Zählkontrolle:\s*besser=(\d+);\s*schlechter=(\d+);\s*"
+                    r"gleichauf=(\d+);\s*gesamt=(\d+)\s*\.?$",
+                    benchmark_section,
+                )
+                if count_line and calculated_count != int(count_line.group(4)):
+                    errors.append("M-01: Berechnete Benchmark-Trades stimmen nicht mit der Zählkontrolle überein.")
             if not system_live:
                 errors.append("M-01: Numerischer Live-Systemvergleich benötigt System-Performance-Live.")
             if not numeric_delta:

@@ -20279,6 +20279,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "BESTÄTIGTE", "SETUPS", "WATCHLIST", "KANDIDATEN", "VERWORFENE",
         "VERWERFEN", "INVALIDIERT", "HANDELBAR", "PRÜFEN", "EREIGNIS",
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
+        "DX-Y.NYB",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR",
         "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
@@ -20507,7 +20508,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     # Unicode-aware boundaries are essential: ASCII-only boundaries treated
     # the suffix GBAR in the German word VERFÜGBAR as a standalone ticker.
     tickerish = re.compile(
-        r"(?<![\w])(?:\^[A-Z0-9][A-Z0-9._=/-]{1,20}|"
+        r"(?<![\w])(?:DX-Y\.NYB|\^[A-Z0-9][A-Z0-9._=/-]{1,20}|"
         r"[A-Z][A-Z0-9]{1,15}_[A-Z0-9_]{1,20}|"
         r"[A-Z0-9]{1,12}\.[A-Z]{1,3}|"
         r"[A-Z]{2,6}(?:\.[A-Z]{1,3})?)(?![\w.=^/])",
@@ -20515,6 +20516,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     )
     non_ticker_acronyms = {
         "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
+        "DXY", "DX-Y.NYB",
         "TP1", "TP2", "CRV", "API", "CSV", "JSON", "SHA", "SHA256",
         "REAL", "LIVE", "TAB", "LONG", "SHORT", "AG", "SE", "INC",
         "CORP", "LLC", "NASDAQ", "SP", "US", "EU", "UK", "WTI", "BTC",
@@ -20736,6 +20738,58 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         )
     )
     return normalized
+
+def _trading_radar_benchmark_umfang_mit_portfolio_abgleichen(report, performance_block):
+    """Explain the different benchmark and portfolio trade populations explicitly."""
+    if not isinstance(report, str) or not isinstance(performance_block, str):
+        return report
+    scope = re.search(
+        r"(?im)^Benchmark-Umfang:\s*expected=(\d+);\s*calculated=(\d+);\s*"
+        r"excluded=(\d+);\s*out_of_scope=(\d+)\.?$",
+        report,
+    )
+    portfolio = re.search(
+        r"(?im)^Performance-Datenbasis:\s*(\d+) eindeutige Trades;\s*"
+        r"abgeschlossen=(\d+);\s*offen=(\d+)",
+        performance_block,
+    )
+    if not scope or not portfolio:
+        return report
+    expected, calculated, excluded, out_of_scope = map(int, scope.groups())
+    total, closed, opened = map(int, portfolio.groups())
+    if expected != calculated + excluded or total != closed + opened:
+        # Contradictory population evidence remains visible and is not papered over.
+        return report
+    note = (
+        f"Benchmark-Umfang-Hinweis: {calculated} berechnete Benchmark-Trades "
+        f"(expected={expected}; excluded={excluded}; out_of_scope={out_of_scope}); "
+        f"Portfolio-Performance-Datenbasis: {total} eindeutige Trades "
+        f"({closed} abgeschlossen; {opened} offen). Unterschiedliche Grundgesamtheiten: "
+        "Der Benchmark umfasst nur vollständig vergleichbare Trades im festgelegten Zeitraum; "
+        "die Portfolio-Performance umfasst alle eindeutigen offenen und abgeschlossenen System-Trades."
+    )
+    pattern = r"(?im)^Benchmark-Umfang-Hinweis:[^\r\n]*$"
+    if re.search(pattern, report):
+        return re.sub(pattern, lambda _match: note, report, count=1)
+    return report
+
+
+def _trading_radar_unbelegte_stopnaehe_neutralisieren(text):
+    """Remove unsupported narrative claims about positions being near tight stops.
+
+    Stop proximity is a measurable position field and must not be inferred from
+    a loss percentage or from a generic portfolio narrative. Preserve the
+    position identities and loss statement, but point to the separately
+    maintained stop/management fields instead of asserting an unverified state.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    return re.sub(
+        r"(?i)\s+und\s+unter (?:ihren|den) engen Stopps geführt werden\b",
+        "; ihre Stop- und Managementstände werden separat in der Positionsübersicht ausgewiesen",
+        text,
+    )
+
 
 def _trading_radar_nicht_handhabbare_kandidaten_normalisieren(text):
     """Do not present candidates as actionable when numeric trade levels are missing."""
@@ -21535,6 +21589,13 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
 
     def _is_opaque_parenthetical_note(piece):
         stripped = (piece or "").strip()
+        if re.fullmatch(
+            r"(?i)\(\s*(?:Datenstand|Datenstichtag|Beobachtungsdatum)\s*:?\s*"
+            r"\d{4}-\d{2}-\d{2}\s*\)", stripped,
+        ):
+            # A date-only parenthetical is bounded metadata, not an opaque
+            # prose aside. The strict report gate verifies exact date equality.
+            return False
         if not stripped.startswith("("):
             return False
         stack = []
@@ -22339,6 +22400,17 @@ def _trading_radar_benchmark_live_bericht_einsetzen(text, eingabedateien=None):
     ticker_match = re.search(r"(?im)^\s*Benchmark\s*:[^\r\n]*?Ticker\s*:\s*([A-Z0-9.^=_/-]+)", source_text)
     method_match = re.search(r"(?im)^\s*Methode\s*:\s*([^\r\n]+)", source_text)
     start_match = re.search(r"(?im)^\s*Start der Systemrechnung / Trading-Engine\s*:\s*([^\r\n]+)", source_text)
+    end_match = re.search(r"(?im)^\s*Benchmark-Ende\s*:\s*(\d{4}-\d{2}-\d{2})\s*$", source_text)
+    report_day_match = re.search(r"(?im)^\s*Berichtstag\s*:\s*(\d{4}-\d{2}-\d{2})\s*$", source_text)
+    valuation_match = re.search(r"(?im)^\s*Benchmark-Bewertungsstichtag\s*:\s*(\d{4}-\d{2}-\d{2})\s*$", source_text)
+    last_close_match = re.search(
+        r"(?im)^\s*Letzter verfügbarer Börsenschluss \(EUNL\.DE\)\s*:\s*(\d{4}-\d{2}-\d{2})\s*$",
+        source_text,
+    )
+    scope_match = re.search(
+        r"(?im)^\s*Benchmark-Positionen\s*:\s*expected=(\d+);\s*calculated=(\d+);\s*excluded=(\d+);\s*out_of_scope=(\d+)\s*$",
+        source_text,
+    )
     beat = count_pair("Positionen besser als MSCI World")
     worse = count_pair("Positionen schlechter als MSCI World")
     tie = count_pair("Positionen gleichauf")
@@ -22377,11 +22449,24 @@ def _trading_radar_benchmark_live_bericht_einsetzen(text, eingabedateien=None):
     )
     try:
         start_date = datetime.datetime.strptime(start_match.group(1).strip(), "%d.%m.%Y").date() if start_match else None
+        end_date = datetime.date.fromisoformat(end_match.group(1)) if end_match else None
+        report_date = datetime.date.fromisoformat(report_day_match.group(1)) if report_day_match else None
+        valuation_date = datetime.date.fromisoformat(valuation_match.group(1)) if valuation_match else None
+        last_close_date = datetime.date.fromisoformat(last_close_match.group(1)) if last_close_match else None
     except ValueError:
-        start_date = None
+        start_date = end_date = report_date = valuation_date = last_close_date = None
+    try:
+        benchmark_scope = tuple(map(int, scope_match.groups())) if scope_match else None
+    except (TypeError, ValueError):
+        benchmark_scope = None
+    valid_scope = bool(
+        benchmark_scope and benchmark_scope[0] == benchmark_scope[1] + benchmark_scope[2]
+        and benchmark_scope[1] == total and benchmark_scope[0] > 0
+    )
     valid_details = bool(
         valid_counts and len(details) == total and start_date is not None
-        and all(start_date <= trade_start <= trade_end for trade_start, trade_end, *_ in details)
+        and end_date is not None and end_date >= start_date
+        and all(start_date <= trade_start <= trade_end <= end_date for trade_start, trade_end, *_ in details)
         and all(abs((sys_value - bench_value) - delta) <= 0.02
                 for _, _, sys_value, bench_value, delta in details)
     )
@@ -22395,22 +22480,48 @@ def _trading_radar_benchmark_live_bericht_einsetzen(text, eingabedateien=None):
             and abs(detail_benchmark - benchmark) <= 0.02
             and abs(detail_delta - source_delta) <= 0.02
         )
+    date_contract_present = bool(report_day_match or valuation_match or last_close_match)
+    date_contract_valid = bool(
+        not date_contract_present
+        or (
+            report_date is not None and valuation_date == end_date
+            and valuation_date == max(report_date, start_date)
+            and last_close_date is not None
+            and start_date <= last_close_date <= valuation_date
+        )
+    )
     valid_basis = bool(
         ticker == "EUNL.DE"
         and "gleichgewichteter Trade-/Signalvergleich" in method
         and "gleichen Zeitraum" in source_text
-        and start_match and valid_details
+        and start_match and valid_scope and valid_details
+        and start_date == datetime.date(2026, 8, 7)
+        and date_contract_valid
     )
     if valid_basis:
-        lines = [
-            f"Benchmark-Performance: {benchmark:+.2f}%",
+        expected, calculated, excluded, out_of_scope = benchmark_scope
+        lines = [f"Benchmark-Performance: {benchmark:+.2f}%"]
+        if date_contract_present:
+            lines.extend([
+                f"Berichtstag: {report_date.isoformat()}",
+                f"Bewertungsstichtag: {valuation_date.isoformat()}",
+                f"Letzter verfügbarer Börsenschluss (EUNL.DE): {last_close_date.isoformat()}",
+            ])
+        period_note = (
+            f"Bewertungsstichtag; letzter verfügbarer EUNL.DE-Börsenschluss={last_close_date.isoformat()}; "
+            if date_contract_present else "Bewertungsstichtag; Endkurse sind die letzten verfügbaren Handelsschlüsse vor dem Stichtag; "
+        )
+        lines.extend([
+            f"Benchmark-Zeitraum: Start={start_date.isoformat()}; Ende={end_date.isoformat()} ({period_note}geschlossene Trades enden am individuellen Ausstiegstag).",
             "Benchmark-Vergleichsbasis: LIVE-SYSTEM; gleichgewichteter Trade-/Signalvergleich; "
-            f"gleicher Zeitraum je Trade; Start={start_match.group(1).strip()}; Trades={total}; Benchmark=EUNL.DE.",
+            f"gleicher Zeitraum je Trade; Start={start_date.isoformat()}; Ende={end_date.isoformat()}; Trades={total}; Benchmark=EUNL.DE.",
+            f"Benchmark-Umfang: expected={expected}; calculated={calculated}; excluded={excluded}; out_of_scope={out_of_scope}.",
+            "Benchmark-Umfang-Hinweis: Nur vollständig belegte System-/Benchmark-Trade-Zeiträume fließen ein; die Portfolio-Datenbasis kann davon abweichen.",
             f"System-Performance-Live: {system:+.2f}%",
             f"Out-/Underperformance: {detail_delta:+.2f} Prozentpunkte",
             f"Benchmark-Quelle: Benchmark_Live.txt; SHA256: {source_hash}",
             f"Benchmark-Zählkontrolle: besser={beat[0]}; schlechter={worse[0]}; gleichauf={tie[0]}; gesamt={total}.",
-        ]
+        ])
     else:
         reason = "Benchmark_Live.txt fehlt" if not source_text else (
             "Quellenwerte, Zählung oder Trade-Details sind unvollständig bzw. rechnerisch inkonsistent"
@@ -22434,7 +22545,8 @@ def _trading_radar_benchmark_live_bericht_einsetzen(text, eingabedateien=None):
     body = text[section.end():end]
     body = re.sub(
         r"(?im)^[ \t]*(?:Benchmark-Performance|Benchmark-Vergleichsbasis|System-Performance-Live|"
-        r"Out-/Underperformance|Benchmark-Quelle|Benchmark-Datenstatus|Benchmark-Zählkontrolle)\s*[:=][^\r\n]*(?:\r?\n|$)",
+        r"Out-/Underperformance|Benchmark-Quelle|Benchmark-Datenstatus|Benchmark-Zählkontrolle|"
+        r"Benchmark-Zeitraum|Benchmark-Umfang|Benchmark-Umfang-Hinweis)\s*[:=][^\r\n]*(?:\r?\n|$)",
         "", body,
     )
     updated = text[:section.end()] + "\n" + "\n".join(lines) + "\n\n" + body.lstrip("\n") + text[end:]
@@ -22943,6 +23055,9 @@ def speichere_ergebnis(text, eingabedateien=None):
             # Ein fehlender Tab-2-Export wird bereits in der Engine als
             # Datenlücke markiert. Es gibt ausdrücklich keinen Fallback.
             performance_block = format_performance_block(performance_result)
+            text = _trading_radar_benchmark_umfang_mit_portfolio_abgleichen(
+                text, performance_block
+            )
             if performance_result.get("status") != "AVAILABLE":
                 # Remove every model-written aggregate comparison outside the
                 # canonical performance block. Individual trade returns remain
@@ -23180,6 +23295,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Unbelegte Werte werden als NICHT VERFÜGBAR markiert, nie erfunden.
         text = _trading_radar_berichtsfelder_normalisieren(text)
         text = _trading_radar_name_ticker_normalisieren(text, eingabedateien)
+        text = _trading_radar_unbelegte_stopnaehe_neutralisieren(text)
         validation_errors.extend(
             "Name/Ticker: " + finding
             for finding in globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
