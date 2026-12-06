@@ -1098,11 +1098,21 @@ def hole_aktuellen_kurs(ticker, markt):
             # Offene_Positionen.csv werden hier NICHT automatisch umgeschrieben;
             # Positionen, die einen Split ueberspannen, muessen mechanisch auf die
             # neue Stueckelungsbasis umgestellt werden (siehe README).
-            start_date = datetime.datetime.now() - datetime.timedelta(days=10)
-            request = StockBarsRequest(symbol_or_symbols=[ticker], start=start_date, timeframe=TimeFrame.Day, adjustment=Adjustment.SPLIT)
+            # 30 Kalendertage liefern auch über Wochenenden und US-Feiertage
+            # genügend Provider-Historie. Das Quality Gate bewertet weiterhin
+            # ausschließlich die unveränderten letzten 10 Handelssitzungen.
+            start_date = datetime.datetime.now() - datetime.timedelta(days=30)
+            request = StockBarsRequest(
+                symbol_or_symbols=[ticker], start=start_date,
+                timeframe=TimeFrame.Day, adjustment=Adjustment.SPLIT
+            )
             bars = _get_alpaca_client().get_stock_bars(request)
             hist = bars.df
             if hist.empty:
+                print(
+                    f"ALPACA_PROVIDER_EMPTY: ticker={ticker} "
+                    "window_calendar_days=30; Quality Gate nicht ausführbar."
+                )
                 return None
             hist = hist.reset_index(level=0, drop=True)
             if 'close' in hist.columns:
@@ -1113,7 +1123,25 @@ def hole_aktuellen_kurs(ticker, markt):
                 hist, ticker, window_sessions=10,
                 preserve_expected_sessions=True, full_history=True,
             )
-            if quality.quality_status == "INCOMPLETE" or hist.empty:
+            if quality.quality_status == "INCOMPLETE":
+                print(
+                    f"ALPACA_QUALITY_GATE_REJECTED: ticker={ticker} "
+                    f"status={quality.quality_status} "
+                    f"reason_codes={','.join(quality.reason_codes) or 'NONE'} "
+                    f"expected_bars={quality.expected_bars} "
+                    f"valid_bars={quality.valid_bars} "
+                    f"excluded_bars={quality.excluded_bars} "
+                    f"valid_ratio={quality.valid_ratio:.4f} "
+                    f"latest_bar_valid={quality.latest_bar_valid} "
+                    f"last_3_bars_valid={quality.last_3_bars_valid} "
+                    f"rule_version={quality.rule_version}"
+                )
+                return None
+            if hist.empty:
+                print(
+                    f"ALPACA_QUALITY_GATE_EMPTY_OUTPUT: ticker={ticker} "
+                    f"status={quality.quality_status}; kein verwendbarer Kurs."
+                )
                 return None
             return float(hist['Close'].iloc[-1])
         else:  # Europäische Börsen (jedes Punkt-Suffix) via yfinance
