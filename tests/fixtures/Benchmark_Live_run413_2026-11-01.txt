@@ -1,8 +1,12 @@
 LIVE-BENCHMARK vs. MSCI WORLD
 ============================================================
 Start der Systemrechnung / Trading-Engine: 07.08.2026
+Benchmark-Start: 2026-08-07
+Benchmark-Ende: 2026-11-01
+Benchmark-Zeitraum: 2026-08-07 bis 2026-11-01
+Benchmark-Positionen: expected=11; calculated=11; excluded=0; out_of_scope=0
 Benchmark: iShares Core MSCI World UCITS ETF USD (Acc) | Ticker: EUNL.DE
-Methode: gleichgewichteter Trade-/Signalvergleich; kein Backtest.
+Methode: gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade; kein Backtest.
 EUNL.DE selbst ist aus dem Systemkorb ausgeschlossen, damit der Benchmark nicht mit sich selbst verglichen wird.
 
 AKTUELLER OFFENER KORB
@@ -10,7 +14,7 @@ AKTUELLER OFFENER KORB
 Ø Performance aktuell offener Positionen (ohne EUNL.DE): -14,68%
 Anzahl berücksichtigter offener Positionen: 11
 
-LIVE-SYSTEM SEIT 07.08.2026
+LIVE-SYSTEM SEIT 07.08.2026 BIS 01.11.2026
 ------------------------------------------------------------
 Ø System-Performance: -5,74%
 Ø MSCI-World-Performance im jeweils gleichen Zeitraum: +0,80%
