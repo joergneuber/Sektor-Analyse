@@ -1268,3 +1268,195 @@ def test_finde_datei_checks_all_drive_pages_for_duplicate_native_masters(monkeyp
         tracker.finde_datei(Service(), "folder-id")
     assert len(calls) == 2
     assert calls[1]["pageToken"] == "page-2"
+
+
+@pytest.mark.parametrize(
+    "today",
+    [
+        dt.date(2026, 12, 7),   # normale US-Handelswoche
+        dt.date(2026, 11, 30),  # Thanksgiving-Feiertagswoche im 30-Tage-Fenster
+    ],
+    ids=["normal-week", "us-holiday-week"],
+)
+def test_alpaca_us_tracker_requests_30_calendar_days_but_keeps_10_session_gate(
+    monkeypatch, today
+):
+    import types
+
+    tracker = _load_tracker_with_stubbed_integrations(monkeypatch)
+    captured = {}
+
+    class FrozenDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(today.year, today.month, today.day)
+
+    class FakeRequest:
+        def __init__(self, **kwargs):
+            captured["request"] = kwargs
+
+    class FakeClient:
+        def get_stock_bars(self, request):
+            captured["client_request"] = request
+            index = pd.MultiIndex.from_tuples(
+                [("AAPL", pd.Timestamp(today) - pd.Timedelta(days=1))],
+                names=["symbol", "timestamp"],
+            )
+            return types.SimpleNamespace(
+                df=pd.DataFrame({"close": [123.45]}, index=index)
+            )
+
+    quality = types.SimpleNamespace(
+        quality_status="PASS", reason_codes=(), expected_bars=10,
+        valid_bars=10, excluded_bars=0, valid_ratio=1.0,
+        latest_bar_valid=True, last_3_bars_valid=True, rule_version="1.4",
+    )
+
+    def fake_quality_gate(frame, ticker, **kwargs):
+        captured["quality_kwargs"] = kwargs
+        return frame, quality
+
+    monkeypatch.setattr(tracker.datetime, "datetime", FrozenDateTime)
+    monkeypatch.setattr(tracker, "StockBarsRequest", FakeRequest)
+    monkeypatch.setattr(tracker, "TimeFrame", types.SimpleNamespace(Day="1d"))
+    monkeypatch.setattr(tracker, "Adjustment", types.SimpleNamespace(SPLIT="split"))
+    monkeypatch.setattr(tracker, "_get_alpaca_client", lambda: FakeClient())
+
+    import ohlcv_quality_gate
+    monkeypatch.setattr(
+        ohlcv_quality_gate, "apply_ohlcv_quality_gate", fake_quality_gate
+    )
+
+    result = tracker.hole_aktuellen_kurs("AAPL", "US")
+
+    assert result == pytest.approx(123.45)
+    request = captured["request"]
+    assert request["start"] == dt.datetime(
+        today.year, today.month, today.day
+    ) - dt.timedelta(days=30)
+    assert request["timeframe"] == "1d"
+    assert request["adjustment"] == "split"
+    assert captured["quality_kwargs"]["window_sessions"] == 10
+    assert captured["quality_kwargs"]["preserve_expected_sessions"] is True
+    assert captured["quality_kwargs"]["full_history"] is True
+
+
+def test_alpaca_empty_provider_response_is_explicitly_logged(monkeypatch, capsys):
+    import types
+
+    tracker = _load_tracker_with_stubbed_integrations(monkeypatch)
+
+    class FakeClient:
+        def get_stock_bars(self, request):
+            return types.SimpleNamespace(df=pd.DataFrame())
+
+    monkeypatch.setattr(
+        tracker, "StockBarsRequest",
+        lambda **kwargs: types.SimpleNamespace(**kwargs),
+    )
+    monkeypatch.setattr(tracker, "TimeFrame", types.SimpleNamespace(Day="1d"))
+    monkeypatch.setattr(tracker, "Adjustment", types.SimpleNamespace(SPLIT="split"))
+    monkeypatch.setattr(tracker, "_get_alpaca_client", lambda: FakeClient())
+
+    assert tracker.hole_aktuellen_kurs("AAPL", "US") is None
+    output = capsys.readouterr().out
+    assert "ALPACA_PROVIDER_EMPTY" in output
+    assert "ticker=AAPL" in output
+    assert "window_calendar_days=30" in output
+
+
+def test_alpaca_quality_gate_rejection_logs_exact_reason_codes(monkeypatch, capsys):
+    import types
+
+    tracker = _load_tracker_with_stubbed_integrations(monkeypatch)
+
+    class FakeClient:
+        def get_stock_bars(self, request):
+            index = pd.MultiIndex.from_tuples(
+                [("AAPL", pd.Timestamp("2026-12-04"))],
+                names=["symbol", "timestamp"],
+            )
+            return types.SimpleNamespace(
+                df=pd.DataFrame({"close": [123.45]}, index=index)
+            )
+
+    rejected = types.SimpleNamespace(
+        quality_status="INCOMPLETE",
+        reason_codes=("MISSING_EXPECTED_SESSION", "LAST_3_BARS_INVALID"),
+        expected_bars=10, valid_bars=8, excluded_bars=2,
+        valid_ratio=0.8, latest_bar_valid=False, last_3_bars_valid=False,
+        rule_version="1.4",
+    )
+
+    def fake_quality_gate(frame, ticker, **kwargs):
+        assert kwargs["window_sessions"] == 10
+        return frame, rejected
+
+    monkeypatch.setattr(
+        tracker, "StockBarsRequest",
+        lambda **kwargs: types.SimpleNamespace(**kwargs),
+    )
+    monkeypatch.setattr(tracker, "TimeFrame", types.SimpleNamespace(Day="1d"))
+    monkeypatch.setattr(tracker, "Adjustment", types.SimpleNamespace(SPLIT="split"))
+    monkeypatch.setattr(tracker, "_get_alpaca_client", lambda: FakeClient())
+
+    import ohlcv_quality_gate
+    monkeypatch.setattr(
+        ohlcv_quality_gate, "apply_ohlcv_quality_gate", fake_quality_gate
+    )
+
+    assert tracker.hole_aktuellen_kurs("AAPL", "US") is None
+    output = capsys.readouterr().out
+    assert "ALPACA_QUALITY_GATE_REJECTED" in output
+    assert "status=INCOMPLETE" in output
+    assert "MISSING_EXPECTED_SESSION,LAST_3_BARS_INVALID" in output
+    assert "expected_bars=10" in output
+    assert "valid_bars=8" in output
+    assert "rule_version=1.4" in output
+
+
+
+def test_alpaca_quality_gate_empty_output_is_logged_separately(monkeypatch, capsys):
+    import types
+
+    tracker = _load_tracker_with_stubbed_integrations(monkeypatch)
+
+    class FakeClient:
+        def get_stock_bars(self, request):
+            index = pd.MultiIndex.from_tuples(
+                [("AAPL", pd.Timestamp("2026-12-04"))],
+                names=["symbol", "timestamp"],
+            )
+            return types.SimpleNamespace(
+                df=pd.DataFrame({"close": [123.45]}, index=index)
+            )
+
+    quality = types.SimpleNamespace(
+        quality_status="PASS",
+        reason_codes=(),
+        expected_bars=10, valid_bars=10, excluded_bars=0,
+        valid_ratio=1.0, latest_bar_valid=True, last_3_bars_valid=True,
+        rule_version="1.4",
+    )
+
+    def fake_quality_gate(frame, ticker, **kwargs):
+        return frame.iloc[0:0], quality
+
+    monkeypatch.setattr(
+        tracker, "StockBarsRequest",
+        lambda **kwargs: types.SimpleNamespace(**kwargs),
+    )
+    monkeypatch.setattr(tracker, "TimeFrame", types.SimpleNamespace(Day="1d"))
+    monkeypatch.setattr(tracker, "Adjustment", types.SimpleNamespace(SPLIT="split"))
+    monkeypatch.setattr(tracker, "_get_alpaca_client", lambda: FakeClient())
+
+    import ohlcv_quality_gate
+    monkeypatch.setattr(
+        ohlcv_quality_gate, "apply_ohlcv_quality_gate", fake_quality_gate
+    )
+
+    assert tracker.hole_aktuellen_kurs("AAPL", "US") is None
+    output = capsys.readouterr().out
+    assert "ALPACA_QUALITY_GATE_EMPTY_OUTPUT" in output
+    assert "ALPACA_QUALITY_GATE_REJECTED" not in output
+    assert "status=PASS" in output
