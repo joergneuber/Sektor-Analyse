@@ -217,7 +217,9 @@ def test_m01_accepts_reconciled_live_benchmark_when_portfolio_aggregate_is_unava
     report = fixture.report_fixture().replace(
         "Performance-Datenlücken: Berechnungswährung fehlt; keine belegte gemeinsame Währung.",
         "Benchmark-Performance: +0.80%\n"
-        "Benchmark-Vergleichsbasis: LIVE-SYSTEM; gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade; Benchmark=EUNL.DE.\n"
+        "Benchmark-Zeitraum: Start=2026-08-07; Ende=2026-10-30 (Bewertungsstichtag).\n"
+        "Benchmark-Vergleichsbasis: LIVE-SYSTEM; gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade; Start=2026-08-07; Ende=2026-10-30; Benchmark=EUNL.DE.\n"
+        "Benchmark-Umfang: expected=2; calculated=2; excluded=0; out_of_scope=0.\n"
         "System-Performance-Live: -5.74%\n"
         "Out-/Underperformance: -6.54 Prozentpunkte",
     )

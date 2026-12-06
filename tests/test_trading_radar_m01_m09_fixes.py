@@ -367,9 +367,16 @@ def test_benchmark_live_source_is_parsed_and_hash_bound(tmp_path):
     source.write_text(
         "LIVE-BENCHMARK vs. MSCI WORLD\n"
         "Start der Systemrechnung / Trading-Engine: 07.08.2026\n"
+        "Benchmark-Start: 2026-08-07\n"
+        "Benchmark-Ende: 2026-11-01\n"
+        "Berichtstag: 2026-11-01\n"
+        "Benchmark-Bewertungsstichtag: 2026-11-01\n"
+        "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-10-30\n"
+        "Benchmark-Zeitraum: 2026-08-07 bis 2026-11-01\n"
+        "Benchmark-Positionen: expected=4; calculated=4; excluded=0; out_of_scope=0\n"
         "Benchmark: iShares Core MSCI World UCITS ETF USD (Acc) | Ticker: EUNL.DE\n"
-        "Methode: gleichgewichteter Trade-/Signalvergleich; kein Backtest.\n"
-        "LIVE-SYSTEM SEIT 07.08.2026\n"
+        "Methode: gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade; kein Backtest.\n"
+        "LIVE-SYSTEM SEIT 07.08.2026 BIS 01.11.2026\n"
         "Ø System-Performance: +8,00%\n"
         "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: +5,00%\n"
         "Out-/Underperformance: +3,00%\n"
@@ -392,6 +399,11 @@ def test_benchmark_live_source_is_parsed_and_hash_bound(tmp_path):
     )
     assert "Benchmark-Performance: +5.00%" in result
     assert "Benchmark-Vergleichsbasis: LIVE-SYSTEM" in result
+    assert "Berichtstag: 2026-11-01" in result
+    assert "Bewertungsstichtag: 2026-11-01" in result
+    assert "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-10-30" in result
+    assert "Benchmark-Zeitraum: Start=2026-08-07; Ende=2026-11-01" in result
+    assert "Benchmark-Umfang: expected=4; calculated=4; excluded=0; out_of_scope=0." in result
     assert "System-Performance-Live: +8.00%" in result
     assert "Out-/Underperformance: +3.00 Prozentpunkte" in result
     assert "SHA256:" in result
@@ -406,7 +418,9 @@ def test_m01_gate_validates_live_system_delta_separately_from_portfolio_total():
         "Portfolio-Gesamtperformance: NICHT VERFÜGBAR; Ø Positionsperformance: NICHT VERFÜGBAR.\n"
         "Performance-Datenlücken: Berechnungswährung fehlt; keine belegte gemeinsame Währung.",
         "Benchmark-Performance: +5,00%\n"
-        "Benchmark-Vergleichsbasis: LIVE-SYSTEM; gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade.\n"
+        "Benchmark-Zeitraum: Start=2026-08-07; Ende=2026-10-30 (Bewertungsstichtag).\n"
+        "Benchmark-Vergleichsbasis: LIVE-SYSTEM; gleichgewichteter Trade-/Signalvergleich; gleicher Zeitraum je Trade; Start=2026-08-07; Ende=2026-10-30; Benchmark=EUNL.DE.\n"
+        "Benchmark-Umfang: expected=2; calculated=2; excluded=0; out_of_scope=0.\n"
         "System-Performance-Live: +8,00%\n"
         "Out-/Underperformance: +3,00 Prozentpunkte\n"
         "Portfolio-Gesamtperformance: NICHT VERFÜGBAR\n"

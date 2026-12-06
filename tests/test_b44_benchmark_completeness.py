@@ -139,6 +139,8 @@ def test_fully_complete_nonempty_basis_is_ok_and_uses_actual_completed_close(mon
     assert result["valuation_date"] == dt.date.today().isoformat()
     assert "system_end_date=2026-11-30" in result["text"]
     assert "Benchmark-Bewertungsstichtag:" in result["text"]
+    assert "Benchmark-Ende:" in result["text"]
+    assert "Benchmark-Zeitraum:" in result["text"]
     assert (tmp_path / "Benchmark_Live.txt").exists()
 
 
@@ -278,7 +280,7 @@ def test_invalid_position_rows_are_counted_and_have_explicit_reasons(monkeypatch
     assert result["expected_count"] == 3
     assert result["calculated_count"] == 0
     assert result["excluded_count"] == 3
-    assert calls == []
+    assert calls == ["EUNL.DE"]
     all_reasons = [reason for item in result["excluded_positions"] for reason in item["reasons"]]
     assert "missing_or_invalid_ticker" in all_reasons
     assert "missing_or_invalid_entry_date" in all_reasons
@@ -357,7 +359,7 @@ def test_empty_basis_is_failed_not_success(monkeypatch, tmp_path):
     assert result["expected_count"] == 0
     assert result["calculated_count"] == 0
     assert result["excluded_count"] == 0
-    assert calls == []
+    assert calls == ["EUNL.DE"]
 
 
 @pytest.mark.parametrize("bad_entry", ["0", "-1", "nan", "not-a-price"])
@@ -496,7 +498,9 @@ def _valid_evidence(status="fully", expected=1, calculated=1, excluded=0, positi
         f"Benchmark-ok: {'true' if status == 'fully' else 'false'}",
         f"Benchmark-Positionen: expected={expected}; calculated={calculated}; excluded={excluded}; out_of_scope=0",
         "Benchmark-Start: 2026-08-07",
+        "Berichtstag: 2026-12-01",
         "Benchmark-Bewertungsstichtag: 2026-12-01",
+        "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-11-30",
         "Benchmark-Außerhalb-Bewertungszeitraum: 0",
         "Ø System-Performance: +10,00 %",
         "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: +10,00 %",
@@ -619,3 +623,49 @@ def test_report_gate_rejects_missing_price_list_not_matching_position_reason():
     errors = []
     report_gate._validate_live_benchmark_completeness(evidence, errors)
     assert any("Ausschlussgründen" in e for e in errors)
+
+
+
+def test_weekend_report_separates_report_valuation_and_last_available_market_close(monkeypatch, tmp_path):
+    class SundayDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = cls(2026, 12, 6, 7, 0)
+            return value.replace(tzinfo=tz) if tz else value
+
+    monkeypatch.setattr(benchmark.dt, "datetime", SundayDateTime)
+    histories = {
+        "AAA": _history((100.0, 115.0), ("2026-08-10", "2026-12-04")),
+        "EUNL.DE": _history((200.0, 220.0), ("2026-08-10", "2026-12-04")),
+    }
+    result, calls = _run(monkeypatch, tmp_path, [_base_row()], histories)
+
+    assert result["report_date"] == "2026-12-06"
+    assert result["valuation_date"] == "2026-12-06"
+    assert result["benchmark_last_close_date"] == "2026-12-04"
+    assert "Berichtstag: 2026-12-06" in result["text"]
+    assert "Bewertungsstichtag: 2026-12-06" in result["text"]
+    assert "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-12-04" in result["text"]
+    assert "Benchmark-Start: 2026-08-07" in result["text"]
+    assert "Benchmark-Ende: 2026-12-06" in result["text"]
+    assert "Benchmark-Zeitraum: 2026-08-07 bis 2026-12-06" in result["text"]
+    errors = []
+    report_gate._validate_live_benchmark_completeness(result["text"], errors)
+    assert errors == []
+
+
+def test_benchmark_reference_close_is_loaded_even_without_eligible_system_positions(monkeypatch, tmp_path):
+    class SundayDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = cls(2026, 12, 6, 7, 0)
+            return value.replace(tzinfo=tz) if tz else value
+
+    monkeypatch.setattr(benchmark.dt, "datetime", SundayDateTime)
+    histories = {
+        "EUNL.DE": _history((200.0, 220.0), ("2026-08-10", "2026-12-04")),
+    }
+    result, calls = _run(monkeypatch, tmp_path, [], histories)
+    assert "EUNL.DE" in calls
+    assert result["benchmark_last_close_date"] == "2026-12-04"
+    assert "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-12-04" in result["text"]
