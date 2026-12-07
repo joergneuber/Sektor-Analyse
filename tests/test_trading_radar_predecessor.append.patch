@@ -1,0 +1,90 @@
+--- a/tests/test_trading_radar_predecessor.py
++++ b/tests/test_trading_radar_predecessor.py
+@@ -784,3 +784,87 @@
+     assert result["status"] == "VERIFIZIERT"
+     assert result["neu"] == ["ISM Manufacturing PMI bei 55.5."]
+     assert result["geaendert"] == []
++
++
++def test_report_date_rollover_alone_does_not_make_narrative_delta_changed():
++    previous = "Der S&P 500 Index zeigt eine selektive Sektorrotation (Datenstand 2026-12-05)."
++    current = "Der S&P 500 Index zeigt eine selektive Sektorrotation (Datenstand 2026-12-07)."
++    assert radar._normalisiere_trading_radar_delta_aussage(previous) == (
++        radar._normalisiere_trading_radar_delta_aussage(current)
++    )
++    # Event dates are content, not report metadata, and must remain distinct.
++    assert radar._normalisiere_trading_radar_delta_aussage(
++        "FOMC meeting 2026-12-09"
++    ) != radar._normalisiere_trading_radar_delta_aussage(
++        "FOMC meeting 2026-12-10"
++    )
++
++
++def test_run1382_exact_original_reports_are_canonicalized_to_deterministic_delta():
++    """Regression for main run 47774641435 (job 146478898268).
++
++    Section 1 is copied verbatim from the two complete source reports. The
++    Full-source SHA-256 provenance:
++      predecessor Trading_Radar(2026-12-05).txt:
++        9b71d7be55ddace34bd4904c20567eadbf488bc1365b674191d2f454e3abf547
++      current Trading_Radar(2026-12-07).txt:
++        1bef0e76e4747ff88c5cc3d2b068dc40ea8626fb8f9c75deba42ffd9bc356269
++    Chapters 2-8 are structural placeholders to keep private report details
++    out of fixtures; section 1 is copied verbatim from each complete report.
++    """
++    fixtures = Path(__file__).resolve().parent / "fixtures"
++    previous = (fixtures / "b4_run1382_previous_section1.txt").read_text(encoding="utf-8")
++    current = (fixtures / "b4_run1382_current_section1.txt").read_text(encoding="utf-8")
++
++    assert radar._trading_radar_vorbericht_text_gueltig(previous)
++    assert radar._trading_radar_vorbericht_text_gueltig(current)
++
++    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
++    assert comparison["status"] == "VERIFIZIERT"
++    assert len(comparison["neu"]) == 0
++    # The only textual difference in the S&P claim is the report/data date.
++    # A new cutoff date alone is metadata, not a substantive market change.
++    assert len(comparison["geaendert"]) == 0
++    assert len(comparison["unveraendert"]) == 4
++    assert comparison["entfallen"] == []
++
++    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
++        current, previous
++    )
++    assert normalized != current
++    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
++        normalized, previous
++    ) == normalized
++    assert normalized.count("Wichtigste Veränderungen seit dem letzten Bericht:") == 1
++    assert "[NEU] Der S&P 500" not in normalized
++    assert "[GEÄNDERT] US10Y_NOMINAL" not in normalized
++    assert "[GEÄNDERT] ISM Manufacturing PMI" not in normalized
++    assert "[UNVERÄNDERT] Der S&P 500 Index (^GSPC)" in normalized
++    assert "[GEÄNDERT] Der S&P 500" not in normalized
++    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.0800 %" in normalized
++    assert "[UNVERÄNDERT] ISM Manufacturing PMI 55.4" in normalized
++    assert "[UNVERÄNDERT] Kern-CPI 339.9000" in normalized
++    assert "ENTFALLEN AUS DER DELTA-LISTE:" not in normalized
++    assert radar._pruefe_trading_radar_vorberichtsausgabe(
++        normalized, previous
++    ) == []
++
++    # The unnormalized model output must fail closed, and the production save
++    # path must feed predecessor findings into validation_errors before it
++    # calculates the sole authoritative FINAL/NICHT_FINAL marker.
++    original_findings = radar._pruefe_trading_radar_vorberichtsausgabe(
++        current, previous
++    )
++    assert len(original_findings) == 8
++    production_source = Path(radar.__file__).read_text(encoding="utf-8")
++    save_start = production_source.index("def speichere_ergebnis(")
++    predecessor_check = production_source.index(
++        '"Vorbericht-Gate: " + finding', save_start
++    )
++    final_status = production_source.index('final_status = "FINAL"', predecessor_check)
++    fail_closed_guard = production_source.index(
++        'if validation_errors or str(closed_block or "").startswith(', final_status
++    )
++    final_block = production_source[final_status:production_source.index("temp_output = None", final_status)]
++    assert 'final_status = "NICHT_FINAL"' in final_block
++    assert predecessor_check < final_status < fail_closed_guard
