@@ -1776,6 +1776,12 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                     # nearby percentage (e.g. CPI/Fed Funds later in the same
                     # row) is not sufficient source evidence.
                     r"(?i)(?<![A-Z0-9])FRED\s+DGS10(?![A-Z0-9])"
+                    # The report's explicit nominal-series label may sit
+                    # between the FRED identity and its bound value:
+                    # "FRED DGS10 (US10Y_NOMINAL): 5.0800%".
+                    # Accept only this exact instrument identity; a foreign or
+                    # real-yield identity must remain unbound and fail closed.
+                    r"(?:\s*\(\s*US10Y_NOMINAL\s*\))?"
                     r"\s*[:=]\s*(?P<value>\d+(?:[,.]\d+)?)\s*%"
                 ),
             )
