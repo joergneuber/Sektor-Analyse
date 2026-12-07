@@ -414,3 +414,60 @@ def test_fred_dgs10_wrong_instrument_identity_remains_blocked():
     assert "Makro-Wert: 5.0800%" not in snapshot
     assert "QUELLENKONFLIKT: OFFEN" in snapshot
     assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+RUN1382_MISLABELLED_SUMMARY = (
+    "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+    "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-07T08:43:27+00:00; "
+    "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs) "
+    "| Quelldatei: Makro_Briefing(2026-12-07).txt; "
+    "US-10J-Rendite (US 10Y Treasury Yield (^TNX)) bei 5.0800 % "
+    "(Datenstand 2026-12-07); Realzins 10Y TIPS bei 2.7800 %; "
+    "Fed Funds Effective Rate bei 3.8900 %."
+)
+RUN1382_FRED_YAHOO_CONFLICT = (
+    "- GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN | "
+    "Instrument: US-10Y Treasury | Makro-Wert: 5.0800% "
+    "(Makro-Provenienz: Quelle=FRED DGS10 "
+    "(https://api.stlouisfed.org/fred/series/observations); "
+    "Abrufzeit=2026-12-07T08:16:53+00:00; Datenstichtag=2026-12-03; "
+    "Einheit=%; Verzögerung=4 Kalendertage) | Live-Wert: 5.0220% "
+    "(Quelle: Yahoo Finance (^TNX); Abrufzeit=2026-12-07T08:43:27+00:00; "
+    "Datenstichtag=2026-12-04; Einheit=%; Verzögerung=Tages-Schlusskurs) | "
+    "Beide Werte bleiben mit eigenem Datenstichtag und eigener Provenienz erhalten."
+)
+
+
+def test_run1382_mislabelled_tnx_summary_is_rebound_only_to_unique_fred_observation():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        RUN1382_MISLABELLED_SUMMARY,
+    ) + "\n" + RUN1382_FRED_YAHOO_CONFLICT
+    repaired = production._trading_radar_treasury_provenienz_ergänzen(
+        report, "", {"Makro": "Makro_Briefing(2026-12-07).txt"}
+    )
+    rates = next(line for line in repaired.splitlines() if line.startswith("Zinsen/Renditen:"))
+    assert "US-10J-Rendite (^TNX): 5.02%" in rates
+    assert "Quelle: Yahoo Finance (^TNX)" in rates
+    assert "Datenstichtag: 2026-12-04" in rates
+    assert "US 10Y Treasury Yield (FRED DGS10 / US10Y_NOMINAL)" in rates
+    assert "5.0800 %" in rates
+    assert "Quelle: FRED DGS10" in rates
+    assert "Datenstichtag: 2026-12-03" in rates
+    assert "Datenstand 2026-12-07" not in rates
+    assert "MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR" not in rates
+    errors = validate_report(repaired)
+    assert not [item for item in errors if item.startswith("M-07:")], errors
+
+
+def test_run1382_mislabelled_tnx_summary_fails_closed_without_unique_fred_provenance():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        RUN1382_MISLABELLED_SUMMARY,
+    )
+    unrepaired = production._trading_radar_treasury_provenienz_ergänzen(
+        report, "", {"Makro": "Makro_Briefing(2026-12-07).txt"}
+    )
+    errors = validate_report(unrepaired)
+    assert any(item.startswith("M-07:") for item in errors), errors
+    assert "5.02% (Quelle: Yahoo Finance (^TNX)" in unrepaired

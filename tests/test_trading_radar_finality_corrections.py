@@ -1394,3 +1394,58 @@ Beispiel.
     )
     assert "Richtung: SHORT" in normalized
     assert "BBB" in normalized and "Richtung: NICHT VERFÜGBAR" in normalized
+
+
+def test_run1379_b4_production_regression_normalizes_narrative_change_without_false_neu():
+    """Reproduce the exact 2026-12-06 Run 1379 delta-classification failure.
+
+    Fixtures preserve section 1 verbatim from the production report and its
+    exact Drive predecessor; sections 2-8 are minimal structural placeholders.
+    The predecessor SHA-256 was independently confirmed from the run-evidence
+    artifact: 9b71d7be55ddace34bd4904c20567eadbf488bc1365b674191d2f454e3abf547.
+    """
+    fixtures = Path(__file__).parent / "fixtures"
+    previous = (fixtures / "b4_run1379_previous_section1.txt").read_text(encoding="utf-8")
+    current = (fixtures / "b4_run1379_current_section1.txt").read_text(encoding="utf-8")
+
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert (len(comparison["neu"]), len(comparison["geaendert"]),
+            len(comparison["unveraendert"]), len(comparison["entfallen"])) == (0, 1, 3, 0)
+
+    # The unnormalized production report must be rejected; normalization must
+    # render only the comparator-backed categories and preserve both statements
+    # verbatim for a non-registered narrative metric.
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    assert normalized != current
+    assert "[NEU] Der S&P 500" not in normalized
+    assert "[GEÄNDERT] Der S&P 500" in normalized
+    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.0800 %" in normalized
+    assert "[UNVERÄNDERT] ISM Manufacturing PMI 55.4" in normalized
+    assert "[UNVERÄNDERT] Kern-CPI 339.9000" in normalized
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" not in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        normalized, previous
+    ) == normalized
+
+
+def test_run1379_narrative_change_evidence_rejects_tampered_before_or_after_text():
+    fixtures = Path(__file__).parent / "fixtures"
+    previous = (fixtures / "b4_run1379_previous_section1.txt").read_text(encoding="utf-8")
+    current = (fixtures / "b4_run1379_current_section1.txt").read_text(encoding="utf-8")
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(current, previous)
+    changed_line = next(line for line in normalized.splitlines() if "[GEÄNDERT] Der S&P 500" in line)
+
+    tampered_before = changed_line.replace(
+        "Vorher: „Der S&P 500 Index", "Vorher: „Der NASDAQ 100 Index", 1
+    )
+    tampered_after = changed_line.replace(
+        "Nachher: „Der S&P 500 Index", "Nachher: „Der NASDAQ 100 Index", 1
+    )
+    for tampered in (tampered_before, tampered_after):
+        report = normalized.replace(changed_line, tampered, 1)
+        assert radar._pruefe_trading_radar_vorberichtsausgabe(report, previous)
