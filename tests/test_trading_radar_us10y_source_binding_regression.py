@@ -1,0 +1,349 @@
+"""Regression tests for source-bound Yahoo ^TNX / FRED DGS10 observations."""
+import pandas as pd
+
+from trading_radar_market_first import append_live_market_snapshot
+from tests.test_m07_production_parser_boundary import production
+from tests.test_trading_radar_report_gate import report_fixture
+from trading_radar_report_gate import validate_report
+
+
+COMBINED_RATES_LINE = (
+    "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+    "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+    "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs) "
+    "| Quelldatei: Makro_Briefing(2026-12-06).txt; "
+    "US-10J-Rendite (US 10Y Treasury Yield (^TNX)): "
+    "5.02% (Yahoo Finance Schlusskurs) / "
+    "5.0800% (FRED DGS10, Datenstand 2026-12-03); "
+    "Fed Funds Effective Rate 3.8900 %; US 2Y Treasury 4.7400 %; "
+    "US 30Y Treasury 5.3100 %; Realzins 10Y TIPS 2.7800 %."
+)
+
+
+def _market_data():
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV",
+        "XLY", "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range(end="2026-12-04", periods=100, freq="B", tz="UTC")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    values = {
+        (symbol, "Close"): [100.0 + i * 0.1 for i in range(len(index))]
+        for symbol in symbols
+    }
+    values[("^VIX", "Close")] = [18.0 + i * 0.01 for i in range(len(index))]
+    values[("DX-Y.NYB", "Close")] = [100.0 + i * 0.01 for i in range(len(index))]
+    values[("DX=F", "Close")] = [100.0 + i * 0.01 for i in range(len(index))]
+    values[("^TNX", "Close")] = [50.22] * len(index)
+    return pd.DataFrame(values, index=index, columns=columns)
+
+
+def _append_snapshot(report):
+    return append_live_market_snapshot(
+        report,
+        fetcher=lambda _symbols: _market_data(),
+        as_of_time="2026-12-06T22:00:00+00:00",
+    )
+
+
+def _fred_macro_text(retrieved_at="2026-12-06T16:00:00+00:00"):
+    # Synthetic test fixture only; not a reconstruction of the missing Run-1379 file.
+    return (
+        "US 10Y Treasury: 5.0800 | Datenstand=2026-12-03 | STATUS=REAL_CACHED | "
+        "SOURCE=FRED DGS10 "
+        "(https://api.stlouisfed.org/fred/series/observations?series_id=DGS10) | "
+        f"RETRIEVED_AT={retrieved_at} | DELAY_DAYS=3 | UNIT=%"
+    )
+
+
+def _replace_rates_line(report, replacement):
+    old = (
+        "Zinsen/Renditen: US 10Y Treasury bei 5,00% | Quelle: FRED DGS10 | "
+        "Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | "
+        "Einheit: % | Verzögerung: 1 Börsentag."
+    )
+    assert old in report
+    return report.replace(old, replacement, 1)
+
+
+def test_run1379_combined_yahoo_fred_row_keeps_values_and_provenance_separate():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        COMBINED_RATES_LINE,
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+
+    conflict = next(
+        line for line in snapshot.splitlines()
+        if ("GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line or "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line)
+    )
+    assert "Makro-Wert: 5.0800%" in conflict
+    assert "Makro-Wert: 5.0200%" not in snapshot
+    assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+    assert "Live-Wert: 5.0220%" in conflict
+    assert "5.02% (Quelle: Yahoo Finance (^TNX)" in snapshot
+    assert "Yahoo Finance (^TNX)" not in conflict.split("Makro-Provenienz:", 1)[1].split("| Live-Wert:", 1)[0]
+
+    enriched = production._trading_radar_treasury_provenienz_ergänzen(
+        snapshot,
+        _fred_macro_text(),
+        {"Makro": "Makro_Briefing(2026-12-06).txt"},
+    )
+    conflict = next(
+        line for line in enriched.splitlines()
+        if ("GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line or "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line)
+    )
+    assert "Makro-Wert: 5.0800%" in conflict
+    assert "Makro-Wert: 5.0200%" not in enriched
+    assert "Quelle=FRED DGS10" in conflict
+    assert "Abrufzeit=2026-12-06T16:00:00+00:00" in conflict
+    assert "Datenstichtag=2026-12-03" in conflict
+    assert "Einheit=%" in conflict
+    assert "Verzögerung=3 Kalendertage" in conflict
+    assert "Quelle: Yahoo Finance (^TNX)" in conflict
+    assert "5.02% (Quelle: Yahoo Finance (^TNX)" in enriched
+    assert not [item for item in validate_report(enriched) if item.startswith("M-07:")]
+
+
+def test_run1379_missing_or_ambiguous_fred_provenance_remains_blocked():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        COMBINED_RATES_LINE,
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+
+    # No loaded FRED record: the report must not borrow the Yahoo fields.
+    missing = production._trading_radar_treasury_provenienz_ergänzen(
+        snapshot, "", {"Makro": "Makro_Briefing(2026-12-06).txt"}
+    )
+    assert "Makro-Wert: 5.0800%" in missing
+    assert "Quelle: Yahoo Finance (^TNX)" not in next(
+        line for line in missing.splitlines()
+        if ("GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line or "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line)
+    ).split("Makro-Provenienz:", 1)[1].split("| Live-Wert:", 1)[0]
+    assert any(item.startswith("M-07:") for item in validate_report(missing))
+
+    # Conflicting retrieval timestamps for the same FRED observation are ambiguous.
+    ambiguous_macro = _fred_macro_text("2026-12-06T16:00:00+00:00") + "\n" + _fred_macro_text(
+        "2026-12-06T16:05:00+00:00"
+    )
+    ambiguous = production._trading_radar_treasury_provenienz_ergänzen(
+        snapshot,
+        ambiguous_macro,
+        {"Makro": "Makro_Briefing(2026-12-06).txt"},
+    )
+    assert any(item.startswith("M-07:") for item in validate_report(ambiguous))
+
+
+def test_unqualified_single_treasury_observation_keeps_legacy_behavior():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury bei 4.9800% "
+        "(Quelle: NICHT VERFÜGBAR; Abrufzeit: NICHT VERFÜGBAR; "
+        "Datenstichtag: NICHT VERFÜGBAR; Einheit: NICHT VERFÜGBAR; "
+        "Verzögerung: NICHT VERFÜGBAR).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    conflict = next(
+        line for line in snapshot.splitlines()
+        if ("GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line or "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line)
+    )
+    assert "Makro-Wert: 4.9800%" in conflict
+    assert "Makro-Wert: 5.0200%" not in conflict
+
+
+
+def test_fred_identity_without_a_locally_bound_value_emits_open_conflict_record():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "FRED DGS10 Datenstand 2026-12-03; FRED-Wert nicht eindeutig ausgewiesen.",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+    assert "Makro-Wert: 5.0200%" not in snapshot
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in snapshot
+    assert "QUELLENKONFLIKT: OFFEN" in snapshot
+    assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+def test_yahoo_tnx_only_observation_is_never_promoted_to_macro():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "5.02% (Quelle: Yahoo Finance (^TNX)" in snapshot
+    assert "Makro-Wert: 5.0200%" not in snapshot
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in snapshot
+
+
+
+def test_fred_identity_does_not_capture_a_nearby_unrelated_percentage():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury Yield (^TNX): 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "FRED DGS10, CPI 3.10%.",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+    assert "Makro-Wert: 3.1000%" not in snapshot
+    assert "Makro-Wert: 5.0200%" not in snapshot
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in snapshot
+    assert "QUELLENKONFLIKT: OFFEN" in snapshot
+    assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+def test_value_before_fred_identity_requires_treasury_context_not_another_metric():
+    unrelated_values = (
+        "CPI 3.10% (FRED DGS10, Datenstand 2026-12-03).",
+        "Fed Funds Effective Rate 3.8900% (FRED DGS10, Datenstand 2026-12-03).",
+    )
+    for unrelated_value in unrelated_values:
+        report = _replace_rates_line(
+            report_fixture(ohlcv_warning=False),
+            "Zinsen/Renditen: US 10Y Treasury Yield (^TNX): 5.02% "
+            "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+            "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+            + unrelated_value,
+        )
+        snapshot, findings = _append_snapshot(report)
+        assert findings == []
+        assert "Makro-Wert: 3.1000%" not in snapshot
+        assert "Makro-Wert: 3.8900%" not in snapshot
+        assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+        assert "QUELLENKONFLIKT: OFFEN" in snapshot
+        assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+    # A value directly following an explicit US-10Y label remains supported.
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury Yield (^TNX): "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "Makro-Wert: 5.0800%" in snapshot
+    assert "Makro-Wert: 5.0200%" not in snapshot
+
+
+def test_multiple_fred_bound_values_are_rejected_as_ambiguous():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury Yield: 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03) / "
+        "5.0900% (FRED DGS10, Datenstand 2026-12-02).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+    assert "mehrere Prozentwerte sind an FRED DGS10 gebunden" in snapshot
+    assert "Makro-Wert: 5.0800%" not in snapshot
+    assert "Makro-Wert: 5.0900%" not in snapshot
+    assert "Makro-Wert: 5.0200%" not in snapshot
+    assert "QUELLENKONFLIKT: OFFEN" in snapshot
+    assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+
+
+def test_fred_value_after_separator_requires_us10y_context_before_slash():
+    unrelated_rows = (
+        "Zinsen/Renditen: CPI 3.10% / 5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: CPI 3.10%; 5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: CPI 3.10% | 5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+    )
+    for rates_line in unrelated_rows:
+        report = _replace_rates_line(
+            report_fixture(ohlcv_warning=False),
+            rates_line,
+        )
+        snapshot, findings = _append_snapshot(report)
+        assert findings == []
+        assert "Makro-Wert: 5.0800%" not in snapshot
+        assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+        assert "QUELLENKONFLIKT: OFFEN" in snapshot
+        assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+def test_explicit_fred_identity_colon_value_binding_remains_supported():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury Yield: 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-06T17:11:18+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "FRED DGS10: 5.0800%.",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    conflict = next(
+        line for line in snapshot.splitlines()
+        if "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line
+        or "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line
+    )
+    assert "Makro-Wert: 5.0800%" in conflict
+    assert "Makro-Wert: 5.0200%" not in snapshot
+
+def test_fred_value_cannot_inherit_treasury_label_across_intervening_metric():
+    unrelated_rows = (
+        "Zinsen/Renditen: US 10Y Treasury: 5.02% / CPI 3.10% / "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: US 10Y Treasury: 5.02%; CPI 3.10%; "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: US 10Y Treasury: 5.02% | CPI 3.10% | "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: US 10Y Treasury: 5.02% CPI 3.10% / "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+        "Zinsen/Renditen: US 10Y Treasury / CPI 3.10% / "
+        "5.0800% (FRED DGS10, Datenstand 2026-12-03).",
+    )
+    for rates_line in unrelated_rows:
+        report = _replace_rates_line(
+            report_fixture(ohlcv_warning=False),
+            rates_line,
+        )
+        snapshot, findings = _append_snapshot(report)
+        assert findings == []
+        assert "Makro-Wert: 5.0800%" not in snapshot
+        assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+        assert "QUELLENKONFLIKT: OFFEN" in snapshot
+        assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+
+def test_every_fred_dgs10_identity_must_have_its_own_bound_value():
+    ambiguous_rows = (
+        "Zinsen/Renditen: FRED DGS10: 5.0800% (Datenstand 2026-12-03); "
+        "CPI 3.10% / 5.0900% (FRED DGS10, Datenstand 2026-12-02).",
+        "Zinsen/Renditen: FRED DGS10: 5.0800%; CPI 3.10%; "
+        "FRED DGS10 ohne eindeutig gebundenen Wert.",
+        "Zinsen/Renditen: 5.0800% (FRED DGS10; Zweitverweis FRED DGS10; "
+        "Datenstand 2026-12-03).",
+    )
+    for rates_line in ambiguous_rows:
+        report = _replace_rates_line(
+            report_fixture(ohlcv_warning=False),
+            rates_line,
+        )
+        snapshot, findings = _append_snapshot(report)
+        assert findings == []
+        assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+        assert "Makro-Wert: 5.0800%" not in snapshot
+        assert "Makro-Wert: 5.0900%" not in snapshot
+        assert "QUELLENKONFLIKT: OFFEN" in snapshot
+        assert any(item.startswith("M-07:") for item in validate_report(snapshot))
