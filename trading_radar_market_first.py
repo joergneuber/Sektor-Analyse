@@ -1758,6 +1758,204 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         ))
         if not (canonical_rate_line or legacy_explicit_observation):
             continue
+        # A mixed source row can contain a Yahoo ^TNX observation followed by
+        # a separate FRED DGS10 observation. The generic Treasury label may
+        # enclose the Yahoo value, so it must not be used to bind the first
+        # number to the macro source. Prefer only values explicitly adjacent
+        # to the FRED DGS10 identity whenever that identity occurs in the row.
+        fred_identity_present = bool(re.search(r"(?i)(?<![A-Z0-9])FRED\s+DGS10(?![A-Z0-9])", source_line))
+        if fred_identity_present:
+            fred_value_patterns = (
+                re.compile(
+                    r"(?i)(?P<value>\d+(?:[,.]\d+)?)\s*%"
+                    r"(?=\s*\(\s*(?:(?:Quelle|Source)\s*[:=]\s*)?FRED\s+DGS10(?![A-Z0-9]))"
+                ),
+                re.compile(
+                    # A value after the series identity is accepted only when
+                    # the report explicitly binds it with ":" or "=". A mere
+                    # nearby percentage (e.g. CPI/Fed Funds later in the same
+                    # row) is not sufficient source evidence.
+                    r"(?i)(?<![A-Z0-9])FRED\s+DGS10(?![A-Z0-9])"
+                    r"\s*[:=]\s*(?P<value>\d+(?:[,.]\d+)?)\s*%"
+                ),
+            )
+            fred_matches = []
+            for pattern_index, pattern in enumerate(fred_value_patterns):
+                for candidate in pattern.finditer(source_line):
+                    if pattern_index == 0:
+                        # The value-before-identity form is valid only when
+                        # it follows an explicit US-10Y Treasury label, or is
+                        # the first item after a separator whose preceding
+                        # segment identifies US-10Y or an already-bound FRED
+                        # observation. A bare separator is not source evidence:
+                        # CPI/Fed Funds percentages must never become Treasury.
+                        prefix_before_value = source_line[:candidate.start()]
+                        separator_depths = []
+                        parenthesis_depth = 0
+                        for character in prefix_before_value:
+                            separator_depths.append(parenthesis_depth)
+                            if character == "(":
+                                parenthesis_depth += 1
+                            elif character == ")":
+                                parenthesis_depth = max(0, parenthesis_depth - 1)
+                        separators = [
+                            match for match in re.finditer(r"\s+/\s+|[;|]", prefix_before_value)
+                            if separator_depths[match.start()] == 0
+                        ]
+                        last_separator = separators[-1] if separators else None
+                        preceding_segment = (
+                            prefix_before_value[last_separator.end():].strip()
+                            if last_separator else prefix_before_value.strip()
+                        )
+                        treasury_label_expression = (
+                            r"(?:US\s*[- ]?\s*10Y(?:\s*[- ]?Treasury)?"
+                            r"(?:\s*[- ]?Yield)?|10Y\s*[- ]?US\s*[- ]?Treasury"
+                            r"|10\s*[- ]?year\s+US\s+Treasury(?:\s+Yield)?"
+                            r"|10\s*[- ]?jährig(?:er|e|en)?\s+US\s*[- ]?(?:Treasury|Rendite)"
+                            r"|US\s*[- ]?10J\s*[- ]?Rendite)"
+                        )
+                        if preceding_segment:
+                            valid_fred_context = bool(re.search(
+                                r"(?i)" + treasury_label_expression
+                                + r"(?:\s*\([^)]*\))*"
+                                + r"(?:\s+bei)?\s*[:=]?$",
+                                preceding_segment,
+                            ))
+                        else:
+                            # An empty segment after a separator is only
+                            # meaningful when the preceding segment identifies
+                            # US-10Y or an already-bound FRED observation.
+                            previous_separator = separators[-2] if len(separators) >= 2 else None
+                            previous_segment = (
+                                prefix_before_value[
+                                    previous_separator.end():last_separator.start()
+                                ].strip()
+                                if previous_separator and last_separator
+                                else (
+                                    prefix_before_value[:last_separator.start()].strip()
+                                    if last_separator else ""
+                                )
+                            )
+                            previous_treasury_label = (
+                                re.search(
+                                    r"(?i)" + treasury_label_expression,
+                                    previous_segment,
+                                )
+                                if last_separator else None
+                            )
+                            previous_segment_values = list(re.finditer(
+                                r"\d+(?:[,.]\d+)?\s*%",
+                                previous_segment,
+                            ))
+                            previous_segment_has_treasury_label = False
+                            if previous_treasury_label and len(previous_segment_values) <= 1:
+                                # If the previous segment contains a percentage,
+                                # it must be the value directly bound to the Treasury
+                                # label. Intervening metric text (e.g. CPI) invalidates
+                                # the context even when no separator was printed.
+                                value_start = (
+                                    previous_segment_values[0].start()
+                                    if previous_segment_values else len(previous_segment)
+                                )
+                                if not previous_segment_values or value_start >= previous_treasury_label.end():
+                                    between_label_and_value = previous_segment[
+                                        previous_treasury_label.end():value_start
+                                    ]
+                                    outside_parentheses = []
+                                    nested_depth = 0
+                                    for character in between_label_and_value:
+                                        if character == "(":
+                                            nested_depth += 1
+                                        elif character == ")" and nested_depth:
+                                            nested_depth -= 1
+                                        elif nested_depth == 0:
+                                            outside_parentheses.append(character)
+                                    binding_gap = "".join(outside_parentheses)
+                                    previous_segment_has_treasury_label = bool(re.fullmatch(
+                                        r"(?i)\s*(?:bei\s*)?[:=]?\s*",
+                                        binding_gap,
+                                    ))
+                            previous_segment_is_already_bound_fred = bool(
+                                last_separator
+                                and any(
+                                    prior_match.end() <= last_separator.start()
+                                    for prior_match in fred_matches
+                                )
+                                and re.search(
+                                    r"(?i)(?<![A-Z0-9])FRED\s+DGS10(?![A-Z0-9])",
+                                    previous_segment,
+                                )
+                            )
+                            valid_fred_context = bool(
+                                previous_segment_has_treasury_label
+                                or previous_segment_is_already_bound_fred
+                            )
+                        if not valid_fred_context:
+                            continue
+                    fred_matches.append(candidate)
+            # Do not fall back to a generic Treasury match when a FRED identity
+            # exists but no value can be bound to it. Keep the uncertainty
+            # visible; M-07 remains the authority for release eligibility.
+            seen_fred_spans = set()
+            unique_fred_matches = []
+            for match in fred_matches:
+                if match.span() not in seen_fred_spans:
+                    seen_fred_spans.add(match.span())
+                    unique_fred_matches.append(match)
+            fred_identity_count = len(re.findall(
+                r"(?i)(?<![A-Z0-9])FRED\s+DGS10(?![A-Z0-9])",
+                source_line,
+            ))
+            if fred_identity_count != len(unique_fred_matches) or len(unique_fred_matches) != 1:
+                if fred_identity_count != len(unique_fred_matches):
+                    reason = (
+                        "nicht jede FRED-DGS10-Identität ist einem eigenen "
+                        "Prozentwert eindeutig zugeordnet"
+                    )
+                else:
+                    reason = (
+                        "kein eindeutig zugehöriger Prozentwert ist lokal gebunden"
+                        if not unique_fred_matches
+                        else "mehrere Prozentwerte sind an FRED DGS10 gebunden"
+                    )
+                lines.append(
+                    "- US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG "
+                    f"(FRED DGS10 ist in der Zinszeile genannt, aber {reason}; "
+                    "keine Makro-Beobachtung erzeugt)."
+                )
+                if tnx is not None:
+                    # Emit an explicitly OPEN, one-sided conflict diagnostic.
+                    # The known Yahoo observation is retained with its own
+                    # provenance; no Makro-Wert is invented. M-07 recognizes
+                    # the incomplete Makro/Live role pair and therefore blocks.
+                    lines.append(
+                        "- QUELLENKONFLIKT: OFFEN | Instrument: US-10Y Treasury | "
+                        f"Live-Wert: {tnx:.4f}% (Quelle: Yahoo Finance (^TNX); "
+                        f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; "
+                        "Einheit: %; Verzögerung: Tages-Schlusskurs) | "
+                        "Makro-Quellenbindung: NICHT EINDEUTIG "
+                        "(FRED DGS10 genannt, aber kein Makro-Wert eindeutig gebunden; "
+                        "kein Makro-Wert wird behauptet)."
+                    )
+                continue
+            match = unique_fred_matches[0]
+            try:
+                observed_value = float(match.group("value").replace(",", "."))
+            except (TypeError, ValueError):
+                lines.append(
+                    "- US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG "
+                    "(der gebundene FRED-DGS10-Prozentwert ist nicht numerisch; "
+                    "keine Makro-Beobachtung erzeugt)."
+                )
+                continue
+            macro_observations.append((observed_value, _macro_provenance(source_line, match)))
+            continue
+
+        # A Yahoo ^TNX observation is a market observation, never a macro
+        # observation. Without an explicit FRED DGS10 binding, do not relabel it.
+        if re.search(r"(?i)\bYahoo\s+Finance\b", source_line):
+            continue
+
         for match in treasury_value_pattern.finditer(source_line):
             try:
                 observed_value = float(match.group(1).replace(",", "."))
