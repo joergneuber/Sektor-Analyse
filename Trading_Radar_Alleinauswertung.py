@@ -1939,7 +1939,18 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
 
 
 def _normalisiere_trading_radar_delta_aussage(value):
+    """Normalize an executive delta claim without treating report dates as facts.
+
+    Explicit ``Datenstand YYYY-MM-DD`` annotations in these short claims are
+    report metadata. A cutoff rollover alone must not turn an otherwise
+    identical assertion into GEÄNDERT. Other dates (e.g. event dates) remain
+    substantive text and are deliberately preserved.
+    """
     value = str(value or "").casefold()
+    value = re.sub(
+        r"\(?\s*datenstand\s+\d{4}-\d{2}(?:-\d{2})?\s*\)?",
+        " ", value, flags=re.IGNORECASE,
+    )
     value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
     return re.sub(r"\s+", " ", value).strip()
 
