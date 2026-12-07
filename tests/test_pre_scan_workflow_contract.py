@@ -75,7 +75,9 @@ def test_gate_downgraded_nonfinal_report_is_emailed_but_never_regularly_uploaded
     assert "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL == 'NICHT_FINAL'" in email
     assert "TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}" in email
     assert "steps.trading-radar-report-check.outcome == 'success'" in drive
-    assert "steps.trading-radar.outputs.fachlich_final == 'FINAL'" in drive
+    assert "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL'" in drive
+    assert "steps.trading-radar.outputs.fachlich_final == 'FINAL'" not in drive
+    assert "TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}" in drive
 
 
 def test_any_early_report_check_failure_exports_nicht_final():

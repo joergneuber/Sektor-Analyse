@@ -135,8 +135,16 @@ class TradingRadarDataContractTests(unittest.TestCase):
         self.assertIn("if ! python trading_radar_report_gate.py", workflow)
         self.assertIn("s/^TRADING_RADAR_FACHLICH_FINAL=FINAL$/TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL/", workflow)
         self.assertIn("retention-days: 90", workflow)
-        self.assertIn("steps.trading-radar-report-check.outcome == 'success' && steps.trading-radar.outputs.fachlich_final == 'FINAL'", workflow)
-        self.assertIn("steps.trading-radar.outputs.fachlich_final == 'FINAL'", workflow)
+        upload_marker = "      - name: Daten hochladen\n"
+        self.assertEqual(workflow.count(upload_marker), 1)
+        upload = workflow.split(upload_marker, 1)[1].split("\n      # ", 1)[0]
+        self.assertIn("steps.trading-radar-report-check.outcome == 'success'", upload)
+        self.assertIn("steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL'", upload)
+        self.assertIn(
+            "TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}",
+            upload,
+        )
+        self.assertNotIn("steps.trading-radar.outputs.fachlich_final == 'FINAL'", upload)
 
     def test_actual_report_writer_preserves_all_chapter_headings_with_msci_cache(self):
         with tempfile.TemporaryDirectory() as temp_dir:
