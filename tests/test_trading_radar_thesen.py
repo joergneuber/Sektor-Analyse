@@ -21,6 +21,33 @@ def report(data):
     return "Auswertung\n```TRADING_RADAR_THESEN_JSON\n" + json.dumps(data) + "\n```"
 
 
+def test_exact_duplicate_identity_echo_is_normalized_before_thesis_id_validation():
+    from trading_radar_neuauswertung import validate_thesis_ids_match_report
+
+    data = payload()
+    thesis_id = data["theses"][0]["thesis_id"]
+    alternative = data["theses"][0]["alternative"]
+    record = (
+        f"Thesis ID: {thesis_id}\n"
+        f"Alternative: {alternative}\n"
+        "Status: BESTÄTIGT\n"
+        "Version: 1\n"
+        "Konfidenz: mittel\n"
+    )
+    report_text = (
+        "2. Thesen-Update\n"
+        + record
+        + "\n"
+        + record
+        + "```TRADING_RADAR_THESEN_JSON\n"
+        + json.dumps(data, ensure_ascii=False)
+        + "\n```\n"
+        + "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+
+    assert validate_thesis_ids_match_report(report_text, data) == []
+
+
 def test_no_block_does_not_create_register(tmp_path):
     path = tmp_path / "register.json"
     result = update_register("normaler Bericht", str(path))
