@@ -20,6 +20,7 @@ NICHT importiert und daher auch nicht ausgefuehrt.
 from __future__ import annotations
 
 import argparse
+import csv
 from contextlib import contextmanager
 import ast
 import datetime as dt
@@ -268,6 +269,11 @@ def _analyse_trading_day_gaps(
     reasons: dict[str, str] = {}
     calendars_by_ticker: dict[str, str] = {}
     normalized_dates: dict[str, set[str]] = {}
+    calendar_session_count = 0
+    expected_session_count = 0
+    observed_expected_session_count = 0
+    missing_session_count = 0
+    legitimate_excluded_session_count = 0
 
     for ticker, raw_dates in observed_dates_by_ticker.items():
         dates = {pd.Timestamp(value).date().isoformat() for value in raw_dates if value}
@@ -338,7 +344,13 @@ def _analyse_trading_day_gaps(
                 if first_date <= value <= last_date
             ]
             expected_dates = _expected_daily_bar_dates(calendar_name, session_dates)
+            observed_expected_dates = expected_dates & normalized_dates[ticker]
             missing_dates = sorted(expected_dates - normalized_dates[ticker])
+            calendar_session_count += len(session_dates)
+            expected_session_count += len(expected_dates)
+            observed_expected_session_count += len(observed_expected_dates)
+            missing_session_count += len(missing_dates)
+            legitimate_excluded_session_count += len(set(session_dates) - expected_dates)
             recent_missing = [value for value in missing_dates if value >= recent_cutoff]
             historical_missing = [value for value in missing_dates if value < recent_cutoff]
             if missing_dates:
@@ -352,7 +364,10 @@ def _analyse_trading_day_gaps(
                     "calendar": calendar_name,
                     "first_date": first_dates[ticker],
                     "last_date": last_dates[ticker],
+                    "calendar_sessions": len(session_dates),
                     "expected_sessions": len(expected_dates),
+                    "observed_expected_sessions": len(observed_expected_dates),
+                    "legitimate_excluded_sessions": len(set(session_dates) - expected_dates),
                     "missing_sessions": len(missing_dates),
                     "recent_missing_sessions": len(recent_missing),
                     "historical_missing_sessions": len(historical_missing),
@@ -372,6 +387,11 @@ def _analyse_trading_day_gaps(
         "calendar_unverified_reasons": reasons,
         "calendar_by_ticker": calendars_by_ticker,
         "trading_day_gap_details": details,
+        "calendar_session_count": calendar_session_count,
+        "expected_session_count": expected_session_count,
+        "observed_expected_session_count": observed_expected_session_count,
+        "missing_session_count": missing_session_count,
+        "legitimate_excluded_session_count": legitimate_excluded_session_count,
         "trading_day_gap_policy_days": int(recent_days),
     }
 
@@ -1137,6 +1157,8 @@ def update_database(
         "gap_tickers_attempted": 0, "gap_rows_added": 0,
         "gap_repair_errors": 0, "gap_sessions_remaining": 0,
         "gap_tickers_remaining": 0, "gap_calendar_unverified": 0,
+        "gap_registry_reconciliation_before": None,
+        "gap_registry_reconciliation_after": None,
     }
     with _connect(db_path) as conn:
         latest = _db_latest(conn)
@@ -1281,6 +1303,11 @@ def update_database(
             stats["gap_tickers_found"] = gap_scan["gap_ticker_count"]
             stats["gap_sessions_found"] = gap_scan["gap_session_count"]
             stats["gap_calendar_unverified"] = len(gap_scan["calendar_unverified_tickers"])
+            stats["gap_registry_reconciliation_before"] = _reconcile_dynamic_gaps_with_registry(
+                initial_gap_dates, lookback_start=gap_scan.get("lookback_start"),
+                lookback_end=gap_scan.get("lookback_end"), tickers=provider_tickers,
+                window_by_ticker=gap_scan.get("lookback_bounds_by_ticker"),
+            )
 
             gap_tickers = sorted(initial_gap_dates)
             for batch in _chunks(gap_tickers, BATCH_SIZE):
@@ -1348,6 +1375,11 @@ def update_database(
             )
             stats["gap_sessions_remaining"] = remaining["gap_session_count"]
             stats["gap_tickers_remaining"] = remaining["gap_ticker_count"]
+            stats["gap_registry_reconciliation_after"] = _reconcile_dynamic_gaps_with_registry(
+                remaining["gap_dates_by_ticker"], lookback_start=remaining.get("lookback_start"),
+                lookback_end=remaining.get("lookback_end"), tickers=provider_tickers,
+                window_by_ticker=remaining.get("lookback_bounds_by_ticker"),
+            )
         else:
             stats["gap_repair_skipped"] = True
 
@@ -1363,6 +1395,25 @@ def update_database(
             **stats, db=db_path
         )
     )
+    for phase in ("before", "after"):
+        reconciliation = stats.get(f"gap_registry_reconciliation_{phase}")
+        if isinstance(reconciliation, dict):
+            if reconciliation.get("status") == "COMPLETE":
+                print(
+                    "HIST-OHLCV-GAP-REGISTRY-RECONCILIATION: "
+                    f"phase={phase} dynamic={reconciliation['dynamic_gap_sessions']} "
+                    f"registered={reconciliation['registered_gap_sessions_in_window']} "
+                    f"matched={reconciliation['matched_gap_sessions']} "
+                    f"new={reconciliation['new_dynamic_gap_sessions']} "
+                    f"registry_only_not_currently_detected={reconciliation['registry_only_not_currently_detected_sessions']} "
+                    f"outside_window={reconciliation['registry_outside_window_sessions']} "
+                    f"not_scanned={reconciliation['registry_not_scanned_sessions']}"
+                )
+            else:
+                print(
+                    "HIST-OHLCV-GAP-REGISTRY-RECONCILIATION: "
+                    f"phase={phase} status=UNAVAILABLE reason={reconciliation.get('reason', 'unknown')}"
+                )
     if stats["missing_after"]:
         print(
             f"WARNUNG-HIST-OHLCV: Datenbank unvollstaendig: "
@@ -1533,6 +1584,7 @@ def _detect_recent_trading_day_gaps(
             "calendar_unverified_reasons": {},
             "lookback_start": cutoff,
             "lookback_end": None,
+            "lookback_bounds_by_ticker": {},
         }
 
     with _connect(db_path) as conn:
@@ -1552,6 +1604,7 @@ def _detect_recent_trading_day_gaps(
     unverified: set[str] = set()
     reasons: dict[str, str] = {}
     completed_by_calendar: dict[str, str | None] = {}
+    lookback_bounds_by_ticker: dict[str, dict[str, str]] = {}
 
     for ticker in symbols:
         date_bounds = bounds.get(ticker)
@@ -1601,6 +1654,10 @@ def _detect_recent_trading_day_gaps(
             session_dates = _calendar_session_dates(
                 calendar_name, range_start, expected_end
             )
+            lookback_bounds_by_ticker[ticker] = {
+                "start": range_start,
+                "end": expected_end,
+            }
             expected_dates = {
                 value for value in session_dates if range_start <= value <= expected_end
             }
@@ -1624,6 +1681,7 @@ def _detect_recent_trading_day_gaps(
         },
         "lookback_start": cutoff,
         "lookback_end": max(completed_by_calendar.values(), default=None),
+        "lookback_bounds_by_ticker": lookback_bounds_by_ticker,
     }
 
 
@@ -1683,6 +1741,151 @@ def _insert_missing_frames(
     return inserted
 
 
+def _build_audit_dimensions(status_counts: dict, gap_audit: dict) -> dict:
+    """Keep symbol validity and expected-session coverage as separate facts."""
+    counts = {state: int((status_counts or {}).get(state, 0) or 0)
+              for state in ("VALID", "MISSING", "STALE", "INVALID")}
+    total = int((status_counts or {}).get("TOTAL", sum(counts.values())) or 0)
+    counts["OTHER"] = max(0, total - sum(counts.values()))
+    symbol_status = "UNAVAILABLE" if total <= 0 else ("VALID" if counts["VALID"] == total else "INCOMPLETE")
+    gap_tickers = list((gap_audit or {}).get("gap_tickers", []) or [])
+    recent_gap_tickers = list((gap_audit or {}).get("recent_gap_tickers", []) or [])
+    historical_only = list((gap_audit or {}).get("historical_only_gap_tickers", []) or [])
+    calendar_unverified = list((gap_audit or {}).get("calendar_unverified_tickers", []) or [])
+    calendar_incomplete = list((gap_audit or {}).get("calendar_coverage_incomplete_tickers", []) or [])
+    session_status = (
+        "UNAVAILABLE" if total <= 0 else
+        "GAPS" if gap_tickers else
+        "UNVERIFIED" if calendar_unverified or calendar_incomplete else "COMPLETE"
+    )
+    return {
+        "symbol_validity": {"status": symbol_status, "counts": {**counts, "TOTAL": total}},
+        "session_coverage": {
+            "status": session_status,
+            "gap_ticker_count": len(gap_tickers),
+            "recent_gap_ticker_count": len(recent_gap_tickers),
+            "historical_only_gap_ticker_count": len(historical_only),
+            "calendar_unverified_ticker_count": len(calendar_unverified),
+            "calendar_coverage_incomplete_ticker_count": len(calendar_incomplete),
+            "calendar_session_count": int((gap_audit or {}).get("calendar_session_count", 0) or 0),
+            "expected_session_count": int((gap_audit or {}).get("expected_session_count", 0) or 0),
+            "observed_expected_session_count": int((gap_audit or {}).get("observed_expected_session_count", 0) or 0),
+            "unresolved_gap_session_count": int((gap_audit or {}).get("missing_session_count", 0) or 0),
+            "legitimate_excluded_session_count": int((gap_audit or {}).get("legitimate_excluded_session_count", 0) or 0),
+        },
+    }
+
+
+def _reconcile_dynamic_gaps_with_registry(
+    gap_dates_by_ticker: dict, *, lookback_start: str | None, lookback_end: str | None,
+    tickers: Iterable[str] | None = None, registry_path: Path | str | None = None,
+    window_by_ticker: dict | None = None,
+) -> dict:
+    """Diagnostic-only comparison of fresh dynamic gaps with the static registry.
+
+    No registry, repair queue, quality status, or gap policy is modified.
+    Registry-only rows are named "not currently detected", never "resolved".
+    """
+    try:
+        if registry_path is None:
+            from ohlcv_quality_gate import DEFAULT_GAP_REGISTRY
+            path = Path(DEFAULT_GAP_REGISTRY)
+        else:
+            path = Path(registry_path)
+        if not path.is_file():
+            return {"status": "UNAVAILABLE", "registry_path": str(path), "reason": "Gap-Registry fehlt oder ist keine Datei"}
+        if not lookback_start or not lookback_end:
+            return {"status": "UNAVAILABLE", "registry_path": str(path), "reason": "Dynamisches Gap-Fenster besitzt keinen vollständigen Start-/Endstichtag"}
+        start = pd.Timestamp(lookback_start).date().isoformat()
+        end = pd.Timestamp(lookback_end).date().isoformat()
+        if start > end:
+            return {"status": "UNAVAILABLE", "registry_path": str(path), "reason": "Dynamisches Gap-Fenster ist invertiert"}
+        selected = {str(v).strip().upper() for v in (tickers or []) if str(v).strip()}
+        if not selected:
+            selected = {str(v).strip().upper() for v in (gap_dates_by_ticker or {}) if str(v).strip()}
+        normalized_windows = {}
+        for raw_ticker, bounds in (window_by_ticker or {}).items():
+            ticker = str(raw_ticker).strip().upper()
+            if not ticker or not isinstance(bounds, dict):
+                continue
+            try:
+                window_start = pd.Timestamp(bounds.get("start")).date().isoformat()
+                window_end = pd.Timestamp(bounds.get("end")).date().isoformat()
+            except (TypeError, ValueError):
+                continue
+            if window_start <= window_end:
+                normalized_windows[ticker] = (window_start, window_end)
+        dynamic = set()
+        for raw_ticker, days in (gap_dates_by_ticker or {}).items():
+            ticker = str(raw_ticker).strip().upper()
+            if ticker not in selected:
+                continue
+            ticker_window = normalized_windows.get(ticker, (start, end))
+            for raw_day in (days or []):
+                day = pd.Timestamp(raw_day).date().isoformat()
+                if ticker_window[0] <= day <= ticker_window[1]:
+                    dynamic.add((ticker, day))
+        registry_window, registry_outside, registry_not_scanned, seen = set(), set(), set(), set()
+        raw_rows = duplicate_rows = 0
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames or not {"ticker", "missing_date"}.issubset({str(v).strip() for v in reader.fieldnames}):
+                return {"status": "UNAVAILABLE", "registry_path": str(path), "reason": "Gap-Registry besitzt nicht die Pflichtspalten ticker/missing_date"}
+            for row in reader:
+                raw_rows += 1
+                timeframe = str(row.get("timeframe") or "1d").strip().casefold()
+                if timeframe not in {"1d", "1day", "daily", "1 day"}:
+                    continue
+                ticker = str(row.get("ticker") or "").strip().upper()
+                day = str(row.get("missing_date") or "").strip()[:10]
+                if not ticker or ticker not in selected or not day:
+                    continue
+                try:
+                    day = pd.Timestamp(day).date().isoformat()
+                except (TypeError, ValueError):
+                    continue
+                key = (ticker, day)
+                if key in seen:
+                    duplicate_rows += 1
+                seen.add(key)
+                ticker_window = normalized_windows.get(ticker)
+                if window_by_ticker is not None and ticker_window is None:
+                    registry_not_scanned.add(key)
+                elif ticker_window is not None and ticker_window[0] <= day <= ticker_window[1]:
+                    registry_window.add(key)
+                elif ticker_window is not None:
+                    registry_outside.add(key)
+                elif start <= day <= end:
+                    registry_window.add(key)
+                else:
+                    registry_outside.add(key)
+        matched = dynamic & registry_window
+        new_dynamic = dynamic - registry_window
+        registry_only = registry_window - dynamic
+        def grouped(values):
+            result = {}
+            for ticker, day in sorted(values):
+                result.setdefault(ticker, []).append(day)
+            return result
+        return {
+            "status": "COMPLETE", "registry_path": str(path), "window_start": start, "window_end": end,
+            "selected_ticker_count": len(selected), "registry_rows_read": raw_rows,
+            "duplicate_registry_rows": duplicate_rows, "dynamic_gap_sessions": len(dynamic),
+            "registered_gap_sessions_in_window": len(registry_window), "matched_gap_sessions": len(matched),
+            "new_dynamic_gap_sessions": len(new_dynamic),
+            "registry_only_not_currently_detected_sessions": len(registry_only),
+            "registry_outside_window_sessions": len(registry_outside),
+            "registry_not_scanned_sessions": len(registry_not_scanned),
+            "new_dynamic_gap_dates_by_ticker": grouped(new_dynamic),
+            "registry_only_not_currently_detected_dates_by_ticker": grouped(registry_only),
+            "registry_outside_window_dates_by_ticker": grouped(registry_outside),
+            "registry_not_scanned_dates_by_ticker": grouped(registry_not_scanned),
+        }
+    except (OSError, UnicodeError, ValueError, TypeError, OverflowError, csv.Error) as exc:
+        return {"status": "UNAVAILABLE", "registry_path": str(registry_path) if registry_path is not None else None,
+                "reason": f"Gap-Registry-Abgleich nicht ausführbar: {type(exc).__name__}: {exc}"}
+
+
 def audit_snapshot(
     db_path: Path = DEFAULT_DB,
     source_file: Path = DEFAULT_SOURCE_FILE,
@@ -1713,6 +1916,7 @@ def audit_snapshot(
             "historical_only_gap_tickers": [], "calendar_unverified_tickers": [],
             "calendar_coverage_incomplete_tickers": [],
             "trading_day_gap_details": {},
+            **_build_audit_dimensions({}, {}),
             "error": f"OHLCV-Datenbank fehlt: {db_path}",
         }
     try:
@@ -1870,6 +2074,7 @@ def audit_snapshot(
             for state in ("VALID", "MISSING", "STALE", "INVALID")
         }
         status_counts["TOTAL"] = sum(status_counts.values())
+        audit_dimensions = _build_audit_dimensions(status_counts, gap_audit)
         candidate_impact = (
             "affected_candidates_detected" if affected
             else "none_detected_in_checked_candidates"
@@ -1896,6 +2101,7 @@ def audit_snapshot(
             "candidate_impact": candidate_impact,
             "quality_status_counts": status_counts,
             "quality_status_by_ticker": status_by_ticker,
+            **audit_dimensions,
             "source": str(db_path),
         }
     except Exception as exc:
@@ -1907,6 +2113,7 @@ def audit_snapshot(
             "historical_only_gap_tickers": [], "calendar_unverified_tickers": [],
             "calendar_coverage_incomplete_tickers": [],
             "trading_day_gap_details": {},
+            **_build_audit_dimensions({}, {}),
             "error": f"OHLCV-Prüfung fehlgeschlagen: {type(exc).__name__}: {exc}",
         }
 

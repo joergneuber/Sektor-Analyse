@@ -2039,14 +2039,22 @@ def _trading_radar_evidenz_messwerte(value):
 def _trading_radar_delta_aussage_fuer_vergleich(value):
     """Remove a Vorher/Nachher pair but retain its Nachher value exactly once."""
     text = str(value or "")
+    quoted_pattern = re.compile(
+        r"(?i)\s*\(\s*Vorher\s*:\s*„(?P<before>.*?)“\s*"
+        r"(?:→|->)\s*Nachher\s*:\s*„(?P<after>.*?)“\s*\)"
+    )
     pattern = re.compile(
         r"(?i)\s*\(\s*Vorher\s*:\s*.*?\s*(?:→|->)\s*Nachher\s*:\s*(.*?)\)"
     )
-    match = pattern.search(text)
-    if not match:
-        return text.strip()
+    match = quoted_pattern.search(text)
+    if match:
+        after_value = match.group("after").strip()
+    else:
+        match = pattern.search(text)
+        if not match:
+            return text.strip()
+        after_value = match.group(1).strip(" \t().")
     claim = (text[:match.start()] + text[match.end():]).strip()
-    after_value = match.group(1).strip(" \t().")
     after_numbers = _trading_radar_evidenz_messwerte(after_value)
     claim_numbers = _trading_radar_evidenz_messwerte(claim)
     if after_numbers and all(claim_numbers.count(number) >= after_numbers.count(number) for number in set(after_numbers)):
@@ -2373,18 +2381,33 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
         rendered.append(("NEU", claim))
 
     for item in comparison.get("geaendert", []):
-        old_metrics = _trading_radar_erkannte_kennzahlen(item.get("vorher", ""))
-        new_metrics = _trading_radar_erkannte_kennzahlen(item.get("nachher", ""))
-        if len(old_metrics) != 1 or len(new_metrics) != 1:
+        old_statement = str(item.get("vorher", "")).strip()
+        new_statement = str(item.get("nachher", "")).strip()
+        old_metrics = _trading_radar_erkannte_kennzahlen(old_statement)
+        new_metrics = _trading_radar_erkannte_kennzahlen(new_statement)
+        if len(old_metrics) == 1 and len(new_metrics) == 1:
+            old_key, old_value = old_metrics[0]
+            new_key, new_value = new_metrics[0]
+            if old_key != new_key:
+                return text
+            claim = _trading_radar_delta_metric_claim(new_key, new_value)
+            before = _trading_radar_delta_evidence_value(old_key, old_value)
+            after = _trading_radar_delta_evidence_value(new_key, new_value)
+            claim += f" (Vorher: {before} → Nachher: {after})."
+        elif not old_metrics and not new_metrics and old_statement and new_statement:
+            # Some legitimate changes are narrative observations rather than
+            # registered scalar metrics (e.g. an index trend description with
+            # newly attached close/return context). Preserve both exact source
+            # statements instead of abandoning normalization and leaving the
+            # model's potentially incorrect NEU/GEÄNDERT labels in place.
+            claim = new_statement.rstrip(" .")
+            claim += (
+                f" (Vorher: „{old_statement}“ → Nachher: „{new_statement}“)."
+            )
+        else:
+            # A partial or multi-metric match is ambiguous. Keep the original
+            # report so the independent gate fails closed; never invent a pair.
             return text
-        old_key, old_value = old_metrics[0]
-        new_key, new_value = new_metrics[0]
-        if old_key != new_key:
-            return text
-        claim = _trading_radar_delta_metric_claim(new_key, new_value)
-        before = _trading_radar_delta_evidence_value(old_key, old_value)
-        after = _trading_radar_delta_evidence_value(new_key, new_value)
-        claim += f" (Vorher: {before} → Nachher: {after})."
         rendered.append(("GEÄNDERT", claim))
 
     for item in comparison.get("unveraendert", []):
@@ -2945,7 +2968,12 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
         erkannte[category].add(normalized_claim)
 
         if category == "GEÄNDERT":
-            evidence = re.search(
+            quoted_evidence = re.search(
+                r"(?i)Vorher\s*:\s*„(?P<before>.*?)“\s*(?:→|->)\s*"
+                r"Nachher\s*:\s*„(?P<after>.*?)“",
+                claim,
+            )
+            evidence = quoted_evidence or re.search(
                 r"(?i)Vorher\s*:\s*(.+?)\s*(?:→|->)\s*Nachher\s*:\s*(.+?)(?:[.)]\s*$|$)",
                 claim,
             )
@@ -2954,8 +2982,12 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                     "Vorberichtvergleich: GEÄNDERT-Aussage enthält keinen expliziten Vorher-/Nachher-Beleg."
                 )
             else:
-                before_value = evidence.group(1).strip(" \t().")
-                after_value = evidence.group(2).strip(" \t().")
+                if quoted_evidence:
+                    before_value = evidence.group("before").strip()
+                    after_value = evidence.group("after").strip()
+                else:
+                    before_value = evidence.group(1).strip(" \t().")
+                    after_value = evidence.group(2).strip(" \t().")
                 if not before_value or not after_value:
                     errors.append("Vorberichtvergleich: Vorher-/Nachher-Beleg ist leer.")
                 else:
@@ -2999,15 +3031,25 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                         )
                         return len(fragment_tokens) >= 2 and fragment_tokens.issubset(source_tokens)
 
-                    evidence_valid = bool(expected_change) and (
-                        evidence_is_grounded(before_value, old_statement)
-                        and evidence_is_grounded(after_value, new_statement)
+                    full_statement_evidence = bool(
+                        expected_change
+                        and not old_metrics and not new_metrics
+                        and norm(before_value) == norm(old_statement)
+                        and norm(after_value) == norm(new_statement)
+                    )
+                    evidence_valid = (
+                        full_statement_evidence
+                        or (
+                            bool(expected_change)
+                            and evidence_is_grounded(before_value, old_statement)
+                            and evidence_is_grounded(after_value, new_statement)
+                        )
                     )
                     before_numbers = _trading_radar_evidenz_messwerte(before_value)
                     after_numbers = _trading_radar_evidenz_messwerte(after_value)
                     before_ratio = _trading_radar_delta_evidence_breadth_ratio(before_value)
                     after_ratio = _trading_radar_delta_evidence_breadth_ratio(after_value)
-                    if before_numbers or after_numbers:
+                    if (before_numbers or after_numbers) and not full_statement_evidence:
                         if before_ratio or after_ratio:
                             evidence_valid = (
                                 evidence_valid
@@ -21874,18 +21916,78 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
         r"|10\s*[- ]?year(?:\s+US)?\s+Treasury"
         r"|10\s*[- ]?year(?:\s+US)?\s+yield"
         r"|10\s*[- ]?jährig(?:er|e|en)?\s+US\s*[- ]?\s*(?:Treasury(?:\s*[- ]?\s*Zins)?|Staatsanleihen?zins|Rendite))"
-        r"\s*(?:\([^)]*\)\s*)?"
+        r"(?![A-Z0-9_])"
+        r"\s*(?:\((?!\s*US\s*[- ]?\s*10Y\s+Treasury\b)[^)]*\)\s*)?"
         # Accept the descriptive wording used in the live Gemini report while
         # retaining the exact US-10Y instrument/value binding.
         r"(?:[- ]?(?:Renditen?|Zins(?:en|satz)?|Yields?))?\s*"
+        # Gemini can place the provider ticker after "Yield" (e.g. ^TNX).
+        r"(?:\((?!\s*US\s*[- ]?\s*10Y\s+Treasury\b)[^)]*\)\s*)?"
+        r"\)?\s*"
         r"(?:(?::|=|bei\b|liegt\s+bei\b|stabilisiert\s+sich\s+bei\b|"
         r"beträgt\b|betrug\b|auf\b|von\b|at\b|is\b)\s*)?"
         r"(?P<value>[+-]?\d+(?:[,.]\d+)?)\s*(?:%|Prozent)(?!\w)"
     )
 
+    def production_us10y_matches(line):
+        """Return distinct, value-bound production US10Y mentions on one row."""
+        matches = [
+            match for match in us10y_value_pattern.finditer(line)
+            if not re.search(
+                r"(?i)\bUS\s*[- ]?\s*10Y(?:\s*[- ]?\s*Treasury)?\b",
+                line[match.start() + 1:match.start("value")],
+            )
+        ]
+        # A few Gemini rows repeat the already sourced Yahoo ^TNX value in
+        # a nested label ("... (^TNX): 5.02% (Yahoo Finance Schlusskurs)").
+        # Treat that exact same-value/same-source phrase as a textual duplicate,
+        # not as a second observation. No date, value, or provenance is borrowed.
+        filtered_matches = []
+        for match in matches:
+            current_annotation = _local_parenthesized_annotation(line, match.end())
+            duplicate_note = bool(
+                current_annotation
+                and re.fullmatch(
+                    r"(?i)\s*Yahoo\s+Finance(?:\s*\(\s*\^TNX\s*\))?(?:\s+Schlusskurs)?\s*",
+                    current_annotation[2],
+                )
+            )
+            try:
+                current_value = float(match.group("value").replace(",", "."))
+            except (TypeError, ValueError, OverflowError):
+                filtered_matches.append(match)
+                continue
+            duplicate_of_sourced_yahoo = False
+            if duplicate_note and re.search(r"(?i)\^TNX", match.group(0)):
+                for previous_match in filtered_matches:
+                    try:
+                        previous_value = float(previous_match.group("value").replace(",", "."))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if previous_value != current_value:
+                        continue
+                    previous_annotation = _local_parenthesized_annotation(line, previous_match.end())
+                    if not previous_annotation:
+                        continue
+                    previous_fields = fields(previous_annotation[2])
+                    required = {"Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung"}
+                    if (
+                        required.issubset(previous_fields)
+                        and re.search(
+                            r"(?i)Yahoo\s+Finance\s*\(\s*\^TNX\s*\)",
+                            str(previous_fields.get("Quelle") or ""),
+                        )
+                    ):
+                        duplicate_of_sourced_yahoo = True
+                        break
+            if not duplicate_of_sourced_yahoo:
+                filtered_matches.append(match)
+        matches = filtered_matches
+        return matches
+
     def enrich_multiple_us10y_observations(line):
         """Value-bind missing local fields before deciding a multi-value row is ambiguous."""
-        matches = list(us10y_value_pattern.finditer(line))
+        matches = production_us10y_matches(line)
         if len(matches) < 2:
             return line
         # Work right-to-left so inserting/replacing a later annotation never
@@ -21899,16 +22001,45 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                 continue
             candidate = _local_parenthesized_annotation(line, match.end())
             candidate_fields = fields(candidate[2]) if candidate else {}
+            source_metadata = source_metadata_for(report_value, decimals)
+            wrong_fred_alias = bool(
+                source_metadata
+                and re.search(r"(?i)\bFRED\s+DGS10\b", str(source_metadata.get("Quelle") or ""))
+                and re.search(r"(?i)\(\s*\^TNX\s*\)", line[match.start():match.start("value")])
+            )
             if candidate and not candidate_fields and _has_opaque_parenthetical_context(
                 line[candidate[0]:candidate[1] + 1]
-            ):
+            ) and not wrong_fred_alias:
                 # A foreign/opaque annotation is a hard attribution boundary.
+                # The only exception is a bare report date on a uniquely
+                # value-bound FRED record; that stale date is replaced below.
                 continue
             if "FOREIGN_CONTEXT" in candidate_fields:
                 continue
-            source_metadata = source_metadata_for(report_value, decimals)
             if not source_metadata:
                 continue
+            # A real Run-1382 report labelled a FRED value as
+            # "US 10Y Treasury Yield (^TNX)" and attached the report date,
+            # although the separate source-bound block identifies that exact
+            # value as FRED DGS10 with an earlier observation date. Repair only
+            # this uniquely value-bound alias; never transfer FRED metadata to
+            # a genuine Yahoo observation.
+            label_start = match.start() if wrong_fred_alias else None
+            if wrong_fred_alias and candidate:
+                annotation_body = candidate[2]
+                bare_date_only = bool(re.fullmatch(
+                    r"(?i)\s*(?:Datenstand|Datenstichtag)\s*[:=]?\s*\d{4}-\d{2}-\d{2}\s*",
+                    annotation_body,
+                ))
+                recognized_date_only = (
+                    set(candidate_fields).issubset({"Datenstichtag"})
+                    and not _unknown_local_annotation_text(annotation_body)
+                )
+                if not (bare_date_only or recognized_date_only):
+                    # An annotation containing other or contradictory facts is
+                    # not rewritten; the strict gate must keep it blocked.
+                    continue
+                candidate_fields = {}
             existing_source = candidate_fields.get("Quelle")
             matched_source = source_metadata.get("Quelle")
             if (
@@ -21939,10 +22070,23 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             if candidate:
                 ann_open, ann_close, ann_content = candidate
                 unknown = _unknown_local_annotation_text(ann_content)
+                if wrong_fred_alias:
+                    # The only tolerated stale annotation is the bare report
+                    # date that accompanied the mislabelled FRED summary.
+                    unknown = ""
                 line = line[:ann_open + 1] + annotation_text + unknown + line[ann_close:]
             else:
                 insertion = match.end()
                 line = line[:insertion] + " (" + annotation_text + ")" + line[insertion:]
+            if wrong_fred_alias and label_start is not None:
+                label_segment = line[match.start():match.start("value")]
+                label_segment = re.sub(
+                    r"(?i)\(\s*\^TNX\s*\)",
+                    "(FRED DGS10 / US10Y_NOMINAL)",
+                    label_segment,
+                    count=1,
+                )
+                line = line[:match.start()] + label_segment + line[match.start("value"):]
         return line
 
     output = []

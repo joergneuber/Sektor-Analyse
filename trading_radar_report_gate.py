@@ -577,15 +577,19 @@ _US10Y_EXPLICIT_LABEL_RE = re.compile(
     r"|10\s*[- ]?year\s+US\s+yield"
     r"|10\s*[- ]?jährig(?:er|e|en)?\s+US\s*[- ]?\s*(?:Treasury(?:\s*[- ]?\s*Zins)?|Staatsanleihen?zins|Rendite)"
     r")"
+    r"(?![A-Z0-9_])"
 )
 _US10Y_RESOLVER_LABEL_RE = re.compile(
     r"(?i)(?:\(\s*10Y\s*\)\s*[- ]?\s*Treasury|10Y\s*\)\s*[- ]?\s*Rendite)"
 )
 _US10Y_VALUE_AFTER_LABEL_RE = re.compile(
-    r"(?i)^\s*(?:\([^)]*\)\s*)?"
+    r"(?i)^\s*(?:\((?!\s*US\s*[- ]?\s*10Y\s+Treasury\b)[^)]*\)\s*)?"
     # Gemini also writes the instrument descriptor between the label and value,
     # e.g. "US 10Y Treasury Rendite bei 4.91%" or "Treasury-Zins stabilisiert sich bei 4.91%".
     r"(?:[- ]?(?:Renditen?|Zins(?:en|satz)?|Yields?))?\s*"
+    # Provider ticker can follow the descriptor; nested US10Y labels are not metadata.
+    r"(?:\((?!\s*US\s*[- ]?\s*10Y\s+Treasury\b)[^)]*\)\s*)?"
+    r"\)?\s*"
     r"(?:(?::|=|bei\b|liegt\s+bei\b|stabilisiert\s+sich\s+bei\b|"
     r"beträgt\b|betrug\b|auf\b|von\b|at\b|is\b)\s*)?"
     r"(?P<value>[+-]?\d+(?:[,.]\d+)?)\s*(?:%|Prozent)(?!\w)"
@@ -797,6 +801,9 @@ def extract_us10y_observations(
         value_match = _US10Y_VALUE_AFTER_LABEL_RE.match(tail)
         if not value_match:
             continue
+        value_end = label_match.end() + value_match.end("value")
+        if _US10Y_EXPLICIT_LABEL_RE.search(line, label_match.end(), value_end):
+            continue
         try:
             value = Decimal(value_match.group("value").replace(",", "."))
         except InvalidOperation:
@@ -828,6 +835,9 @@ def _us10y_observation_records(
         value_match = _US10Y_VALUE_AFTER_LABEL_RE.match(line[match.end():match.end() + 100])
         if not value_match:
             continue
+        value_end = match.end() + value_match.end("value")
+        if _US10Y_EXPLICIT_LABEL_RE.search(line, match.end(), value_end):
+            continue
         try:
             value = Decimal(value_match.group("value").replace(",", "."))
         except InvalidOperation:
@@ -845,9 +855,12 @@ def _us10y_observation_records(
     # remains recognizable; provenance parsing selects the final label in
     # each progressively bounded slice.
     records = []
-    for index, (match, value) in enumerate(parsed):
-        end = parsed[index + 1][0].start() if index + 1 < len(parsed) else len(line)
-        records.append((value, line[:end]))
+    for match, value in parsed:
+        next_label_start = next(
+            (label.start() for label in label_matches if label.start() > match.start()),
+            len(line),
+        )
+        records.append((value, line[:next_label_start]))
     return records
 
 
@@ -2957,6 +2970,43 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
         # observations can share the same yield. Only a narrowly recognizable
         # explanatory prose reference may omit duplicate provenance; a formal
         # Treasury observation outside that context remains a gate failure.
+        def repeated_same_yahoo_tnx_reference(observed_value, line):
+            """Allow only an exact repeated ^TNX value already sourced on this row."""
+            labels = list(_US10Y_EXPLICIT_LABEL_RE.finditer(line))
+            if len(labels) < 2:
+                return False
+            last_label = labels[-1]
+            value_match = _US10Y_VALUE_AFTER_LABEL_RE.match(
+                line[last_label.end():last_label.end() + 100]
+            )
+            if not value_match:
+                return False
+            try:
+                local_value = Decimal(value_match.group("value").replace(",", "."))
+            except InvalidOperation:
+                return False
+            if local_value.normalize() != observed_value.normalize():
+                return False
+            cursor = last_label.end() + value_match.end()
+            while cursor < len(line) and line[cursor].isspace():
+                cursor += 1
+            annotation = _balanced_parenthetical_span(line, cursor) if cursor < len(line) and line[cursor] == "(" else None
+            if not annotation or not re.fullmatch(
+                r"(?i)\s*Yahoo\s+Finance(?:\s*\(\s*\^TNX\s*\))?(?:\s+Schlusskurs)?\s*",
+                annotation[2],
+            ):
+                return False
+            return any(
+                other_value.normalize() == observed_value.normalize()
+                and _treasury_observation_has_complete_provenance(other_line)
+                and re.search(
+                    r"(?i)Yahoo\s+Finance\s*\(\s*\^TNX\s*\)",
+                    _us10y_provenance_fields(other_line)[0].get("source", ""),
+                )
+                for other_value, other_line in observation_records
+                if other_line != line
+            )
+
         partial_source_records = []
         for observed_value, line in observation_records:
             if not provenance_labels.search(line) or _treasury_observation_has_complete_provenance(line):
@@ -2984,7 +3034,10 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             # Exempt only clearly abbreviated explanatory prose references.
             # Never infer identity from an equal numeric value: a second
             # formal US-10Y Treasury observation needs its own provenance.
-            if not (placeholder_only and _is_narrative_placeholder_us10y_reference(line)):
+            if not (
+                (placeholder_only and _is_narrative_placeholder_us10y_reference(line))
+                or repeated_same_yahoo_tnx_reference(observed_value, line)
+            ):
                 partial_source_records.append(line)
         provenance_complete = provenance_complete and not partial_source_records
         explicit_open = any(
