@@ -1821,11 +1821,23 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                             r"|US\s*[- ]?10J\s*[- ]?Rendite)"
                         )
                         if preceding_segment:
+                            # FRED DGS10 values may be rendered with a nested
+                            # ticker alias, e.g.:
+                            # "US-10J-Rendite (US 10Y Treasury Yield (^TNX)) bei".
+                            # The ticker is descriptive metadata, not a second
+                            # instrument identity. Remove only this exact nested
+                            # ^TNX token before applying the bounded label check;
+                            # do not strip arbitrary parenthetical context.
+                            normalized_preceding_segment = re.sub(
+                                r"(?i)\(\s*\^TNX\s*\)",
+                                "",
+                                preceding_segment,
+                            )
                             valid_fred_context = bool(re.search(
                                 r"(?i)" + treasury_label_expression
                                 + r"(?:\s*\([^)]*\))*"
                                 + r"(?:\s+bei)?\s*[:=]?$",
-                                preceding_segment,
+                                normalized_preceding_segment,
                             ))
                         else:
                             # An empty segment after a separator is only

@@ -860,7 +860,13 @@ def _us10y_observation_records(
             (label.start() for label in label_matches if label.start() > match.start()),
             len(line),
         )
-        records.append((value, line[:next_label_start]))
+        record_text = line[:next_label_start]
+        # If the next label is inside a narrative parenthesis, its opening
+        # delimiter sits immediately before that label. It belongs to the next
+        # observation, not to this record's already-complete provenance.
+        if record_text.rstrip().endswith("("):
+            record_text = record_text.rstrip()[:-1].rstrip()
+        records.append((value, record_text))
     return records
 
 
@@ -1102,6 +1108,36 @@ def _treasury_observation_has_complete_provenance(line: str) -> bool:
                 cleaned = line[:annotation_end + 1] + suffix[repeated_date.end():]
                 extracted, conflicting_fields = _us10y_provenance_fields(cleaned)
                 break
+    if conflicting_fields == {"MALFORMED"} and extracted.get("observed"):
+        # Narrative prose sometimes repeats the observation date after a
+        # complete local annotation: "... (source fields) per 2026-12-03)".
+        # Accept only an exact date match, and remove only that redundant
+        # suffix before re-parsing the same value-scoped record.
+        for label_match in _US10Y_EXPLICIT_LABEL_RE.finditer(line):
+            value_match = _US10Y_VALUE_AFTER_LABEL_RE.match(
+                line[label_match.end():label_match.end() + 100]
+            )
+            if not value_match:
+                continue
+            cursor = label_match.end() + value_match.end()
+            while cursor < len(line) and line[cursor].isspace():
+                cursor += 1
+            annotation = (
+                _balanced_parenthetical_span(line, cursor)
+                if cursor < len(line) and line[cursor] == "(" else None
+            )
+            if not annotation:
+                continue
+            suffix = line[annotation[1] + 1:]
+            repeated_date = re.match(
+                r"(?i)\s+per\s+(?P<date>\d{4}-\d{2}-\d{2})\s*\)",
+                suffix,
+            )
+            if repeated_date and extracted.get("observed") == repeated_date.group("date"):
+                cleaned = line[:annotation[1] + 1] + suffix[repeated_date.end():]
+                extracted, conflicting_fields = _us10y_provenance_fields(cleaned)
+                break
+
     if conflicting_fields:
         return False
 
@@ -2991,11 +3027,28 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             while cursor < len(line) and line[cursor].isspace():
                 cursor += 1
             annotation = _balanced_parenthetical_span(line, cursor) if cursor < len(line) and line[cursor] == "(" else None
-            if not annotation or not re.fullmatch(
+            narrative_date = None
+            if annotation and re.fullmatch(
                 r"(?i)\s*Yahoo\s+Finance(?:\s*\(\s*\^TNX\s*\))?(?:\s+Schlusskurs)?\s*",
                 annotation[2],
             ):
-                return False
+                pass
+            else:
+                # A report may repeat the already sourced Yahoo close in a
+                # narrative sentence as "... (^TNX) bei 5.02% per 2026-12-04".
+                # Accept this only when both the exact value and date match a
+                # separately complete Yahoo ^TNX observation elsewhere.
+                ticker_context = line[last_label.end():last_label.end() + value_match.end()]
+                date_match = re.match(
+                    r"(?i)per\s+(?P<date>\d{4}-\d{2}-\d{2})\b",
+                    line[cursor:],
+                )
+                if not (
+                    re.search(r"(?i)\^TNX", ticker_context)
+                    and date_match
+                ):
+                    return False
+                narrative_date = date_match.group("date")
             return any(
                 other_value.normalize() == observed_value.normalize()
                 and _treasury_observation_has_complete_provenance(other_line)
@@ -3003,9 +3056,14 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                     r"(?i)Yahoo\s+Finance\s*\(\s*\^TNX\s*\)",
                     _us10y_provenance_fields(other_line)[0].get("source", ""),
                 )
+                and (
+                    narrative_date is None
+                    or _us10y_provenance_fields(other_line)[0].get("observed") == narrative_date
+                )
                 for other_value, other_line in observation_records
                 if other_line != line
             )
+
 
         partial_source_records = []
         for observed_value, line in observation_records:
