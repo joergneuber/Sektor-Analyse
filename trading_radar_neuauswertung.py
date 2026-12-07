@@ -339,7 +339,11 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
     Therefore the parser extracts stable uppercase underscore IDs from the whole
     readable section 2, not only from a narrow label/status line.
     """
-    text = str(report or "")
+    # Collapse only a provable identity-only echo before counting readable IDs.
+    # Gemini can repeat the same stable thesis header and identical decision
+    # fields in one record; that is not a second thesis. Conflicting or
+    # incomplete duplicate records remain untouched and still fail closed.
+    text = _collapse_exact_thesis_identity_echoes(str(report or ""))
     if payload is None:
         try:
             payload = extract_thesis_json(text)

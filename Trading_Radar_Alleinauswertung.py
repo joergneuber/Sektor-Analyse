@@ -23465,14 +23465,15 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Nach der Namensnormalisierung einsetzen: Der generische Entity-Resolver
         # darf die festen Marktbeleg-Labels/Ticker (VIX, DXY, ^GSPC usw.) nicht
         # in "Name nicht aufgelöst" umschreiben.
+        # Struktur- und Szenarionormalisierung vor der Quellenanreicherung.
+        # Der Live-Markt-Snapshot selbst wird erst danach erzeugt, damit ein
+        # unqualifizierter Gemini-Treasury-Wert nicht vorzeitig als Makro-Wert
+        # interpretiert wird, bevor die FRED-DGS10-Provenienz gebunden ist.
         try:
-            text, market_snapshot_findings = append_live_market_snapshot(text)
-            validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
             text = normalize_market_first_report_structure(text)
-            text = _trading_radar_szenarien_ergänzen(text)
         except Exception as snapshot_exc:
             validation_errors.append(
-                f"Markt-Snapshot nicht verfügbar: {type(snapshot_exc).__name__}: {snapshot_exc}"
+                f"Marktstruktur-Normalisierung fehlgeschlagen: {type(snapshot_exc).__name__}: {snapshot_exc}"
             )
         # M-07: Jede 10Y-Treasury-Beobachtung erhält getrennte Provenienz aus
         # der tatsächlich geladenen Makroquelle. Fehlende Metadaten bleiben
@@ -23491,6 +23492,18 @@ def speichere_ergebnis(text, eingabedateien=None):
         except (OSError, ValueError, TypeError) as treasury_exc:
             validation_errors.append(
                 f"Treasury-Provenienz nicht lesbar: {type(treasury_exc).__name__}: {treasury_exc}"
+            )
+        # Erst nach der deterministischen FRED-Anreicherung Snapshot-Zeilen
+        # ableiten. Damit werden Yahoo ^TNX und FRED DGS10 nicht durch einen
+        # früheren, unprovenanzierten Zwischenstand doppelt dokumentiert.
+        try:
+            text, market_snapshot_findings = append_live_market_snapshot(text)
+            validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
+            text = normalize_market_first_report_structure(text)
+            text = _trading_radar_szenarien_ergänzen(text)
+        except Exception as snapshot_exc:
+            validation_errors.append(
+                f"Markt-Snapshot nicht verfügbar: {type(snapshot_exc).__name__}: {snapshot_exc}"
             )
         # Incomplete candidate rows remain visible but are explicitly downgraded
         # to non-tradable watchlist status before the final report gate.
