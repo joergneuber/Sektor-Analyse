@@ -1,0 +1,79 @@
+1. Trading-Radar
+
+EXECUTIVE ENTSCHEIDUNG
+Haupthese: Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen stützen physische Infrastruktur und Grundstoffe bei straffem monetärem Umfeld.
+Zeithorizont: Mittel- bis langfristig
+Konfidenz: mittel
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [NEU] Der S&P 500 Index (^GSPC) verzeichnet im Monatsvergleich eine Anpassung der Trendstruktur und verbleibt in einer selektiven Sektorrotation (Datenstand 2026-12-05).
+2. [GEÄNDERT] US10Y_NOMINAL 5.0800 % (Vorher: 4.8500 → Nachher: 5.0800).
+3. [GEÄNDERT] ISM Manufacturing PMI 55.4 (Vorher: 55.5 → Nachher: 55.4).
+4. [UNVERÄNDERT] Kern-CPI 339.9000
+
+ENTFALLEN AUS DER DELTA-LISTE:
+- CPI 337.4760
+- VIX 23.81
+- Quantitative Marktbreite (SMA50) 7/11
+
+Stärkste Belege: ISM Manufacturing PMI bei 55.4, stabiler Realzins (10Y TIPS) von 2.7800 % (Datenstand 2026-11-30) sowie solide Fundamentaldaten bei Rohstoff- und Industrieunternehmen wie Nucor Corporation (NUE) und AbbVie Inc. (ABBV).
+Wichtigste Gegenbelege: Schwäche bei bestimmten Industriemetall-Futures sowie deutliche Edelmetall-Korrekturen (z. B. Gold Futures Gold Future (GC=F) bei 3783.30, Silber Futures Silber Future (SI=F) bei 45.68).
+Belegte Top-Profiteur-Kandidaten: Nucor Corporation (NUE), AbbVie Inc. (ABBV), Exxon Mobil Corporation (XOM), Chevron Corporation (CVX).
+Belegte Verlierer-Kandidaten: Energie- und metallintensive Endverbraucher sowie margenschwache Wachstumswerte ohne aktuelles Momentum (z. B. DroneShield Limited (DRH.F), American Lithium Corp. (5LA1.F)).
+Nächste beobachtbare Bestätigung/Invalidierung: Bestätigung durch das Verbleiben des ISM Manufacturing PMI über 50 Punkten sowie anhaltende Stärke bei Energie- und Rohstoff-Futures; Invalidierung durch den Einbruch von Rohöl- und Industriemetallpreisen unter ihre jeweiligen 200-Tage-Durchschnitte.
+
+Indizes/Marktbreite: ISM Manufacturing PMI bei 55.4 (New Orders 56.9, Production 54.8); ISM Services PMI bei 55.8 (Datenmonat 2026-11); Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-12-04): 9/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt; ergänzend SMA20/SMA100 und 5-/10-Sitzungs-Dynamik siehe Live-Marktbelege.
+Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% (Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-05T22:11:27+00:00; Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs) | Quelldatei: Makro_Briefing(2026-12-05).txt; US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 5.0800 % (Quelle: FRED DGS10; Abrufzeit: 2026-12-05T21:41:27+00:00; Datenstichtag: 2026-12-03; Einheit: %; Verzögerung: 2 Tage); Fed Funds Effective Rate 3.8900 % (Datenstand 2026-11-30); US 2Y Treasury 4.7400 %; US 30Y Treasury 5.3100 %; Realzins 10Y TIPS 2.7800 %.
+Dollar/Liquidität/Volatilität: M2 bei 23532.8000 Mrd. USD (Datenstand 2026-10-01); Chicago Fed NFCI bei -0.4070 (Datenstand 2026-11-27); VIX: 21.67; DXY: 104.90; gemeinsamer Datenstichtag: 2026-12-04.
+Marktregime: Restriktiv-substanzorientiertes Marktumfeld mit anhaltendem Fokus auf Rohstoffe, physische Infrastruktur und Qualitäts-Large-Caps bei erhöhten Nominalzinsen.
+Marktregime-Datenstichtag: 2026-12-04
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+
+**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**
+- Datenstand UTC: 2026-12-05T22:11:27+00:00
+- Index S&P 500 (^GSPC): letzter Schluss 7297.07; 1M -5.09%; 3M -5.46%.
+- Index Nasdaq Composite (^IXIC): letzter Schluss 24186.78; 1M -6.02%; 3M -8.75%.
+- Index Russell 2000 (^RUT): letzter Schluss 2772.91; 1M -2.94%; 3M -6.81%.
+- Volatilität VIX: 21.67 | Quelle: Yahoo Finance (^VIX); Abrufzeit: 2026-12-05T22:11:27+00:00; Datenstichtag: 2026-12-04; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- Dollar-Proxy DXY (DX-Y.NYB): 104.90 | Quelle: Yahoo Finance (DX-Y.NYB); Abrufzeit: 2026-12-05T22:11:27+00:00; Datenstichtag: 2026-12-04; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- US-10J-Rendite (^TNX): 5.02% (Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-05T22:11:27+00:00; Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs) ; keine Intraday-Aktualität im gelieferten Snapshot. | Quelldatei: Makro_Briefing(2026-12-05).txt
+- Anleihe-ETF TLT 1M: -1.53%.
+- Marktbreite Sektor-ETFs (über SMA; gemeinsamer abgeschlossener Datenstichtag; Veränderung in Anzahl/Prozentpunkten): SMA20: 9/11 von 11 ETFs; 5S +3/11 (+27.3 Prozentpunkte), 10S +9/11 (+81.8 Prozentpunkte) | SMA50: 9/11 von 11 ETFs; 5S +2/11 (+18.2 Prozentpunkte), 10S +4/11 (+36.4 Prozentpunkte) | SMA100: 7/11 von 11 ETFs; 5S +0/11 (+0.0 Prozentpunkte), 10S +3/11 (+27.3 Prozentpunkte).
+- Marktbreite-Proxy: 9/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt.
+- S&P-500-Trendstruktur (Stichtag 2026-12-04): unter/auf SMA20, unter/auf SMA50, unter/auf SMA100; Rendite 5S -0.01%, 10S +1.69%.
+- S&P-500-/SMA50-Marktbreitenvergleich (deskriptiv, kein Signal; gegenläufig nur in einem der geprüften Horizonte (5 oder 10 Sitzungen)): 5S: S&P -0.01%, Marktbreite +2/11 (+18.2 Prozentpunkte), gegenläufig; 10S: S&P +1.69%, Marktbreite +4/11 (+36.4 Prozentpunkte), nicht gegenläufig.
+- Quelle: Yahoo Finance (Ticker in den Zeilen; Tages-Schlusskurse).
+- ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN | Instrument: US-10Y Treasury | Makro-Wert: 5.0800% (Makro-Provenienz: Quelle=FRED DGS10; Abrufzeit=2026-12-05T21:41:27+00:00; Datenstichtag=2026-12-03; Einheit=%; Verzögerung=2 Tage) | Live-Wert: 5.0220% (Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-05T22:11:27+00:00; Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs) | Beide Werte bleiben mit eigenem Datenstichtag und eigener Provenienz erhalten; sie werden nicht als gleichzeitige Messung verglichen und nicht überschrieben.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+
+
+GESAMTMARKT / MARKTREGIME
+Der Gesamtmarkt verbleibt in einem restriktiv-stabilen Regime. Die Leitzinsen bewegen sich auf erhöhtem Niveau (Fed Funds Effective Rate bei 3.8900 %, Datenstand 2026-11-30), während die Rendite der 10-jährigen US-Staatsanleihen (2. [GEÄNDERT] Die 10-jährige US-Staatsanleihenrendite (US10Y_NOMINAL)) bei 5.0800 % (Datenstand 2026-12-03) notiert. Der Realzins (10Y TIPS) verharrt bei robusten 2.7800 % (Datenstand 2026-11-30). Konjunkturell stützt der ISM Manufacturing PMI mit 55.4 Punkten (Datenmonat 2026-11) und einem starken Teilindex für New Orders (56.9) die industrielle Aktivität. Ergänzend zeigt der ISM Services PMI mit 55.8 Punkten eine breite wirtschaftliche Expansion. Die Inflation zeigt sich mit einem Verbraucherpreisindex Consumer Price Index (CPI) von +4.08 % YoY und einem Kern-Verbraucherpreisindex Core Consumer Price Index (Core CPI) von +2.87 % YoY persistent. Dieses Makroumfeld begünstigt werthaltige Sachwerte und Unternehmen mit solider Preissetzungsmacht.
+
+Basisszenario: Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen stützen physische Infrastruktur und Grundstoffe bei straffem monetärem Umfeld. Eintrittsbedingung: Marktbreite mindestens 7/11 und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. Status: NICHT ERFÜLLT. Bestätigungstrigger: Marktbreite mindestens 7/11; Gesundheit-ETF (XLV) und Energie-ETF (XLE) bleiben über 0,00%. Invalidierungstrigger: Marktbreite fällt unter 7/11 oder Gesundheit-ETF (XLV) bzw. Energie-ETF (XLE) fällt auf 0,00% oder darunter. Zeithorizont: Mittel- bis langfristig. Indikatoren: Marktbreite 9/11; Gesundheit-ETF (XLV) 3M +8.54%; Energie-ETF (XLE) 3M -1.21%; Gemeinsamer Datenstichtag: 2026-12-04. VIX 21.67.  Konsequenz: Marktregime weiter beobachten; technische Einzelfreigaben bleiben den Scanner- und CRV-Regeln vorbehalten.
+
+Positives Alternativszenario: Fortsetzung der beobachteten relativen Stärke von Gesundheit-ETF (XLV) und Energie-ETF (XLE). Eintrittsbedingung: Marktbreite mindestens 7/11 und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. Status: NICHT ERFÜLLT. Bestätigungstrigger: Die drei Bedingungen bleiben zum nächsten gemeinsamen Tagesdatenstichtag erfüllt. Invalidierungstrigger: Marktbreite fällt unter 7/11 oder Gesundheit-ETF (XLV) bzw. Energie-ETF (XLE) fällt auf 0,00% oder darunter. Zeithorizont: Mittel- bis langfristig. Indikatoren: Marktbreite 9/11; Gesundheit-ETF (XLV) 3M +8.54%; Energie-ETF (XLE) 3M -1.21%; Gemeinsamer Datenstichtag: 2026-12-04. VIX 21.67.  Konsequenz: keine technische Handelsfreigabe; Kandidaten bleiben den separaten Scanner- und CRV-Regeln unterworfen.
+
+Negatives Alternativszenario: Abschwächung der aktuellen Sektorrotation. Eintrittsbedingung: Marktbreite unter 7/11 oder Gesundheit-ETF (XLV) bzw. Energie-ETF (XLE) weist eine nicht-positive 3M-Relative-Stärke auf. Status: TRIGGER AUSGELÖST. Bestätigungstrigger: mindestens eine dieser gemessenen Bedingungen wird am nächsten gemeinsamen Tagesdatenstichtag bestätigt. Invalidierungstrigger: Marktbreite erreicht wieder mindestens 7/11 und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen erneut positive 3M-Relative-Stärke auf. Zeithorizont: Mittel- bis langfristig. Indikatoren: Marktbreite 9/11; Gesundheit-ETF (XLV) 3M +8.54%; Energie-ETF (XLE) 3M -1.21%; Gemeinsamer Datenstichtag: 2026-12-04. VIX 21.67.  Konsequenz: keine neuen technischen Freigaben aus dem Szenario ableiten; bestehende Positionen nach den jeweiligen Stop-Regeln führen.
+
+2. Thesen-Update
+Testfixture placeholder.
+
+3. Ereignisradar
+Testfixture placeholder.
+
+4. Assetklassenvergleich
+Testfixture placeholder.
+
+5. Technische Kandidaten
+Testfixture placeholder.
+
+6. Portfolio & Risiko
+Testfixture placeholder.
+
+7. MSCI-Vergleich
+Testfixture placeholder.
+
+8. Daten-/Prüfanhang
+Testfixture placeholder.
