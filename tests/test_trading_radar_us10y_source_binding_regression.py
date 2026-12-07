@@ -347,3 +347,70 @@ def test_every_fred_dgs10_identity_must_have_its_own_bound_value():
         assert "Makro-Wert: 5.0900%" not in snapshot
         assert "QUELLENKONFLIKT: OFFEN" in snapshot
         assert any(item.startswith("M-07:") for item in validate_report(snapshot))
+
+
+
+def test_20261207_explicit_nominal_identity_between_fred_series_and_value_is_bound():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-07T06:40:28+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "FRED DGS10 (US10Y_NOMINAL): 5.0800 % (Datenstand 2026-12-03).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" not in snapshot
+    conflict = next(
+        line for line in snapshot.splitlines()
+        if "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line
+        or "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line
+    )
+    assert "Makro-Wert: 5.0800%" in conflict
+
+    enriched = production._trading_radar_treasury_provenienz_ergänzen(
+        snapshot,
+        (
+            # Synthetic cache fixture: proves value/identity matching and
+            # provenance propagation; it is not asserted as the live run's
+            # original retrieval timestamp.
+            "US 10Y Treasury: 5.0800 | Datenstand=2026-12-03 | STATUS=REAL_CACHED | "
+            "SOURCE=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations?series_id=DGS10) | "
+            "SERIES_ID=DGS10 | INSTRUMENT=US10Y_NOMINAL | "
+            "RETRIEVED_AT=2026-12-07T06:35:00+00:00 | DELAY_DAYS=4 | UNIT=%"
+        ),
+        {"Makro": "Makro_Briefing(2026-12-07).txt"},
+    )
+    conflict = next(
+        line for line in enriched.splitlines()
+        if "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line
+        or "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line
+    )
+    for field in (
+        "Makro-Wert: 5.0800%",
+        "Quelle=FRED DGS10",
+        "Abrufzeit=2026-12-07T06:35:00+00:00",
+        "Datenstichtag=2026-12-03",
+        "Einheit=%",
+        "Verzögerung=4 Kalendertage",
+    ):
+        assert field in conflict, (field, conflict)
+    errors = validate_report(enriched)
+    assert not [item for item in errors if item.startswith("M-07:")], errors
+
+
+
+def test_fred_dgs10_wrong_instrument_identity_remains_blocked():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-07T06:40:28+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "FRED DGS10 (US10Y_REAL): 5.0800 % (Datenstand 2026-12-03).",
+    )
+    snapshot, findings = _append_snapshot(report)
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" in snapshot
+    assert "Makro-Wert: 5.0800%" not in snapshot
+    assert "QUELLENKONFLIKT: OFFEN" in snapshot
+    assert any(item.startswith("M-07:") for item in validate_report(snapshot))
