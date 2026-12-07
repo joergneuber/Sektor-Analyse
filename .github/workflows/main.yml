@@ -1351,11 +1351,11 @@ jobs:
       # ============================================================
 
       - name: Daten hochladen
-        if: ${{ steps.trading-radar-report-check.outcome == 'success' && steps.trading-radar.outputs.fachlich_final == 'FINAL' }}
+        if: ${{ steps.trading-radar-report-check.outcome == 'success' && steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL' }}
         env:
           GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
           TRADING_RADAR_STATUS: ${{ steps.trading-radar.outputs.status }}
-          TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar.outputs.fachlich_final }}
+          TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
           TRADING_RADAR_DATEI: ${{ steps.trading-radar.outputs.report_path }}
           TRADING_RADAR_REPORT_CHECK_OUTCOME: ${{ steps.trading-radar-report-check.outcome }}
         run: python upload_to_drive.py
