@@ -1833,6 +1833,18 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                                 "",
                                 preceding_segment,
                             )
+                            # The German report renderer may append the canonical
+                            # nominal-series alias as a nested parenthetical:
+                            # "US-10J-Rendite (US 10Y Treasury Yield (US10Y_NOMINAL))".
+                            # Remove only this exact descriptive alias before the
+                            # bounded instrument-label check; the DGS10 identity
+                            # and its value/provenance remain independently validated.
+                            normalized_preceding_segment = re.sub(
+                                r"(?i)\(\s*US\s+10Y\s+Treasury\s+Yield\s*"
+                                r"\(\s*US10Y_NOMINAL\s*\)\s*\)",
+                                "",
+                                normalized_preceding_segment,
+                            )
                             valid_fred_context = bool(re.search(
                                 r"(?i)" + treasury_label_expression
                                 + r"(?:\s*\([^)]*\))*"
