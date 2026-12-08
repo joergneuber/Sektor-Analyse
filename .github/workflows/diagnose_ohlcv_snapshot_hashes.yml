@@ -1,0 +1,243 @@
+name: OHLCV Snapshot-Hashvergleich (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      production_run_ids:
+        description: "Kommagetrennte Produktions-Run-IDs; Standard: beide Vergleichsläufe"
+        required: true
+        default: "47881041536,47985786448"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare-snapshots:
+    name: End-Evidence gegen Bundle-Manifest und Restore vergleichen
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Produktionsläufe und gemeinsame Commit-Basis prüfen
+        id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PRODUCTION_RUN_IDS: ${{ inputs.production_run_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, re
+          values = [item.strip() for item in os.environ["PRODUCTION_RUN_IDS"].split(",") if item.strip()]
+          if not values or len(values) > 10 or len(values) != len(set(values)):
+              raise SystemExit("Ungültige Run-ID-Liste: 1 bis 10 eindeutige IDs erforderlich")
+          if any(not re.fullmatch(r"[0-9]+", item) for item in values):
+              raise SystemExit("Run-IDs dürfen nur Ziffern enthalten")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("run_ids=" + ",".join(values) + "\n")
+          PY
+          for run_id in ${PRODUCTION_RUN_IDS//,/ }; do
+            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
+            workflow_path="$(printf '%s' "$run_json" | jq -r '.path // empty')"
+            head_sha="$(printf '%s' "$run_json" | jq -r '.head_sha // empty')"
+            status="$(printf '%s' "$run_json" | jq -r '.status // empty')"
+            attempt="$(printf '%s' "$run_json" | jq -r '.run_attempt // empty')"
+            [[ "$workflow_path" == ".github/workflows/main.yml" ]]
+            [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$status" == "completed" ]]
+            [[ "$attempt" =~ ^[0-9]+$ ]]
+            echo "PRODUCTION_RUN_VALID=${run_id} | attempt=${attempt} | commit=${head_sha}"
+          done
+
+      - name: Repository auschecken
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Python einrichten
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Diagnoseabhängigkeiten installieren
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "pandas<3.1" exchange-calendars yfinance scikit-learn requests pytest
+
+      - name: Bundle-Implementierung und bestehende Integritätstests prüfen
+        run: |
+          set -euo pipefail
+          python -m py_compile ohlcv_release_bundle.py
+          python -m pytest -q tests/test_ohlcv_release_bundle.py
+
+      - name: End-Evidence, Release-Bundle-Manifest und Restore-Hash vergleichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_IDS: ${{ steps.runs.outputs.run_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ohlcv_hash_diagnostic
+          export OUTPUT_DIR="$PWD/ohlcv_hash_diagnostic"
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, tempfile, zipfile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          output_dir = pathlib.Path(os.environ["OUTPUT_DIR"])
+          workspace = pathlib.Path.cwd()
+          rows = []
+
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+
+          def sha256_file(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          for run_id in os.environ["RUN_IDS"].split(","):
+              run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}"))
+              attempt = str(run["run_attempt"])
+              expected_commit = run.get("head_sha")
+              if not isinstance(expected_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", expected_commit) or run.get("path") != ".github/workflows/main.yml":
+                  raise SystemExit(f"Run-Identität stimmt nicht: {run_id}")
+
+              with tempfile.TemporaryDirectory(prefix=f"ohlcv-{run_id}-") as temp:
+                  root = pathlib.Path(temp)
+                  source_repo = root / "source_repo"
+                  subprocess.run(["git", "fetch", "--no-tags", "origin", expected_commit], cwd=workspace, check=True)
+                  subprocess.run(["git", "worktree", "add", "--detach", str(source_repo), expected_commit], cwd=workspace, check=True)
+                  evidence_dir = root / "evidence"
+                  evidence_dir.mkdir()
+                  evidence_name = f"trading-radar-run-evidence-{run_id}"
+                  subprocess.run([
+                      "gh", "run", "download", run_id, "--repo", repo,
+                      "--name", evidence_name, "--dir", str(evidence_dir)
+                  ], check=True)
+                  evidence_path = evidence_dir / "trading_radar_run_evidence_end.json"
+                  evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+                  identity = evidence.get("run_identity") or {}
+                  if evidence.get("phase") != "end" or str(identity.get("workflow_run_id")) != run_id:
+                      raise SystemExit(f"End-Evidence fehlt oder falsche Run-ID: {run_id}")
+                  if str(identity.get("workflow_run_attempt")) != attempt or identity.get("commit_sha") != expected_commit:
+                      raise SystemExit(f"End-Evidence-Identität stimmt nicht: {run_id}")
+                  evidence_matches = [item for item in evidence.get("sources", []) if item.get("path") == "historical_ohlcv.sqlite"]
+                  if len(evidence_matches) != 1:
+                      raise SystemExit(f"DB-Eintrag im End-Evidence fehlt/mehrfach: {run_id}")
+                  evidence_db = evidence_matches[0]
+                  evidence_sha = evidence_db.get("sha256")
+                  evidence_size = evidence_db.get("size_bytes")
+                  if not isinstance(evidence_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence_sha):
+                      raise SystemExit(f"Ungültiger Evidence-Hash: {run_id}")
+
+                  bundle_name = f"historical_ohlcv_bundle_{run_id}_{attempt}.zip"
+                  release = json.loads(gh("api", f"repos/{repo}/releases/tags/historical-ohlcv"))
+                  assets = [asset for asset in release.get("assets", []) if asset.get("name") == bundle_name]
+                  if len(assets) != 1:
+                      raise SystemExit(f"Exaktes Release-Bundle fehlt/mehrfach: {bundle_name}")
+                  asset = assets[0]
+                  remote_size = asset.get("size")
+                  remote_digest = asset.get("digest") or ""
+                  if not isinstance(remote_size, int) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", remote_digest):
+                      raise SystemExit(f"Release-Metadaten unvollständig: {bundle_name}")
+                  if remote_size >= 2 * 1024 * 1024 * 1024:
+                      raise SystemExit(f"Release-Bundle überschreitet Größenlimit: {bundle_name}")
+                  subprocess.run([
+                      "gh", "release", "download", "historical-ohlcv", "--repo", repo,
+                      "--pattern", bundle_name, "--dir", str(root)
+                  ], check=True)
+                  bundle_path = root / bundle_name
+                  bundle_sha = sha256_file(bundle_path)
+                  if bundle_path.stat().st_size != remote_size or bundle_sha.lower() != remote_digest.split(":", 1)[1].lower():
+                      raise SystemExit(f"Release-Asset stimmt nicht mit Remote-Digest/Größe überein: {bundle_name}")
+
+                  with zipfile.ZipFile(bundle_path, "r") as archive:
+                      names = archive.namelist()
+                      if len(names) != len(set(names)) or set(names) != {
+                          "historical_ohlcv.sqlite", "historical_ohlcv_universe.json", "manifest.json"
+                      }:
+                          raise SystemExit(f"Unerwartete Bundle-Mitglieder: {bundle_name}")
+                      manifest = json.loads(archive.read("manifest.json"))
+                  db_meta = manifest.get("files", {}).get("historical_ohlcv.sqlite", {})
+                  manifest_sha = db_meta.get("sha256")
+                  manifest_size = db_meta.get("size")
+                  if not isinstance(manifest_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", manifest_sha):
+                      raise SystemExit(f"Ungültiger Manifest-DB-Hash: {bundle_name}")
+
+                  # Vollständige bestehende Bundle-Verifikation und Restore-Prüfung.
+                  # Prüfen und restaurieren mit exakt der Bundle-Implementierung
+                  # des jeweiligen Produktionscommits (die beiden Fälle haben
+                  # unterschiedliche Commits).
+                  subprocess.run(["python", "-m", "py_compile", "ohlcv_release_bundle.py"], cwd=source_repo, check=True)
+                  subprocess.run(["python", "-m", "pytest", "-q", "tests/test_ohlcv_release_bundle.py"], cwd=source_repo, check=True)
+                  verify = subprocess.check_output([
+                      "python", "ohlcv_release_bundle.py", "verify", "--bundle", str(bundle_path)
+                  ], cwd=source_repo, text=True)
+                  restore_db = root / "restored.sqlite"
+                  restore_universe = root / "restored_universe.json"
+                  restore = subprocess.check_output([
+                      "python", "ohlcv_release_bundle.py", "extract", "--bundle", str(bundle_path),
+                      "--db", str(restore_db), "--universe", str(restore_universe)
+                  ], cwd=source_repo, text=True)
+                  restored_sha = sha256_file(restore_db)
+                  restored_size = restore_db.stat().st_size
+                  if restored_sha != manifest_sha or restored_size != manifest_size:
+                      raise SystemExit(f"Restore-Hash/Größe weicht vom Manifest ab: {run_id}")
+
+                  row = {
+                      "run_id": run_id,
+                      "attempt": attempt,
+                      "commit_sha": expected_commit,
+                      "end_evidence_captured_at": evidence.get("captured_at_utc"),
+                      "end_evidence_db_sha256": evidence_sha,
+                      "end_evidence_db_size": evidence_size,
+                      "bundle_name": bundle_name,
+                      "bundle_sha256": bundle_sha,
+                      "bundle_size": remote_size,
+                      "manifest_db_sha256": manifest_sha,
+                      "manifest_db_size": manifest_size,
+                      "restored_db_sha256": restored_sha,
+                      "restored_db_size": restored_size,
+                      "evidence_equals_manifest": evidence_sha == manifest_sha,
+                      "manifest_equals_restored": manifest_sha == restored_sha,
+                      "bundle_verify_output": verify.strip(),
+                      "restore_output": restore.strip(),
+                  }
+                  rows.append(row)
+                  print(json.dumps(row, ensure_ascii=False, sort_keys=True))
+
+          report = {
+              "schema_version": 1,
+              "purpose": "read-only comparison of end-evidence DB hash, bundle manifest DB hash and restored DB hash",
+              "runs": rows,
+          }
+          (output_dir / "ohlcv_snapshot_hash_comparison.json").write_text(
+              json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+          with (output_dir / "ohlcv_snapshot_hash_comparison.csv").open("w", encoding="utf-8", newline="") as stream:
+              import csv
+              writer = csv.DictWriter(stream, fieldnames=[
+                  "run_id", "attempt", "end_evidence_captured_at", "end_evidence_db_sha256",
+                  "end_evidence_db_size", "manifest_db_sha256", "manifest_db_size",
+                  "restored_db_sha256", "restored_db_size", "evidence_equals_manifest",
+                  "manifest_equals_restored", "bundle_sha256", "bundle_size"
+              ])
+              writer.writeheader()
+              for row in rows:
+                  writer.writerow({key: row.get(key) for key in writer.fieldnames})
+          PY
+
+      - name: Hashvergleichsbericht hochladen
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ohlcv-snapshot-hash-comparison-${{ github.run_id }}
+          path: ohlcv_hash_diagnostic/
+          if-no-files-found: warn
+          retention-days: 30
