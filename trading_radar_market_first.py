@@ -2966,11 +2966,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     If the section is not parseable, it is left intact and a finding is returned.
     """
     import re
-    headings = list(re.finditer(r"(?im)^\s*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar\s*$", report_text))
+    headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*Ereignisradar[ \t]*$", report_text))
     if len(headings) != 1:
         return report_text, [f"Ereignisradar-Abschnitt nicht eindeutig auffindbar (Anzahl={len(headings)})"]
     start = headings[0].end()
-    next_heading = re.search(r"(?im)^\s*(?:#{1,6}\s*)?4\s*[.·]\s*Assetklassenvergleich\s*$", report_text[start:])
+    next_heading = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*$", report_text[start:])
     if not next_heading:
         return report_text, ["Ereignisradar-Ende nicht eindeutig auffindbar"]
     end = start + next_heading.start()
@@ -3394,11 +3394,39 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             )
             if metric_identity:
                 name = metric_identity.group(1).strip()
-        date_m = re.search(
-            r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)",
-            plain_rec,
+        date_field_pattern = re.compile(
+            r"(?im)^\s*(?:[-*•]\s*)?(?:Datum|Date)\s*[:=]\s*([^\r\n|;]+)"
         )
-        if not date_m:
+        date_field_matches = list(date_field_pattern.finditer(plain_rec))
+        valid_date_fields = [
+            match for match in date_field_matches
+            if _is_valid_calendar_event_date(match.group(1).strip())
+        ]
+
+        def canonical_event_date(value: str) -> str:
+            candidate = re.sub(
+                r"\s+(?:UTC|GMT)$", "+00:00", value.strip(), flags=re.I
+            ).replace("Z", "+00:00")
+            if re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", candidate):
+                return date.fromisoformat(
+                    f"{candidate[6:10]}-{candidate[3:5]}-{candidate[0:2]}"
+                ).isoformat()
+            return datetime.fromisoformat(candidate).date().isoformat()
+
+        distinct_valid_dates = {
+            canonical_event_date(match.group(1))
+            for match in valid_date_fields
+        }
+        date_conflict = len(distinct_valid_dates) > 1
+        # A leading unavailable placeholder must not shadow a later explicit
+        # event date in the same record. Multiple distinct real dates fail closed.
+        date_m = (
+            None if date_conflict
+            else valid_date_fields[0] if valid_date_fields
+            else date_field_matches[0] if date_field_matches
+            else None
+        )
+        if not date_m and not date_conflict:
             # A date inside the structured event-time field is explicit event
             # data. Dates embedded only in a narrative event title are not.
             event_time_line = re.search(
@@ -3423,7 +3451,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         # first placeholder to the last: valid values/scenarios between them are
         # meaningful event evidence and must survive normalization.
         rec_lines = rec.splitlines()
-        for label in ("Uhrzeit", "Zeitzone", "Kennzahl", "Berichtszeitraum", "Zeitraum", "Letzter Wert", "Konsens"):
+        for label in ("Datum", "Uhrzeit", "Zeitzone", "Kennzahl", "Berichtszeitraum", "Zeitraum", "Letzter Wert", "Konsens"):
             label_pattern = re.compile(
                 rf"(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?{re.escape(label)}(?:\*\*)?\s*[:=]\s*(.*)$"
             )
@@ -3464,7 +3492,9 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             r"(?i)(?:NICHT VERFÜGBAR(?:\s*\([^)]*\))?|[-–—]|TBD|TBA|N/?A|NA|UNBEKANNT|FEHLT|UNKLAR)",
             source_value,
         ))
-        date_value = date_m.group(1).strip() if date_m else ""
+        date_value = date_m.group(1).strip() if date_m and not date_conflict else ""
+        if date_conflict:
+            findings.append("Ereignis mit widersprüchlichen Datumsangaben")
         period_m = re.search(
             r"(?im)^\s*(?:[-*•]\s*)?(?:Zeitraum|Berichtszeitraum)\s*[:=]\s*([^\r\n|;]+)",
             plain_rec,
@@ -3515,7 +3545,10 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             )
         evidence = None
         event_fomc_kind = _fomc_event_kind_from_record(plain_rec)
-        if _is_ecb_council_event(name):
+        if date_conflict:
+            source_live_verified = False
+            verification_value = "NICHT VERIFIZIERT (widersprüchliche Ereignisdaten)"
+        elif _is_ecb_council_event(name):
             evidence, adapter_detail = _verify_ecb_governing_council_event(
                 name,
                 date_value if date_value and _is_valid_calendar_event_date(date_value) else None,

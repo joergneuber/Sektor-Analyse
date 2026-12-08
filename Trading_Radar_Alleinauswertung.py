@@ -99,6 +99,349 @@ from trading_radar_report_gate import (
 # Findings from the report-save validation stage are carried to post-save gates.
 _TRADING_RADAR_FINALITY_FINDINGS = []
 
+
+_SECTION_RE = re.compile(
+    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-8])[.)·][ \t]+"
+    r"(?P<title>Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
+    r"Technische Kandidaten|Portfolio & Risiko|MSCI-Vergleich|Daten-/Prüfanhang)[ \t]*$"
+)
+
+_METAL_FUTURES = {
+    "GC=F": r"(?:Gold|Gold Futures?|Gold Future)",
+    "SI=F": r"(?:Silber|Silver|Silber Futures?|Silver Futures?|Silber Future|Silver Future)",
+    "PL=F": r"(?:Platin|Platinum|Platin Futures?|Platinum Futures?|Platin Future|Platinum Future)",
+    "PA=F": r"(?:Palladium|Palladium Futures?|Palladium Future)",
+}
+
+def _trading_radar_report_sections(report_text: str) -> dict[int, str]:
+    text = str(report_text or "")
+    matches = list(_SECTION_RE.finditer(text))
+    result: dict[int, str] = {}
+    for index, match in enumerate(matches):
+        number = int(match.group("number"))
+        if number not in {1, 2, 4}:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        result[number] = text[match.end():end]
+    return result
+
+
+def _trading_radar_parse_report_number(raw: str) -> float | None:
+    value = str(raw or "").strip().replace(" ", "")
+    if not value:
+        return None
+    if "," in value and "." in value:
+        # In this report format, a comma followed by two digits is decimal
+        # only when the dot is absent; mixed separators are treated as invalid.
+        return None
+    try:
+        return float(value.replace(",", "."))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _trading_radar_validate_precious_metal_futures_consistency(report_text: str) -> list[str]:
+    """Reject unexplained same-report price conflicts for the same futures ticker.
+
+    Different values are allowed only when each observation has a real calendar
+    date and a non-placeholder source on the same line. A label alone is not
+    provenance, and malformed ISO dates must not make a conflict disappear.
+    """
+    sections = _trading_radar_report_sections(report_text)
+    errors: list[str] = []
+    placeholder_source = re.compile(
+        r"(?i)^(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|FEHLT|UNBEKANNT|"
+        r"UNKLAR|TBD|TBA|N/?A|NA|[-–—])(?:\s*\([^)]*\))?[.!]?$"
+    )
+    for ticker, label_pattern in _METAL_FUTURES.items():
+        observations: list[tuple[int, str, float, str | None, bool]] = []
+        pattern = re.compile(
+            rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
+            rf"[^\r\n]{{0,100}}?\bbei\s+([0-9]+(?:[.,][0-9]+)?)"
+        )
+        for section_number in (1, 2, 4):
+            body = sections.get(section_number, "")
+            for line in body.splitlines():
+                for match in pattern.finditer(line):
+                    value = _trading_radar_parse_report_number(match.group(1))
+                    if value is None:
+                        continue
+                    date_match = re.search(
+                        r"(?i)\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*"
+                        r"(20\d{2}-\d{2}-\d{2})\b",
+                        line,
+                    )
+                    observation_date = None
+                    if date_match:
+                        try:
+                            observation_date = datetime.date.fromisoformat(
+                                date_match.group(1)
+                            ).isoformat()
+                        except ValueError:
+                            observation_date = None
+                    source_match = re.search(
+                        r"(?i)\bQuelle\s*:\s*([^;|]+)", line
+                    )
+                    source_value = source_match.group(1).strip() if source_match else ""
+                    source_ok = bool(
+                        source_value
+                        and not placeholder_source.fullmatch(source_value)
+                    )
+                    observations.append((
+                        section_number, line.strip(), value,
+                        observation_date, source_ok,
+                    ))
+        distinct = {item[2] for item in observations}
+        if len(distinct) <= 1:
+            continue
+        # Distinct values are allowed only if every observation is explicitly
+        # tied to both a valid source and its own valid ISO data date.
+        fully_provenanced = all(item[3] and item[4] for item in observations)
+        value_dates: dict[float, set[str]] = {}
+        for _section, _line, value, observation_date, _source_ok in observations:
+            value_dates.setdefault(value, set()).add(observation_date or "")
+        one_date_per_value = all(len(dates) == 1 for dates in value_dates.values())
+        distinct_dates_per_value = len({
+            next(iter(dates)) for dates in value_dates.values() if dates
+        }) == len(value_dates)
+        if fully_provenanced and one_date_per_value and distinct_dates_per_value:
+            continue
+        details = ", ".join(
+            f"Abschnitt {section}: {value:g}" for section, _line, value, _date, _source in observations
+        )
+        errors.append(
+            f"Berichtskonsistenz: widersprüchliche {ticker}-Notierungen ohne "
+            f"eindeutige Quellen-/Stichtagsprovenienz ({details})."
+        )
+    return errors
+
+
+def _trading_radar_validate_current_breadth_consistency(report_text: str) -> list[str]:
+    """Reject undated current breadth values that disagree with the live SMA50."""
+    sections = _trading_radar_report_sections(report_text)
+    executive = sections.get(1, "")
+    snapshot = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        executive,
+    )
+    if not snapshot:
+        return []
+    snapshot_values = {
+        (int(match.group(1)), int(match.group(2)))
+        for match in re.finditer(
+            r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\b",
+            snapshot.group(1),
+        )
+    }
+    if len(snapshot_values) != 1:
+        return [
+            "Berichtskonsistenz: Live-Markt-Snapshot enthält keinen eindeutigen SMA50-Marktbreitenwert."
+        ]
+    authoritative = next(iter(snapshot_values))
+    executive_without_snapshot = re.sub(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        "",
+        executive,
+    )
+    errors = []
+    seen_conflicts = set()
+    pattern = re.compile(
+        r"(?i)(?P<label>Quantitative\s+Marktbreite(?:\s*\([^)]*\))?|"
+        r"Marktbreite(?:\s*\([^)]*\))?)\s*[:=]?\s*"
+        r"(?P<numerator>\d+)\s*/\s*(?P<denominator>\d+)\b"
+    )
+    for line in executive_without_snapshot.splitlines():
+        matches = list(pattern.finditer(line))
+        for index, match in enumerate(matches):
+            value = (int(match.group("numerator")), int(match.group("denominator")))
+            # Bind a date to this specific metric, not to another breadth value
+            # later on the same line. Accept a date in the label before the
+            # value or an immediate annotation after the value.
+            suffix_end = matches[index + 1].start() if index + 1 < len(matches) else len(line)
+            date_context = match.group("label") + line[match.end():suffix_end]
+            dated = bool(re.search(r"(?i)\b20\d{2}-\d{2}-\d{2}\b", date_context))
+            if not dated and value != authoritative and value not in seen_conflicts:
+                seen_conflicts.add(value)
+                errors.append(
+                    "Berichtskonsistenz: undatierte Marktbreite "
+                    f"{value[0]}/{value[1]} widerspricht dem Live-SMA50 "
+                    f"({authoritative[0]}/{authoritative[1]})."
+                )
+    return errors
+
+def _trading_radar_validate_event_period_provenance(report_text: str) -> list[str]:
+    """Require field-level, payload-backed evidence for populated event periods."""
+    text = str(report_text or "")
+    match = re.search(
+        r"(?is)(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?3[.)·][ \t]*Ereignisradar[^\r\n]*\n"
+        r"(.*?)(?=\n[ \t]*(?:#{1,6}[ \t]*)?4[.)·][ \t]*Assetklassenvergleich\b)",
+        text,
+    )
+    if not match:
+        return []
+    body = match.group(1)
+    starts = list(re.finditer(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?Event-ID\s*[:=]\s*([A-Z0-9_.-]+)[ \t]*$",
+        body,
+    ))
+    errors: list[str] = []
+    for index, event in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(body)
+        record = body[event.start():end]
+        period_fields = [
+            (label, value.strip())
+            for label, value in re.findall(
+                r"(?im)^[ \t]*(?:[-*•][ \t]*)?(Berichtszeitraum|Zeitraum)\s*[:=]\s*([^\r\n]+)",
+                record,
+            )
+            if value.strip().casefold() not in {
+                "nicht verfügbar", "nicht verfuegbar", "fehlt", "unbekannt", "-", "—"
+            }
+            and not value.strip().casefold().startswith(("nicht verfügbar ", "nicht verfuegbar "))
+        ]
+        if not period_fields or event.group(1).upper().startswith("FOMC_"):
+            continue
+
+        normalized_periods = {
+            re.sub(r"\s+", " ", value).strip().casefold()
+            for _label, value in period_fields
+        }
+        period_is_proven = False
+        # Conflicting populated period labels cannot borrow a single provenance
+        # statement to validate the whole event record.
+        if len(normalized_periods) == 1:
+            verification_lines = re.findall(
+                r"(?im)^[ \t]*(?:[-*•][ \t]*)?Quellenprüfung\s*[:=]\s*([^\r\n]+)",
+                record,
+            )
+            verified_payload_hashes = {
+                value.casefold()
+                for verification in verification_lines
+                if "LIVE_VERIFIZIERT" in verification
+                for value in re.findall(
+                    r"(?i)\bPayload-SHA256\s*=\s*([0-9a-f]{64})\b",
+                    verification,
+                )
+            }
+            provenance_lines = re.findall(
+                r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Wert-Provenienz|Zeitraum-Provenienz|Berichtszeitraum-Provenienz)\s*:\s*([^\r\n]+)",
+                record,
+            )
+            for provenance in provenance_lines:
+                fields = re.search(r"(?i)\bFelder\s*=\s*([^;|]+)", provenance)
+                field_names = {
+                    re.sub(r"[^a-z]", "", field.casefold())
+                    for field in re.split(r"[,/]", fields.group(1))
+                } if fields else set()
+                has_period_field = bool(
+                    {"zeitraum", "berichtszeitraum", "reportingperiod", "period"} & field_names
+                )
+                provenance_hashes = {
+                    value.casefold()
+                    for value in re.findall(
+                        r"(?i)\bPayload-SHA256\s*=\s*([0-9a-f]{64})\b",
+                        provenance,
+                    )
+                }
+                has_source_url = bool(re.search(
+                    r"(?i)\bURL\s*=\s*https://\S+",
+                    provenance,
+                ))
+                if (
+                    has_period_field
+                    and has_source_url
+                    and provenance_hashes
+                    and provenance_hashes.intersection(verified_payload_hashes)
+                ):
+                    period_is_proven = True
+                    break
+
+            # BLS JOLTS stores its verified period evidence in the official
+            # calendar audit detail rather than a separate Wert-Provenienz line.
+            if not period_is_proven and event.group(1).upper() == "BLS_JOLTS_RELEASE":
+                verification_lines = re.findall(
+                    r"(?im)^[ \t]*(?:[-*•][ \t]*)?Quellenprüfung\s*[:=]\s*([^\r\n]+)",
+                    record,
+                )
+                displayed_period = next(iter(normalized_periods))
+                for verification in verification_lines:
+                    verified_periods = re.findall(
+                        r"(?i)\bBerichtszeitraum\s*=\s*([^;|]+)",
+                        verification,
+                    )
+                    if (
+                        "LIVE_VERIFIZIERT" in verification
+                        and "BLS LIVE-Kalender" in verification
+                        and any(
+                            re.sub(r"\s+", " ", value).strip().casefold()
+                            == displayed_period
+                            for value in verified_periods
+                        )
+                        and re.search(
+                            r"(?i)\bPayload-SHA256\s*=\s*[0-9a-f]{64}\b",
+                            verification,
+                        )
+                        and re.search(
+                            r"(?i)\bFinal=https://www\.bls\.gov/schedule/news_release/jolts\.htm",
+                            verification,
+                        )
+                    ):
+                        period_is_proven = True
+                        break
+
+        if not period_is_proven:
+            errors.append(
+                f"Berichtskonsistenz: Ereignis {event.group(1)} weist einen "
+                "Berichtszeitraum ohne feldbezogenen Quellen-/Wertnachweis aus."
+            )
+    return errors
+
+
+def _trading_radar_validate_report_consistency(report_text: str) -> list[str]:
+    """Run all additional report-level consistency checks."""
+    return (
+        _trading_radar_validate_precious_metal_futures_consistency(report_text)
+        + _trading_radar_validate_current_breadth_consistency(report_text)
+        + _trading_radar_validate_event_period_provenance(report_text)
+    )
+
+
+
+def _trading_radar_apply_report_consistency_gate(report_text: str) -> tuple[str, list[str]]:
+    """Apply consistency findings without rewriting market data or losing finality."""
+    text = str(report_text or "").rstrip()
+    status_matches = re.findall(
+        r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
+        text,
+    )
+    status = status_matches[0] if len(status_matches) == 1 else None
+    if status is not None:
+        text = re.sub(
+            r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)\s*$",
+            "",
+            text,
+        ).rstrip()
+    text = re.sub(
+        r"(?ims)^### Audit: Berichtskonsistenz\s*\n.*?(?=^### |^TRADING_RADAR_FACHLICH_FINAL=|\Z)",
+        "",
+        text,
+    ).rstrip()
+    findings = _trading_radar_validate_report_consistency(text)
+    if findings and status == "FINAL":
+        status = "NICHT_FINAL"
+    if findings:
+        text += (
+            "\n\n### Audit: Berichtskonsistenz\n"
+            + "\n".join("- " + finding for finding in findings)
+        )
+    if status is not None:
+        text += "\nTRADING_RADAR_FACHLICH_FINAL=" + status
+    return (text + "\n") if text else "", findings
+
+
+
 # Chapter 11 is the methodology section. Requiring its semantic title avoids
 # treating portfolio item "11. American Lithium ..." as a chapter boundary.
 _TRADING_RADAR_CHAPTER_11_HEADING_PATTERN = (
@@ -19489,7 +19832,57 @@ def _trading_radar_berichtsfelder_normalisieren(text):
     return text
 
 
+def _trading_radar_szenario_marktbreite_aus_live_snapshot(text):
+    """Bind scenario breadth to the unique authoritative live SMA50 snapshot."""
+    if not isinstance(text, str) or not text:
+        return text
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->"
+        r"(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        text,
+    )
+    if snapshot_match:
+        sma50_values = {
+            (int(match.group(1)), int(match.group(2)))
+            for match in re.finditer(
+                r"(?i)\bSMA50\s*:\s*(\d+)\s*/\s*(\d+)",
+                snapshot_match.group(1),
+            )
+        }
+        if len(sma50_values) == 1:
+            authoritative_numerator, authoritative_denominator = next(iter(sma50_values))
+            section_match = re.search(
+                r"(?ims)^[ \t]*(?:#{1,6}\s*)?1\s*[.·]\s*Trading-Radar[^\r\n]*\r?\n"
+                r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update\b)",
+                text,
+            )
+            if section_match:
+                body = section_match.group("body")
 
+                def synchronize_scenario_breadth(match):
+                    indicator_text = match.group(2)
+                    indicator_text = re.sub(
+                        r"(?i)(\bMarktbreite\s+)\d+\s*/\s*\d+",
+                        lambda value: (
+                            value.group(1)
+                            + f"{authoritative_numerator}/{authoritative_denominator}"
+                        ),
+                        indicator_text,
+                    )
+                    return match.group(1) + indicator_text
+
+                body = re.sub(
+                    r"(?is)(Indikatoren\s*:\s*)(.*?)(?=Konsequenz\s*:|$)",
+                    synchronize_scenario_breadth,
+                    body,
+                )
+                text = (
+                    text[:section_match.start("body")]
+                    + body
+                    + text[section_match.end("body"):]
+                )
+    return text
 
 
 
@@ -22345,6 +22738,33 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                     leading_closures.group(1)
                     + tail_source[leading_closures.end(1) + removable:]
                 )
+            # A narrative may repeat the already complete FRED DGS10 date/source
+            # as a compact note after the full provenance annotation. Remove
+            # only this exact, date-matched alias; do not merge or discard any
+            # distinct observation or contradictory source metadata.
+            duplicate_dgs10_note = re.match(
+                r"(?is)^\s*\(\s*(?:Datenstand|Datenstichtag)\s*[:=]?\s*"
+                r"(?P<date>\d{4}-\d{2}-\d{2})\s*;\s*"
+                r"(?:Quelle|Source)\s*[:=]\s*FRED\b[^()]*"
+                r"\(\s*DGS10\s*\)\s*\)",
+                tail_source,
+            )
+            local_source = str(existing_local.get("Quelle") or "")
+            local_date = str(existing_local.get("Datenstichtag") or "")[:10]
+            local_provenance_complete = all(
+                not is_missing(existing_local.get(key))
+                for key in ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+            )
+            if (
+                duplicate_dgs10_note
+                and local_provenance_complete
+                and str(existing_local.get("Einheit") or "").strip() == "%"
+                and duplicate_dgs10_note.group("date") == local_date
+                and re.search(r"(?i)\bFRED\b", local_source)
+                and re.search(r"(?i)\bDGS10\b", local_source)
+            ):
+                tail_source = tail_source[duplicate_dgs10_note.end():]
+                line = line[:tail_start] + tail_source
             tail_fields = fields(tail_source, allow_initial=False)
             context_tail = "(" + ann_content + ")" + tail_source
         else:
@@ -23579,6 +23999,9 @@ def speichere_ergebnis(text, eingabedateien=None):
             validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
             text = normalize_market_first_report_structure(text)
             text = _trading_radar_szenarien_ergänzen(text)
+            # Scenario text is finalized only after the live snapshot exists.
+            # Bind its breadth to that unique authoritative SMA50 observation.
+            text = _trading_radar_szenario_marktbreite_aus_live_snapshot(text)
         except Exception as snapshot_exc:
             validation_errors.append(
                 f"Markt-Snapshot nicht verfügbar: {type(snapshot_exc).__name__}: {snapshot_exc}"
@@ -24603,7 +25026,7 @@ if __name__ == "__main__":
                 if not any(item.startswith("Pending-Queue-Import nicht vollständig") for item in queue_findings):
                     queue_findings.insert(0, "Pending-Queue-Import nicht vollständig: " + queue_import_status)
                 report_text = re.sub(
-                    r"(?m)^TRADING_RADAR_FACHLICH_FINAL=FINAL\s*$",
+                r"(?m)^TRADING_RADAR_FACHLICH_FINAL=FINAL\s*$",
                     "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
                     report_text,
                 )
@@ -24665,6 +25088,22 @@ if __name__ == "__main__":
         else:
             market_first_gate_status = "PASS"
             print("TRADING_RADAR_MARKET_FIRST_GATE=PASS")
+        # Cross-section price and event-period provenance are checked on the
+        # exact persisted report. Unexplained conflicts fail closed; no market
+        # value is overwritten or inferred.
+        report_text, report_consistency_findings = _trading_radar_apply_report_consistency_gate(
+            report_text
+        )
+        if report_consistency_findings:
+            fachlich_final = "NICHT_FINAL"
+            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                report_handle.write(report_text)
+            print("TRADING_RADAR_REPORT_CONSISTENCY_GATE=FAIL")
+            for finding in report_consistency_findings:
+                print("TRADING_RADAR_REPORT_CONSISTENCY_FINDING=" + str(finding))
+                finality_findings.append("Berichtskonsistenz: " + str(finding))
+        else:
+            print("TRADING_RADAR_REPORT_CONSISTENCY_GATE=PASS")
         # All post-save audits have now completed and may have appended content
         # or downgraded the status. Persist the single authoritative marker last.
         report_text = _trading_radar_report_text_with_final_status_at_eof(
