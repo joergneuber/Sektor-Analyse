@@ -67,6 +67,41 @@ def _replace_rates_line(report, replacement):
     return report.replace(old, replacement, 1)
 
 
+def test_nested_nominal_series_alias_binds_fred_dgs10_value_and_provenance():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.00% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-08T18:52:39+00:00; "
+        "Datenstichtag: 2026-12-07; Einheit: %; Verzögerung: Tages-Schlusskurs) "
+        "| Quelldatei: Makro_Briefing(2026-12-08).txt; "
+        "US-10J-Rendite (US 10Y Treasury Yield (US10Y_NOMINAL)): 5.0100 % "
+        "(Quelle: FRED DGS10; Abrufzeit: 2026-12-08T18:25:32+00:00; "
+        "Datenstichtag: 2026-12-04; Einheit: %; Verzögerung: 4 Tage); "
+        "Fed Funds Effective Rate 3.8900 %; US 2Y Treasury 4.7900 %; "
+        "US 30Y Treasury 5.3700 %; Realzins 10Y TIPS 2.9000 %.",
+    )
+
+    snapshot, findings = _append_snapshot(report)
+
+    assert findings == []
+    assert "US-10Y-Makro-Quellenbindung: NICHT EINDEUTIG" not in snapshot
+    conflict = next(
+        line for line in snapshot.splitlines()
+        if "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line
+        or "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line
+    )
+    assert "Makro-Wert: 5.0100%" in conflict
+    assert "Quelle: FRED DGS10" in conflict
+    assert "Abrufzeit: 2026-12-08T18:25:32+00:00" in conflict
+    assert "Datenstichtag: 2026-12-04" in conflict
+    assert "Einheit: %" in conflict
+    assert "Verzögerung: 4 Tage" in conflict
+    assert not [
+        item for item in validate_report(snapshot)
+        if item.startswith("M-07:")
+    ]
+
+
 def test_run1379_combined_yahoo_fred_row_keeps_values_and_provenance_separate():
     report = _replace_rates_line(
         report_fixture(ohlcv_warning=False),
