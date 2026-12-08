@@ -1,0 +1,122 @@
+name: OHLCV SQLite Snapshot-Inhaltsdiagnose (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      production_run_ids:
+        description: 'Exakte Produktions-Run-IDs (kommagetrennt)'
+        required: true
+        default: '47881041536,47985786448'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ohlcv-sqlite-snapshot-content-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Diagnose-Commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Eingaben validieren und Diagnose ausführen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_IDS: ${{ inputs.production_run_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re, subprocess, tempfile, zipfile
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          repo = os.environ['REPOSITORY']
+          ids_text = os.environ['RUN_IDS'].strip()
+          ids = ids_text.split(',')
+          if not ids or any(not re.fullmatch(r'[0-9]{5,20}', x) for x in ids) or len(ids) != len(set(ids)):
+              raise SystemExit('Ungültige oder doppelte Run-IDs')
+          out = Path('ohlcv_sqlite_content_diagnostic'); out.mkdir()
+          rows = []
+          for run_id in ids:
+              run = json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/actions/runs/{run_id}'], text=True))
+              if run.get('repository',{}).get('full_name','').lower() != repo.lower():
+                  raise SystemExit(f'Repository passt nicht: {run_id}')
+              commit = run.get('head_sha'); attempt = run.get('run_attempt')
+              if not isinstance(commit,str) or not re.fullmatch(r'[0-9a-f]{40}',commit) or not isinstance(attempt,int):
+                  raise SystemExit(f'Run-Metadaten ungültig: {run_id}')
+              release = json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/releases/tags/historical-ohlcv'], text=True))
+              name = f'historical_ohlcv_bundle_{run_id}_{attempt}.zip'
+              assets = [a for a in release.get('assets',[]) if a.get('name') == name]
+              if len(assets) != 1: raise SystemExit(f'Exaktes Release-Bundle fehlt/mehrfach: {name}')
+              with tempfile.TemporaryDirectory(prefix=f'ohlcv-{run_id}-') as td:
+                  td = Path(td)
+                  subprocess.run(['gh','release','download','historical-ohlcv','--repo',repo,'--pattern',name,'--dir',str(td)],check=True)
+                  bundle = td/name
+                  asset = assets[0]
+                  import hashlib
+                  h=hashlib.sha256()
+                  with bundle.open('rb') as f:
+                      for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
+                  digest = asset.get('digest') or ''
+                  if bundle.stat().st_size != asset.get('size') or digest != 'sha256:'+h.hexdigest():
+                      raise SystemExit(f'Release-Asset-Digest/Größe stimmt nicht: {name}')
+                  with zipfile.ZipFile(bundle) as z:
+                      names=z.namelist()
+                      if len(names)!=len(set(names)) or set(names)!={'historical_ohlcv.sqlite','historical_ohlcv_universe.json','manifest.json'}:
+                          raise SystemExit(f'Unerwartete Bundle-Mitglieder: {name}')
+                      manifest=json.loads(z.read('manifest.json'))
+                      meta=manifest.get('files',{}).get('historical_ohlcv.sqlite',{})
+                  if not re.fullmatch(r'[0-9a-f]{64}',str(meta.get('sha256',''))) or not isinstance(meta.get('size'),int):
+                      raise SystemExit(f'Manifest-DB-Metadaten ungültig: {name}')
+                  # Historische Implementierung aus exakt dem Produktionscommit verwenden.
+                  subprocess.run(['git','fetch','--no-tags','origin',commit],check=True)
+                  worktree=td/'source'
+                  subprocess.run(['git','worktree','add','--detach',str(worktree),commit],check=True)
+                  try:
+                      subprocess.run(['python','-m','py_compile','ohlcv_release_bundle.py'],cwd=worktree,check=True)
+                      subprocess.run(['python','ohlcv_release_bundle.py','verify','--bundle',str(bundle)],cwd=worktree,check=True)
+                      db=td/'restored.sqlite'; universe=td/'universe.json'
+                      subprocess.run(['python','ohlcv_release_bundle.py','extract','--bundle',str(bundle),'--db',str(db),'--universe',str(universe)],cwd=worktree,check=True)
+                      restored_hash=hashlib.sha256(db.read_bytes()).hexdigest()
+                      if restored_hash != meta['sha256'] or db.stat().st_size != meta['size']:
+                          raise SystemExit(f'Restore stimmt nicht mit Manifest überein: {run_id}')
+                      report=out/f'{run_id}_sqlite_report.json'
+                      subprocess.run(['python','scripts/diagnose_sqlite_snapshot.py',str(db),'--output',str(report)],check=True)
+                      content=json.loads(report.read_text(encoding='utf-8'))
+                      rows.append({'run_id':run_id,'attempt':attempt,'production_commit':commit,'bundle':name,
+                                   'bundle_sha256':h.hexdigest(),'manifest_db_sha256':meta['sha256'],
+                                   'restored_db_sha256':restored_hash,'manifest_restore_equal':True,
+                                   'sqlite_version':content['sqlite_version'],'integrity_check':content['integrity_check'],
+                                   'pragmas':content['pragmas'],'table_count':len(content['tables']),
+                                   'table_fingerprints_file':report.name})
+                  finally:
+                      subprocess.run(['git','worktree','remove','--force',str(worktree)],check=False)
+          summary={'schema_version':1,'created_at_utc':datetime.now(timezone.utc).isoformat(),
+                   'purpose':'read-only structural and logical inspection of restored OHLCV release snapshots',
+                   'limitation':'This does not reconstruct the original workspace DB bytes at End-Evidence time; historical WAL/SHM files and pre-backup raw DB snapshots are not present in the release bundle.',
+                   'runs':rows}
+          (out/'summary.json').write_text(json.dumps(summary,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+          print(json.dumps(summary,ensure_ascii=False,indent=2))
+          PY
+
+      - name: Diagnose-Artefakte hochladen
+        uses: actions/upload-artifact@v6
+        with:
+          name: ohlcv-sqlite-content-diagnostic-${{ github.run_id }}
+          path: ohlcv_sqlite_content_diagnostic/
+          if-no-files-found: error
+          retention-days: 30
