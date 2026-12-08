@@ -2,436 +2,127 @@
 
 Automatisierte Markt-, Sektor-, Makro-, Setup- und Positionsanalyse auf Basis von Python und GitHub Actions.
 
-Das Projekt hat sich aus einer klassischen Sektor-/Aktienanalyse zu einer modularen Research- und Monitoring-Pipeline entwickelt. Es verbindet Marktdaten, technische Setups, Makrodaten, Wirtschaftstermine, Nachrichten-/Kontextquellen, strukturelle Trendanalyse, Positionsüberwachung, historische Daten und eine nachgelagerte Gemini-Auswertung.
+Das Projekt ist eine modulare Research- und Monitoring-Plattform. Es verbindet Marktdaten, technische Strategien, Makrodaten, Nachrichten und Wirtschaftstermine, strukturelle Trendanalyse, Positionsüberwachung, historische OHLCV-Daten und eine nachgelagerte Gemini-Auswertung.
 
 > **Wichtig:** Das Projekt liefert Research- und Analyseinformationen. Es ist keine Anlageberatung und keine Garantie für zukünftige Kursentwicklungen.
 
 ---
 
-## 1. Was das Projekt macht
-
-Die zentrale Idee ist die Verbindung mehrerer Analyseebenen:
+## 1. Systemüberblick
 
 ```text
 Marktdaten / Makrodaten / Nachrichten / Termine
-                    │
-                    ▼
+                    ↓
              Daten + Caches
-                    │
-        ┌───────────┼───────────┐
-        ▼           ▼           ▼
-    Trendfolge   Trendwende    Short
-        │           │           │
-        └───────────┼───────────┘
-                    ▼
+                    ↓
+       Trendfolge / Trendwende / Short
+                    ↓
              Struktur / Trend
-                    │
-                    ▼
-             Makro-Kontext
-                    │
-                    ▼
+                    ↓
+              Makro-Kontext
+                    ↓
           Kandidaten / Positionen
-                    │
-                    ▼
+                    ↓
              Gemini-Auswertung
-                    │
-          ┌─────────┴─────────┐
-          ▼                   ▼
-      Reporting            Fallback
-   Drive / E-Mail          ChatGPT-Paket
+                    ↓
+          Reporting / Fallback
 ```
 
-Dabei werden **Berechnung und Interpretation bewusst getrennt**: Python erzeugt möglichst reproduzierbare Fakten, Kennzahlen und Quellinformationen; Gemini verarbeitet diese anschließend zu einem strukturierten Briefing. Für technische Ausfälle existiert ein separater Fallback-Mechanismus.
-
----
+**Berechnung und Interpretation sind getrennt:** Python erzeugt reproduzierbare Fakten, Kennzahlen und Quellinformationen. Gemini interpretiert diese anschließend. Für technische Ausfälle existiert ein separater Fallback-Mechanismus.
 
 ## 2. Analysebereiche
 
-### 2.1 Hauptscanner – `analyse.py`
+### Hauptscanner – `analyse.py`
+Analysiert die Sektorrotation und sucht technische Setups im US- und EU-Universum. Prüfbereiche sind unter anderem Trendfilter und gleitende Durchschnitte, RSI, Ichimoku/Kumo und Kijun, Fibonacci, Trendlinien und Breakouts, Pullbacks/Retests, Volumen, Relative Stärke, CRV sowie technische Ziel- und Stop-Zonen.
 
-Der Hauptscanner analysiert die aktuelle Sektorrotation und sucht technische Setups in den jeweils relevanten US- und EU-Sektoren.
+### Trendwende – `trendwende_scanner.py`
+Eigenständige Strategie für mögliche Trendwechsel. Betrachtet unter anderem längerfristige Tiefs, RSI-Divergenzen, Kumo-/Kijun-Ausbrüche, Mehrwochen-Ausbrüche, Volumen und strukturelle Veränderungen.
 
-Zum technischen Prüfbereich gehören unter anderem:
+### Short – `short_scanner.py`
+Eigenständige Gegenlogik für schwache Sektoren und Titel, unter anderem inverse Relative Stärke, EMA- und Trendlinien-Breakdowns, Short-Pullbacks, Kumo-Breakdowns sowie Stop- und Zielberechnung. Gemeinsame Trendlinienfunktionen liegen in `trendline_utils.py`.
 
-- Trend- und gleitende Durchschnitte
-- RSI
-- Ichimoku/Kumo und Kijun
-- Fibonacci-Level
-- Trendlinien und Breakouts
-- Pullback-/Retest-Logik
-- Volumenbestätigung
-- Relative Stärke gegenüber Benchmarks
-- CRV bzw. technische Ziel-/Stop-Zonen
-- Earnings-/News-Kontext
-- fundamentale Zusatzinformationen, soweit verfügbar
+### Edelmetalle – `edelmetalle_scanner.py`
+Behandelt Gold, Silber, Platin und Palladium als eigenen Asset-Bereich mit Trendfolge, Trendwende und Short.
 
-Der Scanner arbeitet als mehrstufiger Funnel: Kandidaten werden nicht allein aufgrund eines einzelnen Indikators übernommen.
-
-### 2.2 Trendwende – `trendwende_scanner.py`
-
-Die Trendwende ist als **eigenständige Strategie** vom normalen Trendfolge-Scanner getrennt.
-
-Der Scanner betrachtet das breitere US-/EU-Universum und sucht unter anderem nach:
-
-- Nähe zu längerfristigen Tiefs
-- RSI-Divergenzen
-- Kumo-/Kijun-Ausbrüchen
-- Mehrwochen-Ausbrüchen
-- Volumenbestätigung
-- strukturellen Veränderungen
-- CRV- und Zielzonen
-- nahezu erfüllten Kandidaten
-
-Damit wird nicht einfach ein Long-Signal „umgedreht“, sondern eine andere Marktsituation untersucht: die mögliche Beendigung eines Abwärtstrends und der Beginn einer neuen Aufwärtsstruktur.
-
-### 2.3 Short – `short_scanner.py`
-
-Der Short-Scanner bildet eine eigenständige Gegenlogik für schwache Sektoren und Titel.
-
-Dazu gehören beispielsweise:
-
-- schwache/bottom Sektoren
-- inverse Relative Stärke
-- EMA-Breakdowns
-- Short-Pullbacks
-- Trendlinien-Breakdowns
-- Kumo-Breakdowns
-- Stop- und Zielberechnung für Short-Setups
-
-Gemeinsame Trendlinienfunktionen werden über `trendline_utils.py` zentral genutzt, anstatt Long- und Short-Code unnötig zu duplizieren.
-
-### 2.4 Edelmetalle – `edelmetalle_scanner.py`
-
-Gold, Silber, Platin und Palladium werden als eigener Asset-Bereich behandelt.
-
-Der Edelmetall-Scanner bündelt drei Strategien:
-
-- Trendfolge
-- Trendwende
-- Short
-
-Damit wird die Logik der Aktienanalyse wiederverwendet, ohne Edelmetalle künstlich als normale Aktien zu behandeln.
-
-### 2.5 Langfrist-Bewertung – `langfrist_scanner.py`
-
-Neben den kurzfristigen Setups existiert eine separate längerfristige Analyseebene. Sie wird über einen eigenen wöchentlichen Workflow ausgeführt und ist damit vom täglichen Setup-Scanning getrennt.
-
----
+### Langfrist-Bewertung – `langfrist_scanner.py`
+Separate längerfristige Analyseebene mit eigenem wöchentlichem Workflow.
 
 ## 3. Makro-Engine – `makro_szenario.py`
 
-Die Makro-Engine ist inzwischen ein eigenständiger Bestandteil des Systems.
+Verarbeitet unter anderem FRED, BLS, ADP, Fed/FOMC, ECB, Treasury-/Zinsdaten, ISM, BEA, LME und weitere öffentliche Quellen. Abruf- und Cache-Mechanismen sind je Datenreihe differenziert. ADP besitzt eine eigene Cache-/Abruflogik.
 
-Sie verarbeitet unter anderem Daten aus:
+Der Makro-Fokus verbindet Wirtschaftstermine und Ereignisse mit relevanten Makrodaten, Nachrichten, Fed-/EZB-Kontext und Marktreaktion.
 
-- FRED
-- BLS
-- ADP
-- Fed/FOMC
-- ECB
-- Treasury-/Zinsdaten
-- ISM
-- BEA
-- LME bzw. Rohstoffquellen
-- weiteren öffentlichen Daten-/Fallback-Quellen
+## 4. Nachrichten und Kontextquellen
 
-Je nach Datenreihe kommen unterschiedliche Abruf- und Fallback-Mechanismen zum Einsatz. Ein mehrstufiger Cache reduziert unnötige Abrufe und hilft dabei, externe API-Ausfälle zu überbrücken.
-
-### ADP
-
-Die US-ADP-Beschäftigungsänderung ist als eigener Bestandteil der Makro-Engine integriert. Sie besitzt eine eigene Cache-/Abruflogik und wird nicht lediglich als allgemeiner FRED-Wert ohne separate Behandlung eingebunden.
-
-### Makro-Fokus
-
-Die Makro-Architektur ist darauf ausgelegt, einen relevanten Tagesfokus mit den dazugehörigen Daten und Nachrichten zu verbinden:
-
-```text
-Wirtschaftstermin / Ereignis
-          ↓
-       MACRO_FOCUS
-          ↓
-   relevante Makrodaten
-          ↓
-       Nachrichten
-          ↓
-   Fed-/EZB-Kontext
-          ↓
-     Marktreaktion
-          ↓
-  technische Bestätigung
-```
-
-Das Ziel ist nicht die isolierte Betrachtung einer einzelnen Zahl, sondern die Einordnung eines relevanten Makro-Ereignisses in den Gesamtmarkt.
-
----
-
-## 4. Nachrichten und externe Kontextquellen
-
-Das Projekt kann mehrere Nachrichten- und Kontextquellen kombinieren, darunter insbesondere:
-
-- GDELT/GKG
-- Deutsche-Welle-RSS
-- ForexFactory-Kontext und Event-Mapping
-- YouTube-Marktquellen
-- weitere projektbezogene öffentliche Quellen
-
-Für GDELT existieren eigene Runner- und Hardening-Tests. HTTP-Fehler wie Rate Limits werden nicht als normaler Erfolgsfall behandelt.
-
-Das System versucht damit, **harte Makrodaten** von **Nachrichten-/Kontextinformationen** zu unterscheiden.
-
----
+Das Projekt kombiniert je nach Lauf GDELT/GKG, Deutsche-Welle-RSS, ForexFactory-Kontext und Event-Mapping, YouTube-Marktquellen sowie weitere öffentliche Quellen. Harte Makrodaten werden von Nachrichten- und Kontextinformationen getrennt. Für wichtige Quellen existieren eigene Runner- und Hardening-Tests.
 
 ## 5. Struktur- und Trendanalyse – `struktur_trends.py`
 
-`struktur_trends.py` liefert einen eigenständigen strukturellen Blick auf den Markt.
-
-Der Baustein untersucht unter anderem:
-
-- Unterstützungen und Widerstände
-- Pivot-/Strukturinformationen
-- Fibonacci-Erweiterungen
-- Trendkanäle
-- Formationen
-- Überdehnung
-- Relative Stärke auf Sektorebene
-- technische Zustände und Zielzonen
-
-Der Struktur-Trend-Baustein ist bewusst vom Hauptscanner getrennt. Dadurch kann Gemini später technische Setup-Daten und strukturellen Markt-Kontext getrennt betrachten.
-
-Wenn der strukturelle Lauf im Hauptworkflow fehlschlägt, wird ein möglicherweise unvollständiges Struktur-Briefing nicht einfach weitergereicht.
-
----
+Liefert einen eigenständigen strukturellen Blick auf Unterstützungen und Widerstände, Pivot-/Strukturinformationen, Fibonacci-Erweiterungen, Trendkanäle, Formationen, Überdehnung, Relative Stärke sowie technische Zustände und Zielzonen. Ein unvollständiges Struktur-Briefing wird bei fehlgeschlagenem Lauf nicht einfach weitergereicht.
 
 ## 6. Offene Positionen und Positionsmanagement
 
-### `positionen_tracker.py`
-
-Der Positions-Tracker aktualisiert laufende Positionen, Kurse und Statusinformationen. Er übernimmt außerdem Aufgaben rund um geschlossene Positionen und die Synchronisierung mit den vorgesehenen Ablagen.
-
-### `offene_positionen_check.py`
-
-Die offene Positionsanalyse betrachtet unter anderem:
-
-- aktuelle Kursentwicklung
-- technische Situation
-- Stop-/Take-Profit-Zonen
-- Unterstützungen und Widerstände
-- Swing-Strukturen
-- laufenden Positionsstatus
-
-### Automatische Alerts
-
-Der Workflow `stop_check.yml` führt an Börsentagen regelmäßig Positionsprüfungen aus und kann bei relevanten Ereignissen Alerts auslösen.
-
----
+- `positionen_tracker.py`: aktualisiert Positionen, Kurse und Statusinformationen und unterstützt die Synchronisierung.
+- `offene_positionen_check.py`: analysiert Kursentwicklung, technische Situation, Stop-/Take-Profit-Zonen, Unterstützungen, Widerstände und Swing-Strukturen.
+- `stop_check.yml`: regelmäßige Positionsprüfungen an Börsentagen und Alerts bei relevanten Ereignissen.
 
 ## 7. Einzel-Checks und Beobachtungsliste
 
-Mit `einzel_check.py` können einzelne Ticker außerhalb des normalen Universums untersucht werden.
-
-Eine Beobachtungsliste kann anschließend weitergeführt und regelmäßig erneut analysiert werden.
-
-Damit existiert neben dem automatischen Scanner auch ein manueller Research-Pfad:
-
-```text
-Ticker auswählen
-      ↓
-Einzel-Check
-      ↓
-interessant?
-      ↓
-Beobachtungsliste
-      ↓
-regelmäßige Nachanalyse
-```
-
----
+`einzel_check.py` untersucht einzelne Ticker außerhalb des normalen Universums. Interessante Titel können in einer Beobachtungsliste weitergeführt und regelmäßig erneut analysiert werden.
 
 ## 8. Historische Daten und Backtesting
 
 ### Historische OHLCV-Daten – `historical_ohlcv.py`
+Das Projekt besitzt eine persistente historische OHLCV-Datenbasis. Der Hauptworkflow kann sie aktualisieren und ihre Coverage prüfen. Die Datenbank wird über Release-Bundles gesichert.
 
-Das Projekt besitzt inzwischen eine persistente historische OHLCV-Datenbasis.
+`ohlcv_release_bundle.py` verwendet die SQLite Backup API. Bundle-Manifest, Payload und wiederhergestellte Datenbank werden auf Hashes bzw. Integrität geprüft. Die End Evidence dokumentiert den Hash der Arbeitsdatenbank zu ihrem Erfassungszeitpunkt. Diese Werte beziehen sich auf unterschiedliche Messobjekte und Zeitpunkte; eine Abweichung ist zunächst ein Diagnosebefund und nicht automatisch ein beschädigtes Bundle.
 
-Der Hauptworkflow kann die historische Datenbank aktualisieren und anschließend deren Coverage prüfen. Dadurch entsteht eine stabilere Grundlage für Forschung und Backtests als ausschließlich durch den jeweiligen Live-Datenabruf.
+**SQLite-Snapshot-Forensik – Stand 08.12.2026: erledigt.** Die read-only One-Shot-Diagnose für die historischen Läufe `47881041536` und `47985786448` war erfolgreich. Beide archivierten Bundles ließen sich erneut sichern; logische Re-Backup-Vergleiche und Integritätsprüfungen waren erfolgreich. Ein kontrollierter WAL-Reproduktionsfall bestätigte, dass committed Daten im Snapshot enthalten sind. Die damalige WAL-/SHM-Situation der Original-Runner-Dateien lässt sich rückwirkend nicht vollständig rekonstruieren; daraus wird kein offener Produktionsfehler abgeleitet.
 
 ### Trendwende-Backtest – `trendwende_backtest.py`
+Untersucht historische Signale, bestätigte Pivot-Punkte, Varianten der Trendwende-Regeln, Forward-Horizonte und die nachfolgende Kursentwicklung. Für belastbare quantitative Strategievalidierung sind zusätzlich unter anderem Transaktionskosten, Slippage, Survivorship Bias, Delistings und realistische Ausführungsannahmen zu berücksichtigen.
 
-Die Trendwende-Logik kann auf historische Daten angewendet werden.
+## 9. Gemini-Auswertung und Fallback
 
-Der Backtest berücksichtigt unter anderem:
+`gemini_auswertung.py` bildet die Interpretationsschicht. Python liefert strukturierte Eingaben wie Setup-Ergebnisse, offene Positionen, Langfrist- und Short-Daten, Beobachtungsliste, Makro-Briefing und Struktur-/Trend-Briefing. Prüfungen umfassen unter anderem Abschnittsvalidierung, Normalisierung technischer Werte, Konsistenz zwischen Quelle und Ausgabe sowie Setup-/Trade-Story-Zuordnungen.
 
-- historische Signale
-- bestätigte Pivot-Punkte
-- verschiedene Varianten der Trendwende-Regeln
-- Forward-Horizonte
-- Auswertung der nachfolgenden Kursentwicklung
+`chatgpt_fallback_paket.py` unterstützt den separaten Fallback bei technischen Gemini-Problemen. Ein unvollständiger oder veralteter Gemini-Output soll nicht als aktueller erfolgreicher Output ausgegeben werden.
 
-Das Projekt ist damit bereits auf dem Weg von einer reinen Live-Analyse zu einer reproduzierbaren Research-Komponente.
+## 10. Caching und Datenhaltung
 
-> Der vorhandene Backtest ist noch kein vollständiger institutioneller Backtesting-Stack. Insbesondere realistische Transaktionskosten, Slippage, Survivorship Bias, Delistings und weitere Ausführungsannahmen müssen bei einer weitergehenden Strategievalidierung separat berücksichtigt werden.
+Wichtige Komponenten sind `market_cache.py`, der Makro-Cache in `makro_szenario.py`, die historische OHLCV-Datenbank, `struktur_trends_cache.json`, GitHub Actions Cache und persistierte Historienbestände. Ziele sind weniger externe Abrufe, Abfederung von Rate Limits und temporären Ausfällen sowie Wiederverwendung bereits bekannter Daten.
 
----
+## 11. GitHub Actions
 
-## 9. Gemini-Auswertung
-
-`gemini_auswertung.py` bildet die Interpretationsschicht des Systems.
-
-Python stellt dafür strukturierte Eingabedaten bereit, darunter je nach Lauf:
-
-- Setup-Ergebnisse
-- offene Positionen
-- Langfristdaten
-- Short-Daten
-- Beobachtungsliste
-- Makro-Briefing
-- Struktur-/Trend-Briefing
-- weitere technische und marktbezogene Quellen
-
-Die Auswertung besitzt zusätzliche Prüf- und Normalisierungsschritte. Dazu gehören beispielsweise:
-
-- Validierung von Abschnitten
-- Sicherung kritischer Makrozahlen
-- Normalisierung technischer Werte
-- Konsistenzprüfung zwischen Quelle und Ausgabe
-- Prüfung von Setup-/Trade-Story-Zuordnungen
-- Entfernung unerwünschter eigener Scores, wenn diese nicht Teil der autoritativen Faktenbasis sind
-
-### Grundprinzip
-
-```text
-Python
-  │
-  ├── berechnet Fakten
-  ├── sammelt Quellen
-  ├── normalisiert Daten
-  └── prüft Konsistenz
-          │
-          ▼
-       Gemini
-          │
-          ▼
-   Interpretation / Briefing
-```
-
-Gemini soll damit primär interpretieren und strukturieren, nicht die Python-Berechnungen heimlich ersetzen.
-
----
-
-## 10. Gemini-Fallback
-
-Für den Fall eines technischen Gemini-Problems existiert `chatgpt_fallback_paket.py`.
-
-Der Hauptworkflow kann bei einem fehlgeschlagenen Gemini-Lauf ein separates Fallback-Paket erzeugen und als Artefakt bereitstellen. Zusätzlich wird der technische Fehlerstatus entsprechend behandelt.
-
-Damit bleibt die Research-Kette auch bei einem externen LLM-Ausfall nachvollziehbar, statt einen möglicherweise veralteten oder unvollständigen Gemini-Output als aktuellen Stand auszugeben.
-
----
-
-## 11. Caching und Datenhaltung
-
-Caching ist ein zentraler Bestandteil der Architektur.
-
-Wichtige Komponenten sind unter anderem:
-
-- `market_cache.py`
-- Makro-Cache in `makro_szenario.py`
-- historische OHLCV-Datenbank
-- `struktur_trends_cache.json`
-- GitHub Actions Cache
-- persistierte Projekt-/Historienbestände
-
-Das Ziel ist dreifach:
-
-1. unnötige externe Abrufe vermeiden,
-2. Rate Limits und temporäre Ausfälle abfedern,
-3. bereits bekannte Daten für spätere Läufe verfügbar halten.
-
-Temporäre Laufzeitdateien und generierte Tagesdateien sollen dabei nicht als normale Quelldateien im Git-Repository behandelt werden.
-
----
-
-## 12. Automatisierung mit GitHub Actions
-
-Das Repository nutzt mehrere GitHub-Workflows mit unterschiedlichen Aufgaben und Zeitebenen.
-
-### Tägliche bzw. werktägliche Prozesse
-
+Wichtige tägliche bzw. werktägliche Workflows:
 - `main.yml` – tägliche Hauptanalyse
 - `short_check.yml` – Short-Analyse
 - `stop_check.yml` – Positions-/Alert-Prüfung
 - `benchmarks_check.yml` – Benchmark-Zwischenstände
 - `hebeltrader_einzel_check.yml` – HEBELTRADER-bezogene Checks
 
-### Wöchentliche Prozesse
+Wöchentliche Prozesse umfassen `langfrist_check.yml`. Manuelle Research- und Testprozesse umfassen unter anderem `einzel_check.yml`, `trendwende_backtest.yml` und Datenquellen-, Normalisierungs-, Qualitäts- und Regressionstests.
 
-- `langfrist_check.yml` – langfristige Bewertung
+Der Hauptworkflow orchestriert – abhängig von Konfiguration und Lauf – historische Datenaktualisierung, Tests, Positions-Tracker, offene Positionen, Scanner, Makro, Struktur/Trend, Marktkontext, Gemini, Fallback sowie Reporting und Artefakte.
 
-### Manuell bzw. Research/Test
+## 12. Tests, Qualitätssicherung und fachliche Ergebnisregeln
 
-- `einzel_check.yml`
-- `trendwende_backtest.yml`
-- verschiedene Datenquellen- und Normalisierungstests
-- Alert-/Benchmark-Tests
+Die Testsuite deckt unter anderem historische OHLCV-Daten, Makro-Architektur, Marktumgebung, Nachrichtenquellen, Daten-Normalisierung, Positions-/Lifecycle-Logik, HEBELTRADER, Trendwende, Bitcoin-/Pi-Cycle-Komponenten, Workflow-Architektur und Regressionen ab.
 
-Der zentrale Hauptworkflow orchestriert unter anderem:
+**Gemini Regressionstests – Lauf 810 (`48044504511`), 08.12.2026, Commit `d063f1a907d5`:**
+- Syntaxprüfung aller Python-Dateien: SUCCESS
+- separater Bitcoin-/Edelmetall-Test: SUCCESS
+- übrige Tests mit `-W error`: **2.496 passed, 278 subtests passed**
+- Gesamtworkflow: SUCCESS
 
-```text
-historische Daten aktualisieren
-        ↓
-Daten-/Regressionstests
-        ↓
-Positions-Tracker
-        ↓
-offene Positionen
-        ↓
-Beobachtungsliste
-        ↓
-Hauptscanner
-        ↓
-Trendwende / Edelmetalle / Short / Langfrist
-        ↓
-Makro
-        ↓
-Struktur/Trend
-        ↓
-YouTube-/Marktkontext
-        ↓
-Gemini
-        ↓
-Fallback bei technischem Gemini-Fehler
-        ↓
-Google Drive / E-Mail / Artefakte
-```
+Technischer Workflow-Erfolg und fachliche Freigabe sind unterschiedliche Sachverhalte. Für das Trading Radar gilt:
+- Nur ein fachlich `FINAL` ausgewiesenes Ergebnis ist SUCCESS.
+- GitHub Actions `success` allein ist kein fachlicher Erfolgsnachweis.
+- `NICHT_FINAL` oder ein Report-Gate-Fehler bedeutet fachliches FAIL.
+- Bei fachlichem FAIL gibt es keine Handelsfreigabe und keinen regulären Trading-Radar-Drive-Upload.
 
----
-
-## 13. Tests und Qualitätssicherung
-
-Das Repository enthält eine umfangreiche Testsuite. Der aktuelle Stand umfasst **26 Python-Testdateien**.
-
-Die Tests decken unter anderem ab:
-
-- historische OHLCV-Daten
-- Makro-Architektur
-- Marktumgebung
-- GDELT/GKG
-- GDELT-Hardening
-- Deutsche-Welle-RSS
-- ForexFactory-Event-Mapping und Normalisierung
-- LME-Datenquellen
-- numerische Normalisierung
-- Positions-/Lifecycle-Logik
-- HEBELTRADER-Status und Synchronisierung
-- Trendwende
-- Bitcoin-/Pi-Cycle-Komponenten
-- weitere Architektur- und Regressionsthemen
-
-Ein wichtiger Schwerpunkt ist nicht nur die Prüfung einzelner Funktionen, sondern die Prüfung von **Architekturregeln und Schnittstellen**.
-
----
-
-## 14. Projektstruktur – wichtige Dateien
+## 13. Wichtige Dateien
 
 | Datei / Bereich | Aufgabe |
 |---|---|
@@ -440,12 +131,13 @@ Ein wichtiger Schwerpunkt ist nicht nur die Prüfung einzelner Funktionen, sonde
 | `short_scanner.py` | Short-Scanner |
 | `edelmetalle_scanner.py` | Gold, Silber, Platin, Palladium |
 | `langfrist_scanner.py` | langfristige Bewertung |
-| `makro_szenario.py` | Makrodaten, Makro-Szenario und Cache |
+| `makro_szenario.py` | Makrodaten, Szenario und Cache |
 | `struktur_trends.py` | strukturelle Markt-/Trenddaten |
 | `offene_positionen_check.py` | laufende Positionsanalyse |
 | `positionen_tracker.py` | Positionsverwaltung und Synchronisierung |
 | `einzel_check.py` | Einzel-Ticker und Beobachtungsliste |
 | `historical_ohlcv.py` | historische Kursdatenbank |
+| `ohlcv_release_bundle.py` | Erstellung und Prüfung historischer Datenbank-Bundles |
 | `trendwende_backtest.py` | historische Trendwende-Analyse |
 | `gemini_auswertung.py` | LLM-Auswertung und Output-Prüfungen |
 | `chatgpt_fallback_paket.py` | technischer Gemini-Fallback |
@@ -454,179 +146,63 @@ Ein wichtiger Schwerpunkt ist nicht nur die Prüfung einzelner Funktionen, sonde
 | `.github/workflows/` | Automatisierung, Zeitpläne und Tests |
 | `tests/` | Regression-, Architektur- und Datenquellentests |
 
----
+## 14. Dokumentierte Entwicklungsfelder und fachliche Abgrenzungen
 
-## 15. Stärken der aktuellen Architektur
+Die folgenden Punkte sind Architektur- und Weiterentwicklungsthemen, **keine automatisch offenen oder freigegebenen Arbeitspakete**. Priorisierung und Umsetzung benötigen eine separate fachliche Entscheidung.
 
-### Klare Trennung der Strategien
+### Datenherkunft / Data Provenance
+Für wichtige Werte ist die nachvollziehbare Zuordnung von Wert, Quelle, Beobachtungsdatum, Abrufzeitpunkt, Revisions-/Veröffentlichungsstatus und Cache-Status hilfreich.
 
-Trendfolge, Trendwende, Short, Langfrist-Bewertung, Edelmetalle und Positionsmanagement sind als eigene Komponenten organisiert.
+### Einheitliches Data Dictionary
+Ein verbindliches Schema für Setup-, Positions-, Makro- und Marktobjekte kann Schnittstellen zwischen CSV, TXT, JSON und Python-Strukturen weiter vereinheitlichen.
 
-### Wiederverwendbare Kernlogik
+### Quantitatives Backtesting
+Zu berücksichtigen sind unter anderem Slippage, Transaktionskosten, Spread, Liquiditätsannahmen, Survivorship Bias, Delistings, Corporate Actions, Out-of-Sample- und Walk-Forward-Tests sowie realistische Ausführungsregeln.
 
-Gemeinsame Funktionen werden zentralisiert, beispielsweise bei Trendlinien, Marktdaten und Caches. Dadurch wird unnötige Code-Duplizierung vermieden.
+### Derivatebene
+Bei Optionsscheinen und Knock-outs reicht die Entwicklung des Underlyings allein nicht aus. Eine quantitative Modellierung müsste insbesondere Laufzeit, Delta, implizite Volatilität, Theta, Spread und Knock-out-Abstand berücksichtigen. Fehlende Produktdaten dürfen nicht geschätzt werden.
 
-### Fehlerbehandlung als Bestandteil des Designs
+### OHLCV-Datenpfade außerhalb des zentralen Vertrags
+`OHLCV_QUALITY_GATE_SCOPE.md` grenzt Close-only-Kontextpfade und Diagnosepfade ab, die nicht als vollständige zentrale OHLCV-Gate-Prüfung ausgewiesen werden dürfen. Wenn solche Pfade künftig in Signal-, Struktur- oder Stop-Berechnungen einfließen, benötigen sie einen passenden Qualitätsvertrag oder eine explizite Gate-Anbindung.
 
-Externe Datenquellen werden nicht als permanent verfügbar vorausgesetzt. Caches, Fallbacks, Hardening-Tests und kontrollierte Fehlerpfade sind ein wesentlicher Bestandteil des Systems.
+### Komplexitätskontrolle
+Mit zunehmender Zahl von Datenquellen und Workflows bleibt eine klare Dokumentation der Abhängigkeiten wichtig: Quelle → Abruf → Cache → Python-Modul → Output → Gemini/Reporting.
 
-### Historische Datenbasis
+## 15. Grundsätze für Änderungen
 
-Die persistente OHLCV-Datenbank schafft eine Grundlage für reproduzierbare Research- und Backtesting-Läufe.
+1. Keine unnötige Vereinfachung bestehender Logik.
+2. Keine ungeplante Änderung anderer Module.
+3. Bestehende Fallbacks und Caches erhalten.
+4. Regressionstests vor produktiver Verwendung.
+5. Datenquelle und Datenherkunft nachvollziehbar halten.
+6. Bei neuen Strategien gemeinsame Komponenten wiederverwenden.
+7. Output-Schnittstellen nicht stillschweigend verändern.
+8. Fachliche Gates und Sicherheitsgrenzen nicht zugunsten eines technischen SUCCESS abschwächen.
 
-### Trennung von Fakten und Interpretation
+## 16. Sicherheit und Konfiguration
 
-Die Python-Schicht liefert berechnete Daten und Quellen; die LLM-Schicht interpretiert diese. Zusätzliche Prüfungen versuchen, kritische Werte und Zuordnungen konsistent zu halten.
+API-Schlüssel, Google-Credentials und andere Secrets gehören ausschließlich in die dafür vorgesehenen GitHub-Secrets bzw. sichere Laufzeitkonfigurationen. Keine Zugangsdaten, Tokens oder privaten Schlüssel in Python-, CSV-, JSON-Dateien oder die README eintragen.
 
-### Operativer Regelkreis
+## 17. Bestätigte technische Läufe – Stand 08.12.2026
 
-Das Projekt deckt nicht nur die Suche nach neuen Setups ab, sondern auch Beobachtung, Positionsüberwachung, Alerts und Reporting.
+| Bereich | GitHub Actions Lauf | Ergebnis / Aussage |
+|---|---:|---|
+| Gemini Regressionstests | `48044504511` (Run 810) | SUCCESS; 2.496 Tests und 278 Subtests bestanden |
+| OHLCV SQLite One-Shot Snapshot-Forensik | `48006038955` | SUCCESS; historische Bundle-Re-Backups und kontrollierter WAL-Test erfolgreich |
+| OHLCV SQLite Snapshot-Inhaltsdiagnose | `48002932891` | SUCCESS; Integritäts- und Inhaltsdiagnose abgeschlossen |
+| OHLCV Snapshot-Hashvergleich | `48000434591` | SUCCESS; Manifest- und Restore-Hashes je Bundle identisch |
+| HEBELTRADER Kandidaten + Einzel-Check | `48024177260` | SUCCESS; 20 Kandidaten Yahoo-validiert |
+| Positions-Alert Check | `48004925421` | SUCCESS |
+| Benchmarks-Zwischenstand | `47997048660` | SUCCESS |
 
----
+Die Tabelle dokumentiert technische Läufe. Sie ersetzt nicht die Prüfung des jeweiligen fachlichen Reports. Für den Trading-Radar-Hauptlauf bleibt das fachliche Ergebnis maßgeblich: Nur `FINAL` ist fachlich SUCCESS; `NICHT_FINAL` oder ein Report-Gate-Fehler bedeutet FAIL.
 
-## 16. Aktuelle Lücken / nächste Entwicklungsschritte
+## 18. Repository-Regeln
 
-Die größten verbleibenden Aufgaben liegen weniger bei zusätzlichen technischen Indikatoren, sondern bei Datenqualität, Reproduzierbarkeit und Komplexitätskontrolle.
+Generierte Tagesdateien, lokale Laufzeitdateien und Cache-Dateien sollen nicht als normale Quelldateien in das Produktiv-Repository aufgenommen werden. Alte lokale Kopien wie `analyse(7).py`, `analyse(8).py` oder ähnliche Versionskopien gehören nicht in das Produktiv-Repository.
 
-### 16.1 Data Provenance / Datenherkunft
+## 19. GitHub
 
-Für wichtige Werte sollte langfristig eindeutig gespeichert werden:
+Repository: [joergneuber/Sektor-Analyse](https://github.com/joergneuber/Sektor-Analyse)
 
-```text
-Wert
-Quelle
-Beobachtungsdatum
-Abrufzeitpunkt
-Revision / Veröffentlichungsstatus
-Cache-Status
-```
-
-Damit lässt sich später nachvollziehen, warum ein bestimmter Wert in einem Briefing stand.
-
-### 16.2 Einheitliches Data Dictionary
-
-Viele Datenobjekte werden heute über CSV, TXT, JSON und Python-Strukturen transportiert. Ein verbindliches Schema für Setup-, Positions-, Makro- und Marktobjekte würde die weitere Entwicklung vereinfachen.
-
-### 16.3 Vollständigeres Backtesting
-
-Für eine belastbare quantitative Strategievalidierung fehlen noch beziehungsweise benötigen weitere Modellierung:
-
-- Slippage
-- Transaktionskosten
-- Spread
-- Liquiditätsannahmen
-- Survivorship Bias
-- Delistings
-- Corporate Actions
-- Out-of-Sample-Tests
-- Walk-Forward-Tests
-- realistische Ausführungsregeln
-
-### 16.4 Derivatebene
-
-Bei Optionsscheinen und Knock-outs reicht die Entwicklung des Underlyings allein nicht aus. Eine weitergehende quantitative Modellierung müsste insbesondere Laufzeit, Delta, implizite Volatilität, Theta, Spread und Knock-out-Abstand berücksichtigen.
-
-### 16.5 Dokumentation
-
-Der tatsächliche Funktionsumfang ist inzwischen deutlich größer als eine klassische kurze Projekt-README. Deshalb sollte diese README als Einstieg dienen und langfristig durch eine detaillierte Architektur-/Datenflussdokumentation ergänzt werden.
-
-### 16.6 Komplexitätskontrolle
-
-Mit zunehmender Zahl von Datenquellen und Workflows wird eine eindeutige Dokumentation der Abhängigkeiten immer wichtiger:
-
-```text
-Quelle
-  ↓
-Abruf
-  ↓
-Cache
-  ↓
-Python-Modul
-  ↓
-Output
-  ↓
-Gemini / Reporting
-```
-
-Jede zusätzliche Funktion sollte möglichst in dieses Modell eingeordnet werden.
-
----
-
-## 17. Grundsätze für Änderungen am Projekt
-
-Bei Änderungen am produktiven System sollte die bestehende Architektur möglichst gezielt erweitert und nicht unnötig umgebaut werden.
-
-Besonders wichtig sind:
-
-1. **keine unnötige Vereinfachung bestehender Logik**
-2. **keine ungeplante Änderung anderer Module**
-3. **bestehende Fallbacks und Caches erhalten**
-4. **Regressionstests vor produktiver Verwendung**
-5. **Datenquelle und Datenherkunft nachvollziehbar halten**
-6. **bei neuen Strategien gemeinsame Komponenten wiederverwenden**
-7. **Output-Schnittstellen nicht stillschweigend verändern**
-
----
-
-## 18. Sicherheits- und Konfigurationshinweise
-
-API-Schlüssel, Google-Credentials und andere Secrets gehören ausschließlich in die dafür vorgesehenen GitHub-Secrets bzw. sichere Laufzeitkonfigurationen.
-
-Keine Zugangsdaten, Tokens oder privaten Schlüssel in Python-Dateien, CSV-Dateien, JSON-Dateien oder die README eintragen.
-
----
-
-## 19. Status des Projekts
-
-Der aktuelle Stand ist nicht mehr nur ein einfacher Aktien-Screener. Das Repository bildet eine modulare Research- und Monitoring-Plattform mit folgenden Ebenen:
-
-```text
-                 NEUBER MACRO & MARKETS
-
-                       DATEN
-                         │
-        ┌────────────────┼────────────────┐
-        │                │                │
-      Markt             Makro            News
-        │                │                │
-        └────────────────┼────────────────┘
-                         ▼
-                 Daten / Cache / DB
-                         │
-              ┌──────────┼──────────┐
-              ▼          ▼          ▼
-          Trendfolge  Trendwende  Short
-              │          │          │
-              └──────────┼──────────┘
-                         ▼
-                  Struktur / Trend
-                         │
-                         ▼
-                    Makro-Fokus
-                         │
-                         ▼
-                Kandidaten / Positionen
-                         │
-                         ▼
-                  Gemini-Auswertung
-                         │
-             ┌───────────┴───────────┐
-             ▼                       ▼
-          Reporting                Fallback
-```
-
-Die weitere Entwicklung sollte sich deshalb vor allem auf **Datenqualität, Nachvollziehbarkeit, reproduzierbares Backtesting, klare Schnittstellen und kontrollierte Komplexität** konzentrieren – nicht ausschließlich auf die Erweiterung um weitere Signale.
-
----
-
-## 20. Repository-Regeln
-
-Generierte Tagesdateien, lokale Laufzeitdateien und Cache-Dateien sollen nicht als normale Quelldateien in das Produktiv-Repository aufgenommen werden.
-
-Die produktive Hauptdatei ist `analyse.py`. Alte lokale Kopien wie `analyse(7).py`, `analyse(8).py` oder ähnliche Versionskopien gehören nicht in das Produktiv-Repository.
-
----
-
-## 21. GitHub
-
-Das Repository kann perspektivisch von `Sektor-Analyse` auf `Neuber-Macro-Markets` umbenannt werden. Die vorhandenen Workflow-Dateien verwenden relative Pfade; ein Repository-Namewechsel erfordert daher grundsätzlich keine inhaltliche Änderung der Workflows.
+Ein Repository-Namewechsel auf `Neuber-Macro-Markets` ist eine mögliche spätere organisatorische Maßnahme. Vor einer Umbenennung müssen externe Verweise, Actions, Releases und Integrationen geprüft werden; relative Pfade allein garantieren nicht, dass sämtliche externen Abhängigkeiten unverändert funktionieren.
