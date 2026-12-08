@@ -1,0 +1,33 @@
+{
+  "created": "2026-12-08",
+  "repository": "joergneuber/Sektor-Analyse",
+  "branch": "main",
+  "github_head": "c166977c9ac1cc11b52102509c7b31349ec648de",
+  "scope": "documentation-only; no production code or data changes",
+  "files": [
+    {
+      "path": "FORENSIK/HEBELTRADER_PIPELINE_FORENSIK_20261208.md",
+      "bytes": 14341,
+      "lines": 208,
+      "sha256": "8a80ccf71550f43bfddd83df1cadfe404ec2e7c21a2920baca6f92c77d0bb7fc",
+      "encoding": "UTF-8",
+      "line_endings": "LF"
+    },
+    {
+      "path": "FORENSIK/HEBELTRADER_QUELLENHERKUNFT_AUDIT_20261208.md",
+      "bytes": 8797,
+      "lines": 154,
+      "sha256": "56d3a04d536bd84933ff74043538905186296581c6bb39306d3475eb70e4eac4",
+      "encoding": "UTF-8",
+      "line_endings": "LF"
+    },
+    {
+      "path": "README_PAKET.txt",
+      "bytes": 480,
+      "lines": 11,
+      "sha256": "f3167eb462f2f6a471bbdf9a3acbccee9b39ecf911dd0c5c7e93dd647efb0deb",
+      "encoding": "UTF-8",
+      "line_endings": "LF"
+    }
+  ]
+}
