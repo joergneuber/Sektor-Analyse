@@ -1,0 +1,95 @@
+name: OHLCV SQLite One-Shot Snapshot-Forensik (read-only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      production_run_ids:
+        description: "Exakte Produktions-Run-IDs, kommagetrennt"
+        required: true
+        default: "47881041536,47985786448"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ohlcv-sqlite-one-shot-forensics
+  cancel-in-progress: false
+
+jobs:
+  one-shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Exakte historische Release-Bundles laden und einmalig prüfen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_IDS: ${{ inputs.production_run_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p one_shot_input one_shot_input/evidence
+          python - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+          repo = os.environ["REPOSITORY"]
+          ids = os.environ["RUN_IDS"].strip().split(",")
+          if not ids or len(ids) != len(set(ids)) or any(not re.fullmatch(r"[0-9]{5,20}", x) for x in ids):
+              raise SystemExit("Ungültige oder doppelte Run-IDs")
+          out = Path("one_shot_input")
+          for run_id in ids:
+              run = json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/actions/runs/{run_id}"], text=True))
+              if run.get("repository",{}).get("full_name","").lower() != repo.lower():
+                  raise SystemExit(f"Repository passt nicht: {run_id}")
+              attempt = run.get("run_attempt")
+              if not isinstance(attempt, int):
+                  raise SystemExit(f"Run-Attempt fehlt: {run_id}")
+              name = f"historical_ohlcv_bundle_{run_id}_{attempt}.zip"
+              release = json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/releases/tags/historical-ohlcv"], text=True))
+              assets = [a for a in release.get("assets",[]) if a.get("name") == name]
+              if len(assets) != 1:
+                  raise SystemExit(f"Exaktes Release-Bundle fehlt/mehrfach: {name}")
+              asset = assets[0]
+              subprocess.run(["gh","release","download","historical-ohlcv","--repo",repo,"--pattern",name,"--dir",str(out)], check=True)
+              import hashlib
+              p = out / name
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(1024*1024), b""): h.update(chunk)
+              if p.stat().st_size != asset.get("size") or asset.get("digest") != "sha256:" + h.hexdigest():
+                  raise SystemExit(f"Release-Asset-Digest/Größe stimmt nicht: {name}")
+              evidence_name = f"trading-radar-run-evidence-{run_id}"
+              evidence_dir = out / "evidence" / run_id
+              evidence_dir.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["gh","run","download",run_id,"--repo",repo,"--name",evidence_name,"--dir",str(evidence_dir)], check=True)
+              print(f"RELEASE_ASSET_VERIFIED={name}")
+              print(f"END_EVIDENCE_DOWNLOADED={evidence_name}")
+          PY
+
+      - name: Einmalige Snapshot- und WAL-Reproduktion
+        run: |
+          set -euo pipefail
+          python -m py_compile scripts/diagnose_ohlcv_snapshot_once.py
+          args=()
+          while IFS= read -r -d '' f; do args+=(--bundle "$f"); done < <(find one_shot_input -maxdepth 1 -name 'historical_ohlcv_bundle_*.zip' -print0 | sort -z)
+          test "${#args[@]}" -gt 0
+          python scripts/diagnose_ohlcv_snapshot_once.py "${args[@]}" --evidence-dir one_shot_input/evidence --out ohlcv_one_shot_forensics
+
+      - name: Forensikbericht hochladen
+        uses: actions/upload-artifact@v6
+        with:
+          name: ohlcv-one-shot-snapshot-forensics-${{ github.run_id }}
+          path: ohlcv_one_shot_forensics/one_shot_report.json
+          if-no-files-found: error
+          retention-days: 30
