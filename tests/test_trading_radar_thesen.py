@@ -740,3 +740,70 @@ def test_synchronize_report_versions_updates_inline_primary_header_and_increment
     assert "hochgezählt auf Version 12" in synchronized
     assert f"- Thesen-ID: {thesis_id} | Version: 12 | Status: BESTÄTIGT" in synchronized
     assert "hochgezählt auf Version 11" not in synchronized
+
+
+def test_carried_forward_thesis_keeps_original_data_cutoff_and_marks_historical_in_report(tmp_path):
+    path = tmp_path / "register.json"
+    original = payload("BESTÄTIGT")
+    original["data_cutoff"] = "2026-12-04T22:00:00+00:00"
+    original["theses"][0]["counter_evidence"] = [
+        "Silber Future (SI=F) bei 45.68 USD"
+    ]
+    first = update_register(report(original), str(path))
+    assert first["updated"] is True
+    original_saved = json.loads(path.read_text(encoding="utf-8"))
+    original_carried = original_saved["theses"][0]
+
+    newer = payload("NEU")
+    newer["data_cutoff"] = "2026-12-08T19:00:00+00:00"
+    newer["theses"][0]["thesis_id"] = "new-thesis"
+    second = update_register(report(newer), str(path))
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    carried = next(item for item in saved["theses"] if item["thesis_id"] == "macro-usd-001")
+    assert carried["counter_evidence"] == ["Silber Future (SI=F) bei 45.68 USD"]
+    assert carried["data_cutoff"] == "2026-12-04T22:00:00+00:00"
+    assert carried["updated_at"] == original_carried["updated_at"]
+
+    report_with_compact = (
+        "1. Trading-Radar\nMarktregime neutral.\n"
+        "2. Thesen-Update\n" + report(newer)
+        + "\nThesenregister – kompakte Übersicht:\n"
+        "- Thesen-ID: new-thesis | Version 1 | Status NEU | Konfidenz mittel\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    synchronized = synchronize_report_versions(report_with_compact, second)
+    assert "Datenstichtag: 2026-12-04T22:00:00+00:00" in synchronized
+    assert "Aktualisierungsstatus: NICHT AKTUALISIERT" in synchronized
+    assert "Silber Future (SI=F) bei 45.68 USD" in synchronized
+
+
+def test_carried_forward_thesis_without_prior_cutoff_is_not_given_current_cutoff(tmp_path):
+    path = tmp_path / "register.json"
+    first = update_register(report(payload("BESTÄTIGT")), str(path))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["theses"][0].pop("data_cutoff", None)
+    path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+
+    newer = payload("NEU")
+    newer["data_cutoff"] = "2026-12-08T19:00:00+00:00"
+    newer["theses"][0]["thesis_id"] = "new-thesis"
+    second = update_register(report(newer), str(path))
+
+    saved_after = json.loads(path.read_text(encoding="utf-8"))
+    carried = next(item for item in saved_after["theses"] if item["thesis_id"] == "macro-usd-001")
+    assert carried.get("data_cutoff") is None
+
+    report_with_compact = (
+        "1. Trading-Radar\nMarktregime neutral.\n"
+        "2. Thesen-Update\n" + report(newer)
+        + "\nThesenregister – kompakte Übersicht:\n"
+        "- Thesen-ID: new-thesis | Version 1 | Status NEU | Konfidenz mittel\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    synchronized = synchronize_report_versions(report_with_compact, second)
+    assert "Datenstichtag: NICHT VERIFIZIERT" in synchronized
+    assert "Aktualisierungsstatus: NICHT AKTUALISIERT" in synchronized
+    assert "Datenstichtag: 2026-12-08T19:00:00+00:00" not in synchronized.split(
+        "- Thesen-ID: macro-usd-001", 1
+    )[1].split("3. Ereignisradar", 1)[0]

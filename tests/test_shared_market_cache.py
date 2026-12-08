@@ -243,3 +243,285 @@ def test_non_lsug_market_cache_keeps_default_structure_policy(monkeypatch):
     checked = mc._quality_checked_frame("SYNTH_CTRL_ETC.MI", frame, as_of="2026-12-05T12:00:00Z")
     assert not checked.empty
     assert captured["require_structure"] is False
+
+
+def test_overlapping_yahoo_close_conflict_blocks_ticker_and_is_shared_to_batch(
+    tmp_path, monkeypatch
+):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    _freeze_cache_cutoff(mc, monkeypatch)
+    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
+    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
+
+    dates_max = pd.to_datetime(["2026-12-04", "2026-12-07"])
+    dates_recent = pd.to_datetime(["2026-12-07", "2026-12-08"])
+    max_frame = pd.DataFrame(
+        {"Open": [44.0, 45.0], "High": [46.0, 47.0], "Low": [43.0, 44.0],
+         "Close": [45.683, 45.890], "Volume": [100, 110]},
+        index=dates_max,
+    )
+    recent_frame = pd.DataFrame(
+        {"Open": [44.0, 45.0], "High": [46.0, 47.0], "Low": [43.0, 44.0],
+         "Close": [44.634, 45.370], "Volume": [100, 110]},
+        index=dates_recent,
+    )
+    mc.get_or_fetch_dataframe("yf:SI=F", lambda: max_frame)
+    mc.get_or_fetch_dataframe("yf:SI=F:recent5d", lambda: recent_frame)
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+        def history(self, period):
+            return max_frame if period == "max" else recent_frame
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+
+    single = mc.get_yf_history("SI=F")
+    assert single.empty
+    quality = single.attrs["ohlcv_quality"]
+    assert quality["quality_status"] == "INCOMPLETE"
+    assert quality["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+    assert quality["market_data_conflicts"] == [{
+        "date": "2026-12-07", "max_close": 45.89, "recent5d_close": 44.634
+    }]
+
+    # A later recent response without overlapping dates cannot silently clear
+    # the previously recorded conflict.
+    no_overlap = pd.DataFrame(
+        {"Open": [46.0, 47.0], "High": [48.0, 49.0], "Low": [45.0, 46.0],
+         "Close": [46.5, 47.5], "Volume": [120, 130]},
+        index=pd.to_datetime(["2026-12-08", "2026-12-09"]),
+    )
+    cache_data = mc._load_cache()
+    cache_data["entries"]["yf:SI=F:recent5d"]["payload"] = no_overlap.to_json(
+        orient="split", date_format="iso"
+    )
+    mc._save_cache(cache_data)
+    raw_after_no_overlap = mc._get_yf_history_raw("SI=F")
+    assert raw_after_no_overlap.attrs["market_data_conflicts"] == quality["market_data_conflicts"]
+
+    # The next process consumes the shared entry; it must inherit the block,
+    # even when the marker's normal dataframe TTL expired and the persistent
+    # OHLCV source would otherwise take precedence.
+    cache_data = mc._load_cache()
+    cache_data["entries"]["yf:SI=F"]["saved_at"] = 0
+    mc._save_cache(cache_data)
+    monkeypatch.setattr(mc, "_load_persistent_historical", lambda ticker: max_frame)
+    batch = mc.get_yf_histories(["SI=F"])
+    assert "SI=F" in batch
+    assert batch["SI=F"].empty
+    assert batch["SI=F"].attrs["ohlcv_quality"]["reason_codes"] == [
+        "YF_SOURCE_CLOSE_CONFLICT"
+    ]
+
+
+def test_consistent_overlap_still_merges_only_newer_recent_rows(tmp_path, monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    _freeze_cache_cutoff(mc, monkeypatch)
+    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
+    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
+
+    dates_max = pd.to_datetime(["2026-12-04", "2026-12-07"])
+    dates_recent = pd.to_datetime(["2026-12-07", "2026-12-08"])
+    max_frame = pd.DataFrame(
+        {"Open": [44.0, 45.0], "High": [46.0, 47.0], "Low": [43.0, 44.0],
+         "Close": [45.683, 45.890], "Volume": [100, 110]},
+        index=dates_max,
+    )
+    recent_frame = pd.DataFrame(
+        {"Open": [45.0, 46.0], "High": [47.0, 48.0], "Low": [44.0, 45.0],
+         "Close": [45.890, 45.370], "Volume": [110, 120]},
+        index=dates_recent,
+    )
+    mc.get_or_fetch_dataframe("yf:SI=F", lambda: max_frame)
+    mc.get_or_fetch_dataframe("yf:SI=F:recent5d", lambda: recent_frame)
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+        def history(self, period):
+            return max_frame if period == "max" else recent_frame
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+    out = mc.get_yf_history("SI=F")
+    assert not out.empty
+    assert float(out.loc[pd.Timestamp("2026-12-07"), "Close"]) == 45.890
+    assert float(out.loc[pd.Timestamp("2026-12-08"), "Close"]) == 45.370
+    assert not out.attrs.get("market_data_conflicts")
+
+
+def test_macro_conflict_marker_short_circuits_before_stale_cache_fallback():
+    source = (ROOT / "makro_szenario.py").read_text(encoding="utf-8")
+    start = source.index("for name, ticker, data_type in non_lme:")
+    block = source[start:source.index("# LME ist ein eigener Datenblock", start)]
+    conflict_check = block.index("if market_conflicts:")
+    conflict_continue = block.index("continue", conflict_check)
+    stale_fallback = block.index("if close.empty:")
+    assert conflict_check < conflict_continue < stale_fallback
+    assert "kein Makro-Cache-Fallback" in block[conflict_check:conflict_continue]
+
+
+def _prime_si_conflict(monkeypatch, tmp_path):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    _freeze_cache_cutoff(mc, monkeypatch)
+    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
+    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
+    dates_max = pd.to_datetime(["2026-12-07", "2026-12-08", "2026-12-09"])
+    dates_recent = pd.to_datetime(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"])
+    max_frame = pd.DataFrame(
+        {"Open": [1.0] * 3, "High": [2.0] * 3, "Low": [0.0] * 3,
+         "Close": [45.890, 46.0, 47.0], "Volume": [100] * 3},
+        index=dates_max,
+    )
+    recent_conflict = pd.DataFrame(
+        {"Open": [1.0] * 4, "High": [2.0] * 4, "Low": [0.0] * 4,
+         "Close": [44.634, 46.0, 47.0, 48.0], "Volume": [100] * 4},
+        index=dates_recent,
+    )
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+
+        def history(self, period):
+            return max_frame if period == "max" else recent_conflict
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+    mc.get_or_fetch_dataframe("yf:SI=F", lambda: max_frame)
+    mc.get_or_fetch_dataframe("yf:SI=F:recent5d", lambda: recent_conflict)
+    blocked = mc.get_yf_history("SI=F")
+    assert blocked.empty
+    return mc, max_frame, recent_conflict
+
+
+def _replace_recent_cache(mc, frame):
+    cache = mc._load_cache()
+    entry = cache["entries"]["yf:SI=F:recent5d"]
+    entry["payload"] = frame.to_json(orient="split", date_format="iso")
+    entry["saved_at"] = 0
+    mc._save_cache(cache)
+
+
+def _set_fake_yahoo_recent(monkeypatch, max_frame, recent_frame):
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+
+        def history(self, period):
+            return max_frame if period == "max" else recent_frame
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+
+
+def test_old_conflict_is_not_cleared_by_a_different_consistent_overlap(tmp_path, monkeypatch):
+    mc, max_frame, _ = _prime_si_conflict(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    conflict = mc._cached_yf_conflicts("SI=F")
+    assert [item["date"] for item in conflict] == ["2026-12-07"]
+
+    # 07.12 is absent from the refreshed 5d response. Agreement on 08./09.12
+    # cannot prove that the original 07.12 disagreement has been resolved.
+    partial = max_frame.loc[pd.to_datetime(["2026-12-08", "2026-12-09"])].copy()
+    partial.loc[pd.Timestamp("2026-12-09"), "Close"] = 47.0
+    partial = pd.concat([
+        partial,
+        pd.DataFrame(
+            {"Open": [1.0], "High": [2.0], "Low": [0.0], "Close": [48.0], "Volume": [100]},
+            index=pd.to_datetime(["2026-12-10"]),
+        ),
+    ])
+    _replace_recent_cache(mc, partial)
+    _set_fake_yahoo_recent(monkeypatch, max_frame, partial)
+    raw = mc._get_yf_history_raw("SI=F")
+    assert raw.attrs["market_data_conflicts"] == conflict
+    assert mc._cached_yf_conflicts("SI=F") == conflict
+
+
+def test_prior_conflict_clears_only_when_same_date_is_reverified_and_matches(tmp_path, monkeypatch):
+    mc, max_frame, _ = _prime_si_conflict(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    corrected = max_frame.copy()
+    corrected.loc[pd.Timestamp("2026-12-07"), "Close"] = 45.890
+    corrected.loc[pd.Timestamp("2026-12-10"), "Close"] = 48.0
+    _replace_recent_cache(mc, corrected)
+    _set_fake_yahoo_recent(monkeypatch, max_frame, corrected)
+
+    out = mc._get_yf_history_raw("SI=F")
+    assert not out.empty
+    assert not out.attrs.get("market_data_conflicts")
+    assert mc._cached_yf_conflicts("SI=F") == []
+
+
+def test_shared_batch_revalidates_existing_conflict_instead_of_blocking_forever(tmp_path, monkeypatch):
+    mc, max_frame, _ = _prime_si_conflict(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    corrected = max_frame.copy()
+    corrected.loc[pd.Timestamp("2026-12-07"), "Close"] = 45.890
+    corrected.loc[pd.Timestamp("2026-12-10"), "Close"] = 48.0
+    _replace_recent_cache(mc, corrected)
+    _set_fake_yahoo_recent(monkeypatch, max_frame, corrected)
+    monkeypatch.setattr(
+        mc, "_quality_checked_frame",
+        lambda ticker, frame, **kwargs: frame.copy(),
+    )
+
+    out = mc.get_yf_histories(["SI=F"])
+    assert "SI=F" in out
+    assert not out["SI=F"].empty
+    assert not out["SI=F"].attrs.get("market_data_conflicts")
+    assert mc._cached_yf_conflicts("SI=F") == []
+
+
+def test_exsa_direct_fallback_cannot_bypass_yahoo_source_conflict(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    conflict = [{"date": "2026-12-07", "max_close": 45.89, "recent5d_close": 44.634}]
+    raw = pd.DataFrame()
+    raw.attrs["market_data_conflicts"] = conflict
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: raw)
+    fallback_calls = []
+    monkeypatch.setattr(
+        mc, "get_yf_history_from_yahoo",
+        lambda *args, **kwargs: fallback_calls.append((args, kwargs)) or pd.DataFrame(
+            {"Close": [100.0]}, index=pd.to_datetime(["2026-12-08"])
+        ),
+    )
+
+    checked = mc.get_yf_history("EXSA.DE")
+    assert checked.empty
+    assert checked.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+    assert fallback_calls == []
+
+
+def test_conflict_remains_blocked_if_cache_lock_prevents_marker_clear(tmp_path, monkeypatch):
+    mc, max_frame, _ = _prime_si_conflict(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    corrected = max_frame.copy()
+    corrected.loc[pd.Timestamp("2026-12-07"), "Close"] = 45.890
+    corrected.loc[pd.Timestamp("2026-12-10"), "Close"] = 48.0
+    _replace_recent_cache(mc, corrected)
+    _set_fake_yahoo_recent(monkeypatch, max_frame, corrected)
+    monkeypatch.setattr(mc, "_acquire_lock", lambda: False)
+
+    raw = mc._get_yf_history_raw("SI=F")
+    assert raw.attrs["market_data_conflicts"] == mc._cached_yf_conflicts("SI=F")
+
+
+def test_new_conflict_does_not_discard_an_older_unverified_conflict(tmp_path, monkeypatch):
+    mc, max_frame, _ = _prime_si_conflict(monkeypatch=monkeypatch, tmp_path=tmp_path)
+    recent_with_new_conflict = pd.DataFrame(
+        {
+            "Open": [1.0, 1.0, 1.0],
+            "High": [2.0, 2.0, 2.0],
+            "Low": [0.0, 0.0, 0.0],
+            "Close": [46.5, 47.0, 48.0],
+            "Volume": [100, 100, 100],
+        },
+        index=pd.to_datetime(["2026-12-08", "2026-12-09", "2026-12-10"]),
+    )
+    _replace_recent_cache(mc, recent_with_new_conflict)
+    _set_fake_yahoo_recent(monkeypatch, max_frame, recent_with_new_conflict)
+
+    raw = mc._get_yf_history_raw("SI=F")
+    conflicts = raw.attrs["market_data_conflicts"]
+    assert {item["date"] for item in conflicts} == {"2026-12-07", "2026-12-08"}
+    assert mc._cached_yf_conflicts("SI=F") == conflicts
