@@ -6202,6 +6202,24 @@ def market_snapshots_parallel():
         hist = shared_histories.get(ticker)
         close = pd.Series(dtype=float)
         provenance = "UNAVAILABLE"
+        market_conflicts = list(
+            getattr(hist, "attrs", {}).get("market_data_conflicts", []) or []
+        ) if hist is not None else []
+        if market_conflicts:
+            conflict_dates = ",".join(
+                str(item.get("date", "unbekannt")) for item in market_conflicts
+                if isinstance(item, dict)
+            ) or "unbekannt"
+            results[name] = (
+                f"{name}: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT "
+                f"| SOURCE={ticker} | REASON=YF_SOURCE_CLOSE_CONFLICT "
+                f"| DATES={conflict_dates}"
+            )
+            print(
+                f"WARNUNG: {name} ({ticker}) wegen widerspruechlicher "
+                f"Yahoo-Schlusskurse gesperrt; kein Makro-Cache-Fallback."
+            )
+            continue
 
         # Die bisherige Makro-Provenienz bleibt unveraendert: An Wochenenden
         # gilt der letzte gueltige Makro-Cache-Stand weiterhin als

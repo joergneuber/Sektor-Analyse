@@ -214,6 +214,24 @@ def _quality_checked_frame(
     instrument_type=None,
     instrument_name=None,
 ) -> pd.DataFrame:
+    market_conflicts = list(
+        getattr(frame, "attrs", {}).get("market_data_conflicts", []) or []
+    ) if frame is not None else []
+    if market_conflicts:
+        blocked = pd.DataFrame()
+        blocked.attrs["market_data_conflicts"] = market_conflicts
+        blocked.attrs["ohlcv_quality"] = {
+            "ticker": str(ticker or "").strip().upper(),
+            "quality_status": "INCOMPLETE",
+            "reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"],
+            "rule_version": "1.4",
+            "market_data_conflicts": market_conflicts,
+        }
+        print(
+            f"WARNUNG-OHLCV-QUALITY: {ticker} gesperrt "
+            "(YF_SOURCE_CLOSE_CONFLICT)."
+        )
+        return blocked
     if frame is None or frame.empty:
         return pd.DataFrame()
     # For LSUG, callers of this shared market-cache path require all of the
@@ -262,7 +280,10 @@ def _quality_checked_histories(result: dict[str, pd.DataFrame]) -> dict[str, pd.
     checked = {}
     for ticker, frame in result.items():
         gated = _quality_checked_frame(ticker, frame)
-        if gated is not None and not gated.empty:
+        if gated is not None and (
+            not gated.empty
+            or getattr(gated, "attrs", {}).get("market_data_conflicts")
+        ):
             checked[ticker] = gated
     return checked
 
@@ -289,7 +310,39 @@ def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
     # Persistenter Research-Bestand zuerst; der alte Shared-Cache bleibt die
     # zweite Ebene. So verwenden auch Batch-Aufrufer die historische DB, ohne
     # die bestehende Fallback-Kette zu verlieren.
+    cache_entries = _load_cache().get("entries", {})
     for ticker in unique:
+        # A known source conflict outranks both the persistent history and a
+        # possibly expired dataframe cache. It remains blocking until a fresh
+        # max/5d comparison explicitly clears the marker.
+        cache_entry = cache_entries.get(f"yf:{ticker}", {})
+        cached_conflicts = (
+            cache_entry.get("market_data_conflicts", [])
+            if isinstance(cache_entry, dict) else []
+        )
+        if isinstance(cached_conflicts, list) and cached_conflicts:
+            # Do not let a conflict marker become permanent merely because the
+            # batch path skips the ticker. Re-run the max/5d comparison; the
+            # raw loader keeps the marker blocking unless every recorded
+            # conflict date is explicitly re-observed and reconciled.
+            try:
+                refreshed = _get_yf_history_raw(ticker)
+            except Exception as exc:
+                refreshed = pd.DataFrame()
+                refreshed.attrs["market_data_conflicts"] = cached_conflicts
+                refreshed.attrs["ohlcv_quality"] = {
+                    "ticker": ticker.upper(),
+                    "quality_status": "INCOMPLETE",
+                    "reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"],
+                    "rule_version": "1.4",
+                    "market_data_conflicts": cached_conflicts,
+                }
+                print(
+                    f"WARNUNG-OHLCV-QUALITY: {ticker} bleibt nach "
+                    f"Quellen-Revalidierung gesperrt ({type(exc).__name__}: {exc})."
+                )
+            result[ticker] = refreshed
+            continue
         persistent = _load_persistent_historical(ticker)
         if persistent is not None and not persistent.empty:
             result[ticker] = persistent.copy()
@@ -419,8 +472,17 @@ def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
     print(f"INFO: YF-SHARED-BATCH Ende erhalten={len(batch)}/{len(missing)}")
     return result
 
-def _write_yf_dataframe_cache(ticker: str, df: pd.DataFrame) -> None:
-    """Schreibt eine vollstaendige Ticker-Historie atomar in den Shared-Cache."""
+def _write_yf_dataframe_cache(
+    ticker: str,
+    df: pd.DataFrame,
+    *,
+    market_data_conflicts: list[dict] | None = None,
+) -> None:
+    """Schreibt eine vollstaendige Ticker-Historie atomar in den Shared-Cache.
+
+    Erkannte Konflikte zwischen Provider-Abrufen werden als Cache-Metadaten
+    mitgefuehrt, damit nachfolgende Prozesse denselben Ticker ebenfalls sperren.
+    """
     if df is None or df.empty:
         return
     try:
@@ -436,11 +498,14 @@ def _write_yf_dataframe_cache(ticker: str, df: pd.DataFrame) -> None:
         if _acquire_lock():
             try:
                 data = _load_cache()
-                data.setdefault("entries", {})[f"yf:{ticker}"] = {
+                entry = {
                     "saved_at": time.time(),
                     "kind": "dataframe",
                     "payload": payload,
                 }
+                if market_data_conflicts:
+                    entry["market_data_conflicts"] = market_data_conflicts
+                data.setdefault("entries", {})[f"yf:{ticker}"] = entry
                 _save_cache(data)
             finally:
                 _release_lock()
@@ -489,6 +554,37 @@ def _normalise_datetime_index(df: pd.DataFrame) -> pd.DataFrame:
         return frame
 
 
+def _cached_yf_conflicts(ticker: str) -> list[dict]:
+    """Liest bekannte Quellenkonflikte unabhaengig von der Cache-TTL."""
+    try:
+        entry = _load_cache().get("entries", {}).get(f"yf:{ticker}", {})
+        conflicts = entry.get("market_data_conflicts", []) if isinstance(entry, dict) else []
+        return conflicts if isinstance(conflicts, list) else []
+    except Exception:
+        return []
+
+
+def _clear_yf_cache_conflict(ticker: str) -> bool:
+    """Entfernt einen Konfliktmarker; False bedeutet, dass er bestehen bleiben muss."""
+    if not _acquire_lock():
+        return False
+    try:
+        data = _load_cache()
+        entry = data.get("entries", {}).get(f"yf:{ticker}")
+        if isinstance(entry, dict) and "market_data_conflicts" in entry:
+            entry.pop("market_data_conflicts", None)
+            _save_cache(data)
+        return True
+    except Exception as exc:
+        print(
+            f"WARNUNG-MARKET-CACHE: Konfliktmarker fuer {ticker} konnte nicht "
+            f"entfernt werden ({type(exc).__name__}: {exc})."
+        )
+        return False
+    finally:
+        _release_lock()
+
+
 def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
     """Gemeinsame yfinance-Historie pro Ticker; immer period='max'.
 
@@ -499,12 +595,11 @@ def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
     exotischen Ticker, sondern ein breiteres, bekanntes yfinance-Verhalten:
     der 'max'-Endpunkt haengt manchmal an einem verzoegerten Yahoo-Edge-
     Cache. Ein zusaetzlicher, kurzer period='5d'-Request trifft haeufig
-    einen anderen, frischeren Yahoo-Endpunkt. Liefert dieser Kurzabruf
-    neuere Zeilen als die 'max'-Historie, werden NUR diese neueren Zeilen
-    ergaenzt/ueberschrieben - die lange Historie bleibt sonst unangetastet.
-    Schlaegt der Kurzabruf fehl oder liefert er nichts Neueres, wird
-    unveraendert die bisherige 'max'-Historie zurueckgegeben (kein
-    Verhaltensunterschied zu vorher)."""
+    einen anderen, frischeren Yahoo-Endpunkt. Vor dem Merge werden saemtliche
+    ueberlappenden Tages-Schlusskurse verglichen. Widersprueche sperren den
+    Ticker als Datenqualitaetskonflikt; nur konsistente neuere Zeilen werden
+    ergaenzt. Schlaegt der Kurzabruf fehl oder liefert er nichts Neueres,
+    bleibt die bisherige 'max'-Historie erhalten."""
     import yfinance as yf
 
     persistent = _load_persistent_historical(ticker)
@@ -533,13 +628,26 @@ def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
     except Exception as exc:
         print(f"WARNUNG-MARKET-CACHE: Kurzabruf (5d) fuer {ticker} fehlgeschlagen "
               f"({type(exc).__name__}: {exc}) - bleibe bei 'max'-Historie.")
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if existing_conflicts:
+            df_max = df_max.copy()
+            df_max.attrs["market_data_conflicts"] = existing_conflicts
         return df_max
 
     if df_recent is None or df_recent.empty:
         print(f"DEBUG-YF-FALLBACK: {ticker} -> period='5d'-Kurzabruf lief, "
               f"lieferte aber leere Daten - bleibe bei 'max'-Historie.")
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if existing_conflicts:
+            df_max = df_max.copy()
+            df_max.attrs["market_data_conflicts"] = existing_conflicts
         return df_max
     if df_max is None or df_max.empty:
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if existing_conflicts:
+            blocked = pd.DataFrame()
+            blocked.attrs["market_data_conflicts"] = existing_conflicts
+            return blocked
         return df_recent
 
     # Fuer den Frischevergleich zaehlt ausschliesslich der letzte gueltige
@@ -579,6 +687,93 @@ def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
     _debug_letzte_zeilen("max", df_max)
     _debug_letzte_zeilen("5d", df_recent)
 
+    # Vor dem Freshness-Merge muessen alle ueberlappenden Tages-Schlusskurse
+    # uebereinstimmen. Ein neueres Datum im 5d-Abruf ist kein Beleg dafuer,
+    # dass abweichende Werte fuer bereits vorhandene Handelstage korrekt sind.
+    max_close = pd.to_numeric(df_max.get("Close"), errors="coerce")
+    recent_close = pd.to_numeric(df_recent.get("Close"), errors="coerce")
+    if isinstance(max_close, pd.Series) and isinstance(recent_close, pd.Series):
+        max_close = max_close.dropna()
+        recent_close = recent_close.dropna()
+        max_close = max_close.groupby(level=0).last()
+        recent_close = recent_close.groupby(level=0).last()
+        overlap = pd.concat(
+            [max_close.rename("max_close"), recent_close.rename("recent_close")],
+            axis=1,
+            join="inner",
+        ).dropna()
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if overlap.empty:
+            if existing_conflicts:
+                df_max = df_max.copy()
+                df_max.attrs["market_data_conflicts"] = existing_conflicts
+                print(
+                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} bleibt gesperrt; "
+                    "keine ueberlappenden Tage zur erneuten Verifikation."
+                )
+                return df_max
+        else:
+            delta = (overlap["max_close"] - overlap["recent_close"]).abs()
+            tolerance = 1e-8 + 1e-8 * overlap["max_close"].abs()
+            mismatches = overlap.loc[delta > tolerance]
+            current_conflicts = [
+                {
+                    "date": pd.Timestamp(index).date().isoformat(),
+                    "max_close": float(row["max_close"]),
+                    "recent5d_close": float(row["recent_close"]),
+                }
+                for index, row in mismatches.iterrows()
+            ]
+            overlap_dates = {
+                pd.Timestamp(index).date().isoformat() for index in overlap.index
+            }
+            # A prior conflict is resolved only when that exact date appears
+            # again in both feeds and now agrees. Agreement on a different,
+            # newer overlapping day is not evidence about the old conflict.
+            unresolved_prior = [
+                item for item in existing_conflicts
+                if not isinstance(item, dict)
+                or not item.get("date")
+                or str(item.get("date")) not in overlap_dates
+            ]
+            conflicts_by_date = {
+                str(item.get("date")): item
+                for item in unresolved_prior if isinstance(item, dict) and item.get("date")
+            }
+            for item in current_conflicts:
+                conflicts_by_date[item["date"]] = item
+            unresolved_conflicts = list(conflicts_by_date.values())
+            unresolved_conflicts.extend(
+                item for item in unresolved_prior
+                if not isinstance(item, dict) or not item.get("date")
+            )
+            if unresolved_conflicts:
+                df_max = df_max.copy()
+                df_max.attrs["market_data_conflicts"] = unresolved_conflicts
+                _write_yf_dataframe_cache(
+                    ticker, df_max, market_data_conflicts=unresolved_conflicts
+                )
+                print(
+                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} "
+                    f"nicht vollstaendig aufgeloeste Quellenkonflikte: "
+                    f"{unresolved_conflicts}"
+                )
+                return df_max
+            if existing_conflicts and not _clear_yf_cache_conflict(ticker):
+                df_max = df_max.copy()
+                df_max.attrs["market_data_conflicts"] = existing_conflicts
+                print(
+                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} bleibt gesperrt; "
+                    "Konfliktmarker konnte nicht sicher entfernt werden."
+                )
+                return df_max
+    else:
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if existing_conflicts:
+            df_max = df_max.copy()
+            df_max.attrs["market_data_conflicts"] = existing_conflicts
+            return df_max
+
     max_letztes_datum = _letzter_gueltiger_close_index(df_max)
     recent_letztes_datum = _letzter_gueltiger_close_index(df_recent)
 
@@ -586,9 +781,19 @@ def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
         if recent_letztes_datum is None:
             print(f"DEBUG-YF-FALLBACK: {ticker} -> weder 'max' noch '5d' "
                   f"enthaelt einen gueltigen Close - gebe leeres Ergebnis zurueck.")
+            existing_conflicts = _cached_yf_conflicts(ticker)
+            if existing_conflicts:
+                blocked = pd.DataFrame()
+                blocked.attrs["market_data_conflicts"] = existing_conflicts
+                return blocked
             return pd.DataFrame()
         print(f"DEBUG-YF-FALLBACK: {ticker} -> 'max' hat keinen gueltigen Close; "
               f"verwende '5d' bis {recent_letztes_datum.date()}.")
+        existing_conflicts = _cached_yf_conflicts(ticker)
+        if existing_conflicts:
+            blocked = pd.DataFrame()
+            blocked.attrs["market_data_conflicts"] = existing_conflicts
+            return blocked
         _write_yf_dataframe_cache(ticker, df_recent)
         return df_recent
 
@@ -670,6 +875,12 @@ def get_yf_history(
 
     primary_quality = getattr(checked, "attrs", {}).get("ohlcv_quality", {})
     primary_reasons = primary_quality.get("reason_codes", [])
+    if "YF_SOURCE_CLOSE_CONFLICT" in primary_reasons:
+        print(
+            "WARNUNG-OHLCV-QUALITY: EXSA.DE bleibt wegen widerspruechlicher "
+            "Yahoo-Schlusskurse gesperrt; direkter Fallback wird nicht zugelassen."
+        )
+        return checked
     if primary_exception is None:
         print(
             "INFO: EU-BENCHMARK-DIRECT-FALLBACK EXSA.DE nach Primaer-Gate-Ablehnung "

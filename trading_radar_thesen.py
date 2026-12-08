@@ -286,7 +286,8 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
             rendered = [
                 f"- Thesen-ID: {thesis_id} | Version {version} | Status {compact_scalar(carried.get('status'))} "
                 f"| Konfidenz {compact_scalar(carried.get('confidence'))}",
-                f"  - Datenstichtag: {compact_scalar(carried.get('data_cutoff'))}",
+                f"  - Datenstichtag: {compact_scalar(carried.get('data_cutoff')) or 'NICHT VERIFIZIERT'}",
+                "  - Aktualisierungsstatus: NICHT AKTUALISIERT (aktive These unverändert übernommen)",
                 f"  - Aktualisiert: {compact_scalar(carried.get('updated_at'))}",
                 f"  - These: {compact_scalar(carried.get('thesis'))}",
                 f"  - Horizont: {compact_scalar(carried.get('horizon'))}",
@@ -647,7 +648,14 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
             unchanged_ids.append(entry["thesis_id"])
         entry["created_at"] = old.get("created_at", now)
         entry["updated_at"] = now if changed else old.get("updated_at", now)
-        entry["data_cutoff"] = cutoff
+        # Omitted active theses are carried forward as historical snapshots,
+        # not refreshed observations. Preserve their original data cutoff so
+        # time-sensitive values in evidence/counter_evidence cannot appear
+        # current merely because this register was processed again.
+        if entry["thesis_id"] in carried_forward_id_set:
+            entry["data_cutoff"] = old.get("data_cutoff")
+        else:
+            entry["data_cutoff"] = cutoff
         terminal_status = entry.get("status") in TERMINAL_STATUSES
         if entry.get("status") == "ERSETZT":
             successor = entry.get("replaced_by")
