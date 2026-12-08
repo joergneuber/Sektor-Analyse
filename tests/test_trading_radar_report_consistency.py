@@ -1,0 +1,431 @@
+import ast
+import datetime
+import re
+from pathlib import Path
+
+# Load the exact pure helper definitions from the production source without
+# importing the large production module and its unrelated external services.
+_PRODUCTION_SOURCE = Path(__file__).resolve().parents[1] / "Trading_Radar_Alleinauswertung.py"
+_PRODUCTION_TREE = ast.parse(_PRODUCTION_SOURCE.read_text(encoding="utf-8"))
+_HELPER_NAMES = {
+    "_trading_radar_report_sections",
+    "_trading_radar_parse_report_number",
+    "_trading_radar_validate_precious_metal_futures_consistency",
+    "_trading_radar_validate_current_breadth_consistency",
+    "_trading_radar_validate_event_period_provenance",
+    "_trading_radar_validate_report_consistency",
+    "_trading_radar_apply_report_consistency_gate",
+}
+_SELECTED_NODES = []
+for _node in _PRODUCTION_TREE.body:
+    if isinstance(_node, ast.FunctionDef) and _node.name in _HELPER_NAMES:
+        _SELECTED_NODES.append(_node)
+    elif isinstance(_node, ast.Assign) and any(
+        isinstance(_target, ast.Name) and _target.id in {"_SECTION_RE", "_METAL_FUTURES"}
+        for _target in _node.targets
+    ):
+        _SELECTED_NODES.append(_node)
+_HELPER_NAMESPACE = {"re": re, "datetime": datetime}
+exec(
+    compile(ast.Module(body=_SELECTED_NODES, type_ignores=[]), str(_PRODUCTION_SOURCE), "exec"),
+    _HELPER_NAMESPACE,
+)
+validate_precious_metal_futures_consistency = _HELPER_NAMESPACE[
+    "_trading_radar_validate_precious_metal_futures_consistency"
+]
+validate_current_breadth_consistency = _HELPER_NAMESPACE[
+    "_trading_radar_validate_current_breadth_consistency"
+]
+validate_event_period_provenance = _HELPER_NAMESPACE[
+    "_trading_radar_validate_event_period_provenance"
+]
+validate_report_consistency = _HELPER_NAMESPACE[
+    "_trading_radar_validate_report_consistency"
+]
+apply_report_consistency_gate = _HELPER_NAMESPACE[
+    "_trading_radar_apply_report_consistency_gate"
+]
+
+
+def _metal_report(section1, section2, section4):
+    return f"""# 1. Trading-Radar
+{section1}
+
+# 2. Thesen-Update
+{section2}
+
+# 3. Ereignisradar
+Keine relevanten Ereignisse.
+
+# 4. Assetklassenvergleich
+{section4}
+
+# 5. Technische Kandidaten
+Keine bestätigten Setups.
+
+# 6. Portfolio & Risiko
+Portfolio geprüft.
+
+# 7. MSCI-Vergleich
+Vergleich geprüft.
+
+# 8. Daten-/Prüfanhang
+Daten geprüft.
+"""
+
+
+def test_silver_future_conflict_from_nicht_final_report_is_rejected():
+    report = _metal_report(
+        "Wichtigste Gegenbelege: Silber Future (SI=F) bei 44.63 USD.",
+        "Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Konkrete Belege: Silber Future (SI=F) bei 44.63 USD.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert len(findings) == 1
+    assert "SI=F" in findings[0]
+    assert "44.63" in findings[0]
+    assert "45.68" in findings[0]
+
+
+def test_silver_future_consistent_positive_final_reference_is_accepted():
+    report = _metal_report(
+        "Wichtigste Gegenbelege: Silber Future (SI=F) bei 45.68 USD.",
+        "Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Konkrete Belege: Silber Future (SI=F) bei 45.68 USD.",
+    )
+    assert validate_precious_metal_futures_consistency(report) == []
+
+
+def test_distinct_metal_observations_are_allowed_only_with_own_source_and_date():
+    report = _metal_report(
+        "Silber Future (SI=F) bei 44.63 USD; Datenstand: 2026-12-07; Quelle: Feed A.",
+        "Silber Future (SI=F) bei 45.68 USD; Datenstand: 2026-12-04; Quelle: Feed B.",
+        "Silber Future (SI=F) bei 44.63 USD; Datenstand: 2026-12-07; Quelle: Feed A.",
+    )
+    assert validate_precious_metal_futures_consistency(report) == []
+
+
+def test_event_period_is_not_verified_by_forexfactory_previous_and_consensus_fields_only():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: Revised Nonfarm Productivity q/q
+- Event-ID: NONFARM_PRODUCTIVITY
+- Datum: 2026-12-08
+- Zeitraum: Q3 2026
+- Quelle: ForexFactory LIVE adapter
+- Wert-Provenienz: ForexFactory JSON; Felder=Vorwert,Konsens; URL=https://nfs.faireconomy.media/ff_calendar_thisweek.json
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    findings = validate_event_period_provenance(report)
+    assert len(findings) == 1
+    assert "NONFARM_PRODUCTIVITY" in findings[0]
+
+
+def test_event_period_is_accepted_when_field_level_provenance_includes_period():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: Revised Nonfarm Productivity q/q
+- Event-ID: NONFARM_PRODUCTIVITY
+- Datum: 2026-12-08
+- Zeitraum: Q3 2026
+- Quelle: Official release calendar
+- Wert-Provenienz: Official source; Felder=Berichtszeitraum,Vorwert,Konsens; URL=https://example.com/calendar; Payload-SHA256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+- Quellenprüfung: LIVE_VERIFIZIERT — Official release calendar; Payload-SHA256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    assert validate_event_period_provenance(report) == []
+
+
+def test_fomc_session_month_is_not_mistaken_for_statistical_reporting_period():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: FOMC-Zinsentscheid
+- Event-ID: FOMC_DECISION
+- Datum: 2026-12-09
+- Berichtszeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)
+- Zeitraum: Dezember 2026
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    assert validate_event_period_provenance(report) == []
+
+
+def test_actual_nicht_final_report_extract_is_blocked_by_both_new_checks():
+    # Anonymized excerpts from the 2026-12-08 NICHT_FINAL report.
+    report = """# 1. Trading-Radar
+Wichtigste Gegenbelege: Silber Future (SI=F) bei 44.63 USD.
+
+# 2. Thesen-Update
+Gegenbelege: Silber Future (SI=F) bei 45.68.
+
+# 3. Ereignisradar
+- Ereignis: Revised Nonfarm Productivity q/q
+- Event-ID: NONFARM_PRODUCTIVITY
+- Zeitraum: Q3 2026
+- Wert-Provenienz: ForexFactory JSON; Felder=Vorwert,Konsens
+
+# 4. Assetklassenvergleich
+Konkrete Belege: Silber Future (SI=F) bei 44.63 USD.
+"""
+    findings = validate_report_consistency(report)
+    assert any("SI=F" in item for item in findings)
+    assert any("NONFARM_PRODUCTIVITY" in item for item in findings)
+
+
+def test_actual_final_report_positive_metal_reference_remains_consistent():
+    # The FINAL report's SI=F counter-evidence is consistently 45.68 in the
+    # executive, thesis and asset-class sections.
+    report = _metal_report(
+        "Wichtigste Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Konkrete Belege: Silber Future (SI=F) bei 45.68.",
+    )
+    assert validate_report_consistency(report) == []
+
+
+
+def test_consistency_gate_downgrades_final_and_is_idempotent():
+    report = _metal_report(
+        "Wichtigste Gegenbelege: Silber Future (SI=F) bei 44.63 USD.",
+        "Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Konkrete Belege: Silber Future (SI=F) bei 44.63 USD.",
+    ) + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+
+    downgraded, findings = apply_report_consistency_gate(report)
+    downgraded_again, findings_again = apply_report_consistency_gate(downgraded)
+
+    assert findings
+    assert findings_again
+    assert "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" in downgraded
+    assert downgraded.rstrip().endswith("TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL")
+    assert "TRADING_RADAR_FACHLICH_FINAL=FINAL" not in downgraded
+    assert "44.63" in downgraded and "45.68" in downgraded
+    assert downgraded_again == downgraded
+    assert downgraded.count("### Audit: Berichtskonsistenz") == 1
+
+
+
+def test_undated_stale_executive_breadth_from_earlier_nicht_final_report_is_rejected():
+    report = """# 1. Trading-Radar
+Indizes/Marktbreite: Marktbreite 9/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt; Quantitative Marktbreite (SMA50; gemeinsamer abgeschlossener Datenstichtag 2026-12-07): 8/11.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 8/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+# 2. Thesen-Update
+Thesenregister.
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    findings = validate_current_breadth_consistency(report)
+    assert len(findings) == 1
+    assert "9/11" in findings[0]
+    assert "8/11" in findings[0]
+
+
+def test_dated_historical_breadth_and_current_snapshot_are_both_accepted():
+    report = """# 1. Trading-Radar
+Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-04): 9/11.
+Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-07): 8/11.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 8/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+# 2. Thesen-Update
+Thesenregister.
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    assert validate_current_breadth_consistency(report) == []
+
+
+
+def test_consistency_gate_preserves_final_when_positive_reference_is_consistent():
+    report = _metal_report(
+        "Wichtigste Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Gegenbelege: Silber Future (SI=F) bei 45.68.",
+        "Konkrete Belege: Silber Future (SI=F) bei 45.68.",
+    ) + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+
+    checked, findings = apply_report_consistency_gate(report)
+
+    assert findings == []
+    assert "TRADING_RADAR_FACHLICH_FINAL=FINAL" in checked
+    assert "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" not in checked
+    assert "### Audit: Berichtskonsistenz" not in checked
+
+
+
+def test_bls_jolts_period_from_official_verified_calendar_is_accepted():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: JOLTS Job Openings
+- Event-ID: BLS_JOLTS_RELEASE
+- Datum: 2026-12-09
+- Berichtszeitraum: October 2026
+- Quelle: BLS official calendar
+- Quellenprüfung: LIVE_VERIFIZIERT — BLS LIVE-Kalender: HTTP 200; Event=JOLTS Job Openings; Berichtszeitraum=October 2026; Datum=2026-12-09; Uhrzeit=10:00; Zeitzone=America/New_York; Payload-SHA256="""+"a"*64+"""; Abrufzeit=2026-12-08T10:00:00+00:00; Abruf=https://www.bls.gov/schedule/news_release/jolts.htm; Final=https://www.bls.gov/schedule/news_release/jolts.htm
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    assert validate_event_period_provenance(report) == []
+
+
+def test_period_field_name_without_payload_url_and_hash_is_not_provenance():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: Example release
+- Event-ID: EXAMPLE_RELEASE
+- Berichtszeitraum: Q3 2026
+- Wert-Provenienz: Quelle=unbekannt; Felder=Berichtszeitraum
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    findings = validate_event_period_provenance(report)
+    assert len(findings) == 1
+    assert "EXAMPLE_RELEASE" in findings[0]
+
+
+def test_conflicting_period_fields_cannot_borrow_one_provenance_record():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: Example release
+- Event-ID: EXAMPLE_RELEASE
+- Berichtszeitraum: Q3 2026
+- Zeitraum: Q4 2026
+- Wert-Provenienz: Quelle=Example; Felder=Berichtszeitraum; URL=https://example.com/data; Payload-SHA256="""+"b"*64+"""
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    findings = validate_event_period_provenance(report)
+    assert len(findings) == 1
+    assert "EXAMPLE_RELEASE" in findings[0]
+
+
+def test_metal_conflict_is_not_cleared_by_placeholder_source_or_invalid_date():
+    report = _metal_report(
+        "Silber Future (SI=F) bei 44.63 USD; Datenstand: 2026-99-99; Quelle: NICHT VERFÜGBAR.",
+        "Silber Future (SI=F) bei 45.68 USD; Datenstand: 2026-12-04; Quelle: Yahoo Finance.",
+        "Silber Future (SI=F) bei 44.63 USD; Datenstand: 2026-99-99; Quelle: NICHT VERFÜGBAR.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert len(findings) == 1
+    assert "SI=F" in findings[0]
+
+
+def test_dated_historical_breadth_after_value_is_accepted():
+    report = """# 1. Trading-Radar
+Quantitative Marktbreite (SMA50): 9/11; Datenstichtag 2026-12-04.
+Quantitative Marktbreite (SMA50): 8/11; Datenstichtag 2026-12-07.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 8/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+# 2. Thesen-Update
+Thesenregister.
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    assert validate_current_breadth_consistency(report) == []
+
+
+
+def test_production_pipeline_wires_consistency_gate_before_final_status_persistence():
+    tree = ast.parse(_PRODUCTION_SOURCE.read_text(encoding="utf-8"))
+    main_function = next(
+        node for node in tree.body
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Name)
+        and node.test.left.id == "__name__"
+    )
+    consistency_calls = [
+        node.lineno for node in ast.walk(main_function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_trading_radar_apply_report_consistency_gate"
+    ]
+    final_status_calls = [
+        node.lineno for node in ast.walk(main_function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_trading_radar_report_text_with_final_status_at_eof"
+    ]
+    assert len(consistency_calls) == 1
+    assert len(final_status_calls) == 1
+    assert consistency_calls[0] < final_status_calls[0]
+
+    downgrade_blocks = [
+        node for node in ast.walk(main_function)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "report_consistency_findings"
+    ]
+    assert len(downgrade_blocks) == 1
+    assert any(
+        isinstance(child, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "fachlich_final"
+            for target in child.targets
+        )
+        and isinstance(child.value, ast.Constant)
+        and child.value.value == "NICHT_FINAL"
+        for child in ast.walk(downgrade_blocks[0])
+    )
+
+
+
+def test_event_period_payload_provenance_requires_matching_live_verification():
+    report = """# 1. Trading-Radar
+Executive.
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+- Ereignis: Example release
+- Event-ID: EXAMPLE_RELEASE
+- Berichtszeitraum: Q3 2026
+- Wert-Provenienz: Example source; Felder=Berichtszeitraum; URL=https://example.com/data; Payload-SHA256="""+"d"*64+"""
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+"""
+    findings = validate_event_period_provenance(report)
+    assert len(findings) == 1
+    assert "EXAMPLE_RELEASE" in findings[0]

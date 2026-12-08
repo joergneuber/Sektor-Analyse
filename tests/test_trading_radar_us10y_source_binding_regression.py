@@ -503,3 +503,60 @@ def test_run1382_mislabelled_tnx_summary_fails_closed_without_unique_fred_proven
     errors = validate_report(unrepaired)
     assert any(item.startswith("M-07:") for item in errors), errors
     assert "5.02% (Quelle: Yahoo Finance (^TNX)" in unrepaired
+
+
+def test_duplicate_dgs10_date_source_note_is_removed_only_when_exactly_redundant():
+    replacement = (
+        "Zinsen/Renditen: US 10Y Treasury Yield (DGS10): 5.0100% "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-08T14:19:58+00:00; Datenstichtag: 2026-12-04; "
+        "Einheit: %; Verzögerung: 4 Kalendertage)."
+    )
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False), replacement
+    )
+    duplicate_note = (
+        "Der Gesamtmarkt notiert mit US 10Y Treasury Yield (DGS10) bei 5.0100 % "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-08T14:19:58+00:00; Datenstichtag: 2026-12-04; "
+        "Einheit: %; Verzögerung: 4 Kalendertage) "
+        "(Datenstand 2026-12-04; Quelle: FRED US 10Y Treasury Yield (DGS10)) notiert."
+    )
+    report = report.replace(
+        "\n2. Thesen-Update",
+        "\n" + duplicate_note + "\n2. Thesen-Update",
+        1,
+    )
+
+    repaired = production._trading_radar_treasury_provenienz_ergänzen(report)
+
+    assert "(Datenstand 2026-12-04; Quelle: FRED US 10Y Treasury Yield (DGS10))" not in repaired
+    assert "Datenstichtag: 2026-12-04" in repaired
+    assert not [item for item in validate_report(repaired) if item.startswith("M-07:")]
+
+
+def test_duplicate_dgs10_date_source_note_with_different_date_is_preserved():
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US 10Y Treasury Yield (DGS10): 5.0100% "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-08T14:19:58+00:00; Datenstichtag: 2026-12-04; "
+        "Einheit: %; Verzögerung: 4 Kalendertage).",
+    )
+    mismatched_note = (
+        "Der Gesamtmarkt notiert mit US 10Y Treasury Yield (DGS10) bei 5.0100 % "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-08T14:19:58+00:00; Datenstichtag: 2026-12-04; "
+        "Einheit: %; Verzögerung: 4 Kalendertage) "
+        "(Datenstand 2026-12-03; Quelle: FRED US 10Y Treasury Yield (DGS10)) notiert."
+    )
+    report = report.replace(
+        "\n2. Thesen-Update",
+        "\n" + mismatched_note + "\n2. Thesen-Update",
+        1,
+    )
+
+    repaired = production._trading_radar_treasury_provenienz_ergänzen(report)
+
+    assert "(Datenstand 2026-12-03; Quelle: FRED US 10Y Treasury Yield (DGS10))" in repaired
+    assert any(item.startswith("M-07:") for item in validate_report(repaired))

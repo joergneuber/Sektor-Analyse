@@ -1484,6 +1484,78 @@ def test_explicit_event_date_is_confirmed_only_by_real_forexfactory_adapter():
 
 
 
+def test_event_section_uses_later_valid_date_after_unavailable_placeholder():
+    import json
+    from trading_radar_market_first import normalize_event_section
+
+    class FFResponse:
+        status_code = 200
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        text = json.dumps([{
+            "id": "ff-adp-20261208",
+            "country": "USD",
+            "date": "2026-12-08T08:15:00-05:00",
+            "title": "ADP Weekly Employment Change",
+        }])
+
+        def json(self):
+            return json.loads(self.text)
+
+    report = (
+        "3. Ereignisradar\n"
+        "- Ereignis: ADP Weekly Employment Change\n"
+        "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)\n"
+        "Uhrzeit: NICHT VERFÜGBAR\n"
+        "Zeitzone: NICHT VERFÜGBAR\n"
+        "Kennzahl: ADP Weekly Employment Change\n"
+        "- Event-ID: ADP_EMPLOYMENT_CHANGE\n"
+        "- Datum: 2026-12-08\n"
+        "- Quelle: ForexFactory (LIVE)\n"
+        "- Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt)\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+
+    from datetime import date
+
+    normalized, findings = normalize_event_section(
+        report,
+        forexfactory_requester=lambda *a, **k: FFResponse(),
+        today=date(2026, 12, 9),
+    )
+
+    assert findings == []
+    assert "ForexFactory LIVE adapter" in normalized
+    assert "LIVE_VERIFIZIERT" in normalized
+    assert "Uhrzeit: 08:15" in normalized
+    assert "Zeitzone: UTC-05:00" in normalized
+    assert normalized.count("Datum: 2026-12-08") == 1
+    assert "Datum: NICHT VERFÜGBAR" not in normalized
+
+
+def test_event_section_rejects_conflicting_explicit_dates_without_live_lookup():
+    from trading_radar_market_first import normalize_event_section
+
+    def unexpected_request(*args, **kwargs):
+        raise AssertionError("A conflicting event date must not trigger live lookup")
+
+    report = (
+        "3. Ereignisradar\n"
+        "- Ereignis: ADP Weekly Employment Change\n"
+        "- Datum: 2026-12-08\n"
+        "- Datum: 2026-12-09\n"
+        "- Quelle: ForexFactory (LIVE)\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+
+    normalized, findings = normalize_event_section(
+        report, forexfactory_requester=unexpected_request
+    )
+
+    assert "Ereignis mit widersprüchlichen Datumsangaben" in findings
+    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "LIVE_VERIFIZIERT" not in normalized
+
+
 def test_unresolved_event_clock_headers_use_metric_for_live_forexfactory_verification():
     import json
     from trading_radar_market_first import normalize_event_section
@@ -3490,3 +3562,49 @@ Letzter Wert: 2.2 %
     )[0]
     assert "Quellenprüfung: NICHT VERIFIZIERT" in event_section
     assert "Quelle: Official calendar text quotes LIVE_VERIFIZIERT" not in event_section
+
+
+def test_adp_orphan_placeholder_does_not_promote_unverified_event_and_normalization_is_idempotent():
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    class EmptyForexFactoryResponse:
+        status_code = 200
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        text = "[]"
+
+        def json(self):
+            return []
+
+    report = """3. Ereignisradar
+- Ereignis: ADP Weekly Employment Change
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Berichtszeitraum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  - Event-ID: ADP_EMPLOYMENT_CHANGE
+  - Datum: 2026-12-08
+  - Kennzahl: ADP Weekly Employment Change
+  - Zeitraum: November 2026 / Aktuelle Woche
+  - Quelle: ForexFactory (LIVE)
+  - Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt)
+---
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+
+    requester = lambda *args, **kwargs: EmptyForexFactoryResponse()
+    normalized, findings = normalize_event_section(
+        report, forexfactory_requester=requester, today=date(2026, 12, 8)
+    )
+    normalized_again, findings_again = normalize_event_section(
+        normalized, forexfactory_requester=requester, today=date(2026, 12, 8)
+    )
+
+    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert "Ereignis ohne verifizierte Quelle" in findings_again
+    assert "LIVE_VERIFIZIERT" not in normalized
+    assert normalized.count("Event-ID: ADP_EMPLOYMENT_CHANGE") == 1
+    assert normalized.count("Datum: 2026-12-08") == 1
+    assert normalized_again == normalized

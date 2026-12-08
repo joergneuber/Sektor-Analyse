@@ -188,3 +188,80 @@ def test_sector_3m_parser_supports_all_eleven_etf_tickers():
         assert production._trading_radar_kennzahlwerte(
             line, f"SECTOR_ETF_3M_RS_{ticker}"
         ) == [-1.25]
+
+
+def test_scenario_market_breadth_uses_authoritative_live_sma50_snapshot():
+    import Trading_Radar_Alleinauswertung as production
+
+    report = """# 1. Trading-Radar
+Aktuelle Indikatoren: Marktbreite 9/11, XLV 3M +11.32 %, XLE 3M -2.95 %.
+Konsequenz: Marktregime weiter beobachten.
+Weitere Indikatoren: Marktbreite 9/11.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+Marktbreite Sektor-ETFs (gemeinsamer Datenstichtag):
+SMA20: 8/11 von 11 ETFs
+SMA50: 8/11 von 11 ETFs
+SMA100: 7/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+# 2. Thesen-Update
+Thesenregister geprüft.
+"""
+    normalized = production._trading_radar_szenario_marktbreite_aus_live_snapshot(report)
+
+    assert "Aktuelle Indikatoren: Marktbreite 8/11" in normalized
+    assert "Weitere Indikatoren: Marktbreite 8/11" in normalized
+    assert "Marktbreite 9/11" not in normalized
+
+
+def test_scenario_market_breadth_does_not_choose_between_conflicting_sma50_snapshots():
+    import Trading_Radar_Alleinauswertung as production
+
+    report = """# 1. Trading-Radar
+Aktuelle Indikatoren: Marktbreite 9/11.
+Konsequenz: Weiter beobachten.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+SMA50: 8/11 von 11 ETFs
+SMA50: 9/11 von 11 ETFs
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+# 2. Thesen-Update
+Thesenregister geprüft.
+"""
+    normalized = production._trading_radar_szenario_marktbreite_aus_live_snapshot(report)
+
+    assert "Aktuelle Indikatoren: Marktbreite 9/11" in normalized
+
+
+def test_any_nicht_final_report_is_rejected_even_when_failure_reason_is_not_in_report():
+    # The earlier 2026-12-08 NICHT_FINAL report did not expose a specific
+    # machine-readable gate reason in its visible report body. The invariant
+    # is therefore status-based: never infer a reason, never accept NICHT_FINAL.
+    report = """1. Trading-Radar
+Executive summary with meaningful content.
+
+2. Thesen-Update
+Thesis register reviewed with meaningful content.
+
+3. Ereignisradar
+Event radar reviewed with meaningful content.
+
+4. Assetklassenvergleich
+Asset comparison reviewed with meaningful content.
+
+5. Technische Kandidaten
+Technical candidates reviewed with meaningful content.
+
+6. Portfolio & Risiko
+Portfolio risk reviewed with meaningful content.
+
+7. MSCI-Vergleich
+Benchmark comparison reviewed with meaningful content.
+
+8. Daten-/Prüfanhang
+Data appendix reviewed with meaningful content.
+
+TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL
+"""
+    errors = validate_report(report)
+    assert any("Fachstatus NICHT_FINAL" in item for item in errors)
