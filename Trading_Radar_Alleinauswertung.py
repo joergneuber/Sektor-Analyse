@@ -2088,9 +2088,58 @@ def _trading_radar_numerik_in_vorbericht_belegt(aussage, vorbericht, key=None):
                for wert in set(aktuelle_werte))
 
 
+_TRADING_RADAR_SECTOR_ETF_TICKERS = (
+    "XLB", "XLC", "XLE", "XLF", "XLI", "XLK",
+    "XLP", "XLRE", "XLU", "XLV", "XLY",
+)
+_TRADING_RADAR_SECTOR_ETF_TICKER_PATTERN = re.compile(
+    r"(?<![A-Z0-9])(?:"
+    + "|".join(re.escape(ticker) for ticker in sorted(
+        _TRADING_RADAR_SECTOR_ETF_TICKERS, key=len, reverse=True
+    ))
+    + r")(?![A-Z0-9])",
+    flags=re.IGNORECASE,
+)
+
+
+def _trading_radar_sector_rs_key(key):
+    """Return the ticker for a structured 3M sector-ETF relative-strength key."""
+    match = re.fullmatch(r"SECTOR_ETF_3M_RS_([A-Z]{3,4})", str(key or ""))
+    ticker = match.group(1) if match else ""
+    return ticker if ticker in _TRADING_RADAR_SECTOR_ETF_TICKERS else None
+
+
 def _trading_radar_kennzahlwerte(text, key):
     """Liefert belegte Vorkommen ausgewählter, im Gesamtbericht eindeutiger Kennzahlen."""
     clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
+    sector_ticker = _trading_radar_sector_rs_key(key)
+    if sector_ticker:
+        values = []
+        # Read only a 3M value on the same source line as the exact ETF ticker.
+        # This excludes 1M values and unrelated values on neighbouring lines.
+        for line in clean_text.splitlines():
+            ticker_matches = list(_TRADING_RADAR_SECTOR_ETF_TICKER_PATTERN.finditer(line))
+            for index, ticker_match in enumerate(ticker_matches):
+                if ticker_match.group(0).upper() != sector_ticker:
+                    continue
+                # A following ETF ticker starts a new metric record. Do not
+                # accidentally assign that ETF's 3M value to the prior ticker.
+                segment_end = (
+                    ticker_matches[index + 1].start()
+                    if index + 1 < len(ticker_matches)
+                    else len(line)
+                )
+                match = re.search(
+                    r"(?i)\b3M(?:[- ]?Relative[- ]?Stärke|[- ]?Relative[- ]?Strength)?"
+                    r"\s*[:=]?\s*(?:(?:bei|at)\s+)?([+-]?\d+(?:[.,]\d+)?)\s*%",
+                    line[ticker_match.end():segment_end],
+                )
+                if match:
+                    try:
+                        values.append(float(match.group(1).replace(",", ".")))
+                    except ValueError:
+                        continue
+        return values
     if key == "US10Y_NOMINAL":
         return _trading_radar_us10y_nominal_values(clean_text)
     if key == "US10Y_TIPS_REAL_YIELD":
@@ -2234,6 +2283,11 @@ def _trading_radar_erkannte_kennzahlen(text):
         metrics.extend(
             (key, value) for value in _trading_radar_kennzahlwerte(text, key)
         )
+    for ticker in _TRADING_RADAR_SECTOR_ETF_TICKERS:
+        key = f"SECTOR_ETF_3M_RS_{ticker}"
+        metrics.extend(
+            (key, value) for value in _trading_radar_kennzahlwerte(text, key)
+        )
     return metrics
 
 
@@ -2258,14 +2312,21 @@ _TRADING_RADAR_DELTA_METRIC_PATTERNS = (
 
 def _trading_radar_delta_metric_keys(value):
     text = str(value or "")
-    return [
+    keys = [
         key for key, pattern in _TRADING_RADAR_DELTA_METRIC_PATTERNS
         if re.search(pattern, text)
     ]
+    for ticker in _TRADING_RADAR_SECTOR_ETF_TICKERS:
+        key = f"SECTOR_ETF_3M_RS_{ticker}"
+        if _trading_radar_kennzahlwerte(text, key):
+            keys.append(key)
+    return keys
 
 
 def _trading_radar_delta_metric_display(key, value):
     value = float(value)
+    if _trading_radar_sector_rs_key(key):
+        return f"{value:+.2f} %"
     if key == "MARKET_BREADTH_SMA50":
         # The sector breadth universe is 11 ETFs in this contract.
         return f"{int(round(value))}/11"
@@ -2286,6 +2347,18 @@ def _trading_radar_delta_metric_display(key, value):
 
 
 def _trading_radar_delta_metric_claim(key, value):
+    sector_ticker = _trading_radar_sector_rs_key(key)
+    if sector_ticker:
+        sector_labels = {
+            "XLB": "Rohstoff-ETF", "XLC": "Kommunikations-ETF",
+            "XLE": "Energie-ETF", "XLF": "Finanz-ETF",
+            "XLI": "Industrie-ETF", "XLK": "Technologie-ETF",
+            "XLP": "Basiskonsum-ETF", "XLRE": "Immobilien-ETF",
+            "XLU": "Versorger-ETF", "XLV": "Gesundheit-ETF",
+            "XLY": "Zyklischer-Konsum-ETF",
+        }
+        label = sector_labels[sector_ticker]
+        return f"{label} ({sector_ticker}) 3M-Relative-Stärke {_trading_radar_delta_metric_display(key, value)}"
     labels = {
         "CORE_CPI_INDEX": "Kern-CPI",
         "CPI_INDEX": "CPI",
@@ -2348,6 +2421,8 @@ def _trading_radar_delta_aussagen_aufspalten(aussagen, vollbericht):
 
 
 def _trading_radar_delta_evidence_value(key, value):
+    if _trading_radar_sector_rs_key(key):
+        return f"{float(value):+.2f} %"
     if key == "MARKET_BREADTH_SMA50":
         return f"{int(round(float(value)))} / 11"
     if key in {"US10Y_NOMINAL", "CPI_INDEX", "CORE_CPI_INDEX"}:
@@ -2953,7 +3028,10 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                 f"Vorberichtvergleich: Klassifikation {category} ist durch den deterministischen "
                 "Vergleich der beiden vollständigen Berichte nicht gedeckt."
             )
-        if category == "NEU":
+        if category == "NEU" and not recognized_metrics:
+            # Structured metric claims are classified by metric key and
+            # source-bound value. Broad text similarity must not confuse a
+            # different horizon (e.g. XLE 1M) with the exact 3M metric.
             previous_normalized = norm(vorheriger_vorbericht)
             exact_present = bool(normalized_claim and normalized_claim in previous_normalized)
             claim_tokens = {
