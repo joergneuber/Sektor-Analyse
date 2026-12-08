@@ -1,0 +1,831 @@
+{
+  "schema_version": 1,
+  "created_at_utc": "2026-12-08T07:04:55.666282+00:00",
+  "scope": "single controlled reproduction of SQLite backup on archived release DBs plus live WAL fixture",
+  "historical_limit": "The original pre-backup workspace DB and its WAL/SHM files from the past production runs were not archived. End-Evidence hashes are compared to bundle manifests, while the backup and WAL mechanisms are reproduced on isolated copies. This cannot retroactively prove the exact historical WAL state.",
+  "archived_bundle_tests": [
+    {
+      "run_id": "47881041536",
+      "bundle": "historical_ohlcv_bundle_47881041536_1.zip",
+      "end_evidence_db": {
+        "path": "historical_ohlcv.sqlite",
+        "sha256": "57a953492b652f7210816443578ae19b03b9ae11986c4b3ecc2da7817491e9de",
+        "size_bytes": 1029128192,
+        "captured_at_utc": "2026-12-07T18:21:36.383695+00:00"
+      },
+      "manifest_db_sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33",
+      "manifest_db_size": 1029128192,
+      "end_evidence_equals_manifest": false,
+      "rebackup_test": {
+        "source_before": {
+          "file_size": 1029128192,
+          "file_sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251252,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604060,
+                "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "source_after": {
+          "file_size": 1029128192,
+          "file_sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251252,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604060,
+                "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "snapshot": {
+          "file_size": 1029128192,
+          "file_sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251252,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604060,
+                "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "source_bytes_unchanged_during_backup": true,
+        "source_snapshot_byte_equal": true,
+        "source_snapshot_logically_equal": true,
+        "snapshot_integrity_ok": true
+      }
+    },
+    {
+      "run_id": "47985786448",
+      "bundle": "historical_ohlcv_bundle_47985786448_1.zip",
+      "end_evidence_db": {
+        "path": "historical_ohlcv.sqlite",
+        "sha256": "897e25495c1a253a3d3844e966ffe4936e9375ce3e01b1fbb5bda6ad0b109cd2",
+        "size_bytes": 1029287936,
+        "captured_at_utc": "2026-12-08T05:05:39.022775+00:00"
+      },
+      "manifest_db_sha256": "465e7eb55566f38cc4a0e6c655877ef6e906e4e35174291471e6efb36b202bc9",
+      "manifest_db_size": 1029287936,
+      "end_evidence_equals_manifest": false,
+      "rebackup_test": {
+        "source_before": {
+          "file_size": 1029287936,
+          "file_sha256": "465e7eb55566f38cc4a0e6c655877ef6e906e4e35174291471e6efb36b202bc9",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251291,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604937,
+                "sha256": "875f72ec39ef937b185a3d8b6cd4edd4d4aa86c64bd0cc71a05a1dbd281e8ef8",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "225cb09f707afac5e9186f573243005610150b275051a317f0b6934b8ee38ec4",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "source_after": {
+          "file_size": 1029287936,
+          "file_sha256": "465e7eb55566f38cc4a0e6c655877ef6e906e4e35174291471e6efb36b202bc9",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251291,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604937,
+                "sha256": "875f72ec39ef937b185a3d8b6cd4edd4d4aa86c64bd0cc71a05a1dbd281e8ef8",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "225cb09f707afac5e9186f573243005610150b275051a317f0b6934b8ee38ec4",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "snapshot": {
+          "file_size": 1029287936,
+          "file_sha256": "465e7eb55566f38cc4a0e6c655877ef6e906e4e35174291471e6efb36b202bc9",
+          "sqlite_version": "3.46.1",
+          "journal_mode": "wal",
+          "page_size": 4096,
+          "page_count": 251291,
+          "integrity_check": [
+            "ok"
+          ],
+          "foreign_key_violations": [],
+          "wal": {
+            "exists": true,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "shm": {
+            "exists": true,
+            "size": 32768,
+            "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+          },
+          "logical": {
+            "schema_objects": [
+              [
+                "index",
+                "idx_bars_date",
+                "bars",
+                "CREATE INDEX idx_bars_date ON bars(date)"
+              ],
+              [
+                "index",
+                "idx_bars_ticker_date",
+                "bars",
+                "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+              ],
+              [
+                "table",
+                "bars",
+                "bars",
+                "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+              ],
+              [
+                "table",
+                "historical_ohlcv_pending_queue_receipts",
+                "historical_ohlcv_pending_queue_receipts",
+                "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+              ],
+              [
+                "table",
+                "instruments",
+                "instruments",
+                "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+              ],
+              [
+                "table",
+                "metadata",
+                "metadata",
+                "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+              ]
+            ],
+            "tables": {
+              "bars": {
+                "rows": 6604937,
+                "sha256": "875f72ec39ef937b185a3d8b6cd4edd4d4aa86c64bd0cc71a05a1dbd281e8ef8",
+                "order": "primary_key"
+              },
+              "historical_ohlcv_pending_queue_receipts": {
+                "rows": 1,
+                "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+                "order": "primary_key"
+              },
+              "instruments": {
+                "rows": 887,
+                "sha256": "225cb09f707afac5e9186f573243005610150b275051a317f0b6934b8ee38ec4",
+                "order": "primary_key"
+              },
+              "metadata": {
+                "rows": 2,
+                "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+                "order": "primary_key"
+              }
+            }
+          }
+        },
+        "source_bytes_unchanged_during_backup": true,
+        "source_snapshot_byte_equal": true,
+        "source_snapshot_logically_equal": true,
+        "snapshot_integrity_ok": true
+      }
+    }
+  ],
+  "controlled_wal_reproducer": {
+    "pre_backup_live_source": {
+      "main_db": {
+        "size": 1029128192,
+        "sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33"
+      },
+      "wal": {
+        "exists": true,
+        "size": 12392,
+        "sha256": "f74137a7bb6cb3f28bb896fed2f0cfcd64873d09c52bf5aa471c33cbe3413ddc"
+      },
+      "shm": {
+        "exists": true,
+        "size": 32768,
+        "sha256": "2277ee32c89a3fe3585826e63d64ae60f978106ddb0068e993da4d218052aacb"
+      },
+      "journal_mode": "wal",
+      "logical": {
+        "schema_objects": [
+          [
+            "index",
+            "idx_bars_date",
+            "bars",
+            "CREATE INDEX idx_bars_date ON bars(date)"
+          ],
+          [
+            "index",
+            "idx_bars_ticker_date",
+            "bars",
+            "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+          ],
+          [
+            "table",
+            "bars",
+            "bars",
+            "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+          ],
+          [
+            "table",
+            "forensic_probe",
+            "forensic_probe",
+            "CREATE TABLE forensic_probe (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+          ],
+          [
+            "table",
+            "historical_ohlcv_pending_queue_receipts",
+            "historical_ohlcv_pending_queue_receipts",
+            "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+          ],
+          [
+            "table",
+            "instruments",
+            "instruments",
+            "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+          ],
+          [
+            "table",
+            "metadata",
+            "metadata",
+            "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+          ]
+        ],
+        "tables": {
+          "bars": {
+            "rows": 6604060,
+            "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+            "order": "primary_key"
+          },
+          "forensic_probe": {
+            "rows": 1,
+            "sha256": "9a95df3e517b55e52bc282b94b0de3f5e64fb014528098c5f1b2cfa160770f3c",
+            "order": "primary_key"
+          },
+          "historical_ohlcv_pending_queue_receipts": {
+            "rows": 1,
+            "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+            "order": "primary_key"
+          },
+          "instruments": {
+            "rows": 887,
+            "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+            "order": "primary_key"
+          },
+          "metadata": {
+            "rows": 2,
+            "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+            "order": "primary_key"
+          }
+        }
+      }
+    },
+    "post_backup_live_source": {
+      "main_db": {
+        "size": 1029128192,
+        "sha256": "43434e8355245ab08a10ac4e3a325efd84a3e54efe1f5c1529fe8c696c56cf33"
+      },
+      "wal": {
+        "exists": true,
+        "size": 12392,
+        "sha256": "f74137a7bb6cb3f28bb896fed2f0cfcd64873d09c52bf5aa471c33cbe3413ddc"
+      },
+      "shm": {
+        "exists": true,
+        "size": 32768,
+        "sha256": "160d04620915fc6fd38207912b187a3a38195a0f8b28196f7a61e3c47264844a"
+      },
+      "logical": {
+        "schema_objects": [
+          [
+            "index",
+            "idx_bars_date",
+            "bars",
+            "CREATE INDEX idx_bars_date ON bars(date)"
+          ],
+          [
+            "index",
+            "idx_bars_ticker_date",
+            "bars",
+            "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+          ],
+          [
+            "table",
+            "bars",
+            "bars",
+            "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+          ],
+          [
+            "table",
+            "forensic_probe",
+            "forensic_probe",
+            "CREATE TABLE forensic_probe (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+          ],
+          [
+            "table",
+            "historical_ohlcv_pending_queue_receipts",
+            "historical_ohlcv_pending_queue_receipts",
+            "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+          ],
+          [
+            "table",
+            "instruments",
+            "instruments",
+            "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+          ],
+          [
+            "table",
+            "metadata",
+            "metadata",
+            "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+          ]
+        ],
+        "tables": {
+          "bars": {
+            "rows": 6604060,
+            "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+            "order": "primary_key"
+          },
+          "forensic_probe": {
+            "rows": 1,
+            "sha256": "9a95df3e517b55e52bc282b94b0de3f5e64fb014528098c5f1b2cfa160770f3c",
+            "order": "primary_key"
+          },
+          "historical_ohlcv_pending_queue_receipts": {
+            "rows": 1,
+            "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+            "order": "primary_key"
+          },
+          "instruments": {
+            "rows": 887,
+            "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+            "order": "primary_key"
+          },
+          "metadata": {
+            "rows": 2,
+            "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+            "order": "primary_key"
+          }
+        }
+      }
+    },
+    "snapshot": {
+      "file_size": 1029132288,
+      "file_sha256": "43497d86a6442dcc1afaaf449c85f6c2bb5c4efa5b9bb698a77331b43e457929",
+      "sqlite_version": "3.46.1",
+      "journal_mode": "wal",
+      "page_size": 4096,
+      "page_count": 251253,
+      "integrity_check": [
+        "ok"
+      ],
+      "foreign_key_violations": [],
+      "wal": {
+        "exists": true,
+        "size": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "shm": {
+        "exists": true,
+        "size": 32768,
+        "sha256": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb"
+      },
+      "logical": {
+        "schema_objects": [
+          [
+            "index",
+            "idx_bars_date",
+            "bars",
+            "CREATE INDEX idx_bars_date ON bars(date)"
+          ],
+          [
+            "index",
+            "idx_bars_ticker_date",
+            "bars",
+            "CREATE INDEX idx_bars_ticker_date ON bars(ticker, date)"
+          ],
+          [
+            "table",
+            "bars",
+            "bars",
+            "CREATE TABLE bars (\n                ticker TEXT NOT NULL,\n                date TEXT NOT NULL,\n                open REAL,\n                high REAL,\n                low REAL,\n                close REAL,\n                adj_close REAL,\n                volume REAL,\n                source TEXT NOT NULL DEFAULT 'yfinance',\n                PRIMARY KEY (ticker, date)\n            )"
+          ],
+          [
+            "table",
+            "forensic_probe",
+            "forensic_probe",
+            "CREATE TABLE forensic_probe (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+          ],
+          [
+            "table",
+            "historical_ohlcv_pending_queue_receipts",
+            "historical_ohlcv_pending_queue_receipts",
+            "CREATE TABLE historical_ohlcv_pending_queue_receipts (run_id TEXT NOT NULL, run_attempt INTEGER NOT NULL, queue_sha256 TEXT NOT NULL, imported_at_utc TEXT NOT NULL, ticker_count INTEGER NOT NULL, producer_outcome TEXT NOT NULL DEFAULT 'success', recovered_error_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run_id, run_attempt))"
+          ],
+          [
+            "table",
+            "instruments",
+            "instruments",
+            "CREATE TABLE instruments (\n                ticker TEXT PRIMARY KEY,\n                first_date TEXT,\n                last_date TEXT,\n                row_count INTEGER NOT NULL DEFAULT 0,\n                last_update_utc TEXT,\n                source TEXT NOT NULL DEFAULT 'yfinance'\n            )"
+          ],
+          [
+            "table",
+            "metadata",
+            "metadata",
+            "CREATE TABLE metadata (\n                key TEXT PRIMARY KEY,\n                value TEXT NOT NULL\n            )"
+          ]
+        ],
+        "tables": {
+          "bars": {
+            "rows": 6604060,
+            "sha256": "608e27bf0305b56e3c0a7e5cfd0a38b510d5f3e07a027970ce2fd56bdba6a610",
+            "order": "primary_key"
+          },
+          "forensic_probe": {
+            "rows": 1,
+            "sha256": "9a95df3e517b55e52bc282b94b0de3f5e64fb014528098c5f1b2cfa160770f3c",
+            "order": "primary_key"
+          },
+          "historical_ohlcv_pending_queue_receipts": {
+            "rows": 1,
+            "sha256": "7520c49ad0d01fc1319587aa27ff251f3c1c47dd5d146f35980b581a7f7b7b70",
+            "order": "primary_key"
+          },
+          "instruments": {
+            "rows": 887,
+            "sha256": "0dfa1faa5a47c596d6517c75891f72576f45591342b10f4aa7fb3b3e13a376f7",
+            "order": "primary_key"
+          },
+          "metadata": {
+            "rows": 2,
+            "sha256": "1eedc16c1fd3d0e30826820ff07f5705b62510af58e1794b6f7cadd4a369e0cd",
+            "order": "primary_key"
+          }
+        }
+      }
+    },
+    "source_main_bytes_unchanged": true,
+    "source_logically_unchanged": true,
+    "snapshot_contains_committed_wal_data": true,
+    "snapshot_byte_equal_to_main_db": false,
+    "snapshot_integrity_ok": true
+  }
+}
