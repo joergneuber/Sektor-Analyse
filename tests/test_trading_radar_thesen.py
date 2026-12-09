@@ -742,6 +742,74 @@ def test_synchronize_report_versions_updates_inline_primary_header_and_increment
     assert "hochgezählt auf Version 11" not in synchronized
 
 
+def test_synchronize_report_versions_aligns_readable_thesis_fields_to_canonical_json():
+    import json
+    from trading_radar_thesen import synchronize_report_versions
+
+    thesis_id = "makro_zins_infrastruktur_2026"
+    payload_data = {
+        "data_cutoff": "2026-12-09T04:53:24+00:00",
+        "theses": [{
+            "thesis_id": thesis_id,
+            "version": 22,
+            "updated_at": "2026-12-09T04:53:24+00:00",
+            "data_cutoff": "2026-12-09T04:53:24+00:00",
+            "thesis": "Robuste Energiepreise stützen Infrastruktur.",
+            "horizon": "Mittel- bis langfristig",
+            "alternative": "Eine konkrete alternative Entwicklung.",
+            "evidence": ["ISM Manufacturing PMI bei 55.4"],
+            "counter_evidence": ["Energie-ETF (XLE) 3M-Relative-Stärke bei -3.49 %"],
+            "confidence": "mittel",
+            "confirm_triggers": ["ISM Manufacturing PMI verbleibt über 50.0"],
+            "invalidate_triggers": ["ISM Manufacturing PMI unter 50.0"],
+            "event_dependencies": [],
+            "asset_classes": ["Energie/Rohstoffe"],
+            "candidates": [],
+            "status": "BESTÄTIGT",
+            "replaced_by": None,
+        }],
+    }
+    report_text = (
+        "2. Thesen-Update\n"
+        f"- Thesis ID: {thesis_id} (Version 21) | Status: BESTÄTIGT\n"
+        "Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.95 %.\n"
+        "Alternative: Eine konkrete alternative Entwicklung.\n"
+        "Bestätigungstrigger: ISM Manufacturing PMI verbleibt über 50.0.\n"
+        "Invalidierungstrigger: ISM Manufacturing PMI unter 50.0.\n"
+        "Erläuterung der Statusänderung: unter stabiler ID (Version 21) fortgeführt.\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        + json.dumps(payload_data, ensure_ascii=False)
+        + "\n```\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    synchronized = synchronize_report_versions(
+        report_text, {"thesis_versions": [{"thesis_id": thesis_id, "version": 22}]}
+    )
+    assert "Version 22) | Status" in synchronized
+    assert "Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -3.49 %" in synchronized
+    assert "unter stabiler ID (Version 22)" in synchronized
+    assert "bei -2.95 %" not in synchronized
+
+
+def test_synchronize_report_versions_updates_stable_id_explanation_parenthetical():
+    from trading_radar_thesen import synchronize_report_versions
+
+    thesis_id = "makro_zins_infrastruktur_2026"
+    report_text = (
+        "2. Thesen-Update\n"
+        f"- Thesis ID: {thesis_id} (Version 21) | Status: BESTÄTIGT\n"
+        "Erläuterung der Statusänderung: Die These wird unter stabiler ID "
+        "(Version 21) fortgeführt.\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    synchronized = synchronize_report_versions(
+        report_text, {"thesis_versions": [{"thesis_id": thesis_id, "version": 22}]}
+    )
+    assert f"Thesis ID: {thesis_id} (Version 22)" in synchronized
+    assert "unter stabiler ID (Version 22)" in synchronized
+    assert "unter stabiler ID (Version 21)" not in synchronized
+
+
 def test_carried_forward_thesis_keeps_original_data_cutoff_and_marks_historical_in_report(tmp_path):
     path = tmp_path / "register.json"
     original = payload("BESTÄTIGT")
