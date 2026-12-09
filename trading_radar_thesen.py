@@ -188,7 +188,7 @@ def validate_theses(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def synchronize_report_versions(report: str, register_result: dict[str, Any]) -> str:
-    """Align report JSON/compact records with the versions actually persisted."""
+    """Align readable thesis prose, JSON and compact records with persisted canonical values."""
     versions = {
         str(item.get("thesis_id")): int(item["version"])
         for item in register_result.get("thesis_versions", [])
@@ -202,9 +202,15 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
         return report
 
     text = str(report or "")
+    structured_by_id: dict[str, dict[str, Any]] = {}
     found = _find_thesis_json_block(text)
     if found:
         block_match, payload = found
+        structured_by_id = {
+            str(item.get("thesis_id")): item
+            for item in payload.get("theses", [])
+            if isinstance(item, dict) and item.get("thesis_id")
+        }
         changed = False
         existing_ids = {
             str(item.get("thesis_id", "")) for item in payload["theses"]
@@ -386,6 +392,59 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
             lambda match: match.group(1) + str(version),
             record,
         )
+        # Model prose may repeat the current lifecycle version in an explanatory
+        # parenthetical (e.g. "unter stabiler ID (Version 21)"). Keep that
+        # explicit current-version reference aligned with the persisted record;
+        # historical references such as "Vorversion 21" remain untouched.
+        record = re.sub(
+            r"(?i)(\b(?:stabilen|stabile|stabiler|gleichen|gleicher|bestehenden)"
+            r"\s+ID\s*\(\s*Version\s+)\d+(\s*\))",
+            lambda match: match.group(1) + str(version) + match.group(2),
+            record,
+        )
+
+        # The structured JSON is the canonical thesis payload. Keep any
+        # corresponding human-readable fields synchronized; otherwise a report
+        # can carry contradictory Gegenbelege/Trigger values while the register
+        # comparison itself is technically valid.
+        structured = structured_by_id.get(thesis_id)
+        if structured:
+            readable_fields = (
+                ("These", "thesis"), ("Hauptthese", "thesis"),
+                ("Horizont", "horizon"), ("Zeithorizont", "horizon"),
+                ("Alternative", "alternative"),
+                ("Gegenbelege", "counter_evidence"),
+                ("Bestätigungstrigger", "confirm_triggers"),
+                ("Invalidierungstrigger", "invalidate_triggers"),
+                ("Konfidenz", "confidence"),
+            )
+            for label, field_name in readable_fields:
+                raw_value = structured.get(field_name)
+                if isinstance(raw_value, list):
+                    value = "; ".join(
+                        str(item).strip() for item in raw_value
+                        if isinstance(item, str) and item.strip()
+                    )
+                elif isinstance(raw_value, str):
+                    value = raw_value.strip()
+                else:
+                    value = ""
+                if not value:
+                    continue
+                field_pattern = re.compile(
+                    r"(?im)^([ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?"
+                    + re.escape(label)
+                    + r"(?:\*\*|__)?[ \t]*:[ \t]*)([^\r\n]*)$"
+                )
+                field_matches = list(field_pattern.finditer(record))
+                # Ambiguous repeated labels are left untouched and remain
+                # visible to independent validators; never pick one silently.
+                if len(field_matches) == 1:
+                    match = field_matches[0]
+                    if match.group(2).strip() != value:
+                        record = (
+                            record[:match.start(2)] + value + record[match.end(2):]
+                        )
         primary_body = primary_body[:header.start()] + record + primary_body[record_end:]
     body = primary_body + body[primary_end:]
 

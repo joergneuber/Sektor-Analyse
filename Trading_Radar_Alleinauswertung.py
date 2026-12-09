@@ -21935,6 +21935,67 @@ def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
     return report[:section2.end()] + new_body + report[section3.start():]
 
 
+def _trading_radar_thesenregister_spaetvalidierung(
+    report, register_path, before_digest, register_result, data_cutoff=None,
+):
+    """Retry a rejected thesis-register write only after the final report passes strict validation.
+
+    The report pipeline performs deterministic compaction/normalization after its
+    first thesis validation. If the final representation now passes strict checks,
+    the earlier rejection is stale. Revalidate the exact final
+    text, require the register to remain byte-identical to the captured baseline,
+    and only then perform the single deferred update. No gate is bypassed.
+    """
+    if not isinstance(register_result, dict) or register_result.get("updated"):
+        return report, register_result, False, []
+    reason = str(register_result.get("reason") or "")
+    if not reason.startswith("Bericht-/Thesenprüfung nicht bestanden:"):
+        return report, register_result, False, []
+
+    try:
+        from trading_radar_neuauswertung import validate_radar_report_strict
+        from trading_radar_thesen import update_register, synchronize_report_versions
+
+        final_findings = validate_radar_report_strict(report)
+        if final_findings:
+            return report, register_result, False, []
+        if not isinstance(before_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", before_digest):
+            return report, register_result, False, [
+                "Thesenregister-Spätvalidierung abgebrochen: gültiger Vorher-SHA256 fehlt."
+            ]
+        current_digest = _trading_radar_thesenregister_digest(register_path)
+        if current_digest != before_digest:
+            return report, register_result, False, [
+                "Thesenregister-Spätvalidierung abgebrochen: Register wurde seit dem Vorher-Snapshot verändert."
+            ]
+
+        recovered_result = update_register(report, register_path, data_cutoff=data_cutoff)
+        if not recovered_result.get("updated"):
+            return report, recovered_result, False, [
+                "Thesenregister-Spätvalidierung: deterministisches Update blieb aus: "
+                + str(recovered_result.get("reason") or "unbekannter Grund")
+            ]
+        report = synchronize_report_versions(report, recovered_result)
+        report = _trading_radar_thesenregister_nachweis_text(
+            report, _trading_radar_thesenregister_evidence_lines(recovered_result)
+        )
+        post_write_findings = validate_radar_report_strict(report)
+        if recovered_result.get("comparison_status") != "PASS":
+            return report, recovered_result, False, [
+                "Thesenregister-Spätvalidierung: Vorher-/Nachher-Vergleich erreichte keinen PASS-Status."
+            ]
+        if post_write_findings:
+            return report, recovered_result, False, [
+                "Thesenregister-Spätvalidierung: Nachweis nach dem Schreiben nicht konsistent: "
+                + " | ".join(post_write_findings)
+            ]
+        return report, recovered_result, True, []
+    except Exception as exc:
+        return report, register_result, False, [
+            f"Thesenregister-Spätvalidierung fehlgeschlagen: {type(exc).__name__}: {exc}"
+        ]
+
+
 def _trading_radar_thesenregister_nachweis_einfuegen(report_path, evidence_lines):
     """Atomically insert deterministic thesis evidence inside report section 2."""
     report_path = os.fspath(report_path)
@@ -24018,6 +24079,12 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Auswertung gelesen werden. Ein fehlender Vorzustand bleibt BASELINE_MISSING.
         thesis_register_path = os.path.join(os.getcwd(), ".trading_radar_thesen.json")
         thesis_register_before_digest = None
+        report_cutoff = None
+        register_result = {
+            "updated": False,
+            "comparison_status": "NOT_VERIFIABLE",
+            "reason": "Thesenregister-Verarbeitung wurde nicht vollständig ausgeführt",
+        }
         try:
             from trading_radar_thesen import update_register, synchronize_report_versions
             from trading_radar_neuauswertung import (
@@ -24073,7 +24140,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                     before_digest=thesis_register_before_digest,
                 )
             text = _trading_radar_thesenregister_nachweis_text(text, thesis_evidence)
-            print("TRADING_RADAR_THESENREGISTER=" + str(register_result.get("comparison_status", "NICHT_NACHWEISBAR")))
+            print("TRADING_RADAR_THESENREGISTER_INITIAL=" + str(register_result.get("comparison_status", "NICHT_NACHWEISBAR")))
         except Exception as thesis_exc:
             validation_errors.append(
                 f"Thesenregister nicht nachweisbar: {type(thesis_exc).__name__}: {thesis_exc}"
@@ -24133,16 +24200,23 @@ def speichere_ergebnis(text, eingabedateien=None):
                 f"{type(treasury_exc).__name__}: {treasury_exc}"
             )
 
-        report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
-        try:
-            report_gate_findings = validate_trading_radar_report(report_gate_input)
-        except Exception as exc:
-            report_gate_findings = [
-                f"Report-Gate nicht ausführbar: {type(exc).__name__}: {exc}"
-            ]
-        validation_errors.extend(
-            f"Report-Gate: {finding}" for finding in report_gate_findings
+        # A previous M-05 rejection can become stale when the final deterministic
+        # compaction above removes a provable duplicate identity echo. Revalidate
+        # that exact final text and retry only if it passes the full strict thesis
+        # validator and the persisted register still matches the captured baseline.
+        text, register_result, thesis_recovered, thesis_recovery_findings = (
+            _trading_radar_thesenregister_spaetvalidierung(
+                text, thesis_register_path, thesis_register_before_digest,
+                register_result, data_cutoff=report_cutoff,
+            )
         )
+        validation_errors.extend(thesis_recovery_findings)
+        print(
+            "TRADING_RADAR_THESENREGISTER="
+            + str(register_result.get("comparison_status", "NICHT_NACHWEISBAR"))
+            + (" | SPAETVALIDIERUNG_PASS" if thesis_recovered else "")
+        )
+
         vorheriger_vorbericht_pfad = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
         vorheriger_vorbericht_text = (
             _lese_validen_trading_radar_vorbericht(vorheriger_vorbericht_pfad)
@@ -24160,10 +24234,6 @@ def speichere_ergebnis(text, eingabedateien=None):
         print(
             "TRADING_RADAR_VORBERICHT_DELTA_NORMALISIERUNG="
             + ("APPLIED" if text != delta_before_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
-        )
-        validation_errors.extend(
-            "Vorbericht-Gate: " + finding
-            for finding in _pruefe_trading_radar_vorberichtsausgabe(text, vorheriger_vorbericht_text)
         )
         # Final pure event-record deduplication runs after all model/entity and
         # report normalizations. It preserves an existing verified record and
@@ -24184,6 +24254,35 @@ def speichere_ergebnis(text, eingabedateien=None):
                 "Finale Szenario-Synchronisierung nicht ausführbar: "
                 f"{type(final_scenario_exc).__name__}: {final_scenario_exc}"
             )
+        # Scenario regeneration and event cleanup can rewrite section 1 after
+        # the earlier predecessor pass. Canonicalize the delta list again on the
+        # exact final text, then validate it once; stale pre-normalization
+        # findings must never survive a later deterministic repair.
+        try:
+            text = _trading_radar_vorbericht_status_ergänzen(
+                text,
+                "VERIFIZIERT" if vorheriger_vorbericht_text is not None else "NICHT VERIFIZIERBAR",
+            )
+            delta_before_final_normalization = text
+            text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+                text, vorheriger_vorbericht_text
+            )
+            print(
+                "TRADING_RADAR_VORBERICHT_DELTA_FINAL_RECHECK="
+                + ("APPLIED" if text != delta_before_final_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
+            )
+        except Exception as predecessor_exc:
+            validation_errors.append(
+                "Finale Vorbericht-Normalisierung fehlgeschlagen: "
+                f"{type(predecessor_exc).__name__}: {predecessor_exc}"
+            )
+        validation_errors.extend(
+            "Vorbericht-Gate: " + finding
+            for finding in _pruefe_trading_radar_vorberichtsausgabe(
+                text, vorheriger_vorbericht_text
+            )
+        )
+
         # Re-run the authoritative report gate on the exact final text after
         # scenario, identity, event, and predecessor-delta normalization.
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
