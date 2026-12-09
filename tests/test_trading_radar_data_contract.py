@@ -590,15 +590,27 @@ class TradingRadarDataContractTests(unittest.TestCase):
         self.assertIsNone(merged)
         self.assertEqual(missing, ["2. Thesen-Update"])
 
-    def test_report_gate_gets_temporary_status_marker_before_final_status_is_written(self):
-        # speichere_ergebnis removes model-provided status markers and calculates
-        # its own status after validation. The validator requires exactly one
-        # marker, so the pre-write validation needs a temporary FINAL marker.
+    def test_report_gate_runs_on_final_normalized_text_before_final_status_is_written(self):
+        # The authoritative gate must validate the exact report after all
+        # scenario, identity, event, and predecessor-delta normalization.
+        # Its temporary FINAL marker is only an input contract for the gate;
+        # the persisted status is decided from the resulting findings.
         self.assertIn(
-            'report_gate_input = text.rstrip() + "\\nTRADING_RADAR_FACHLICH_FINAL=FINAL\\n"',
+            'final_report_gate_input = text.rstrip() + "\\nTRADING_RADAR_FACHLICH_FINAL=FINAL\\n"',
             self.radar_source,
         )
-        self.assertIn("validate_trading_radar_report(report_gate_input)", self.radar_source)
+        self.assertIn(
+            "final_report_gate_findings = validate_trading_radar_report(\n"
+            "                final_report_gate_input\n"
+            "            )",
+            self.radar_source,
+        )
+        self.assertNotIn("validate_trading_radar_report(report_gate_input)", self.radar_source)
+        predecessor_gate = self.radar_source.index(
+            "for finding in _pruefe_trading_radar_vorberichtsausgabe("
+        )
+        final_report_gate = self.radar_source.index("final_report_gate_input = text.rstrip()")
+        self.assertLess(predecessor_gate, final_report_gate)
 
     def test_finality_findings_are_written_to_github_log(self):
         self.assertIn("TRADING_RADAR_FINALITY_FINDINGS_COUNT=", self.radar_source)
