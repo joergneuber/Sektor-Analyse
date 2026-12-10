@@ -399,12 +399,221 @@ def _trading_radar_validate_event_period_provenance(report_text: str) -> list[st
     return errors
 
 
+
+
+def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
+    """Check current executive and early section-4 summaries against live evidence."""
+    sections = _trading_radar_report_sections(report_text)
+    executive = sections.get(1, "")
+    if executive.startswith("\r\n"):
+        executive = executive[2:]
+    elif executive.startswith("\n") or executive.startswith("\r"):
+        executive = executive[1:]
+    asset = sections.get(4, "")
+    if not executive or not asset:
+        return []
+    errors = []
+
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        executive,
+    )
+    matrix_match = re.search(
+        r"(?ims)^Relative-Stärke-Matrix\s*\(adjusted close;.*\Z",
+        asset,
+    )
+    if not snapshot_match or not matrix_match:
+        return errors
+    snapshot = snapshot_match.group(1)
+    matrix = matrix_match.group(0)
+
+    index_match = re.search(
+        r"(?im)^\s*-\s*Index S&P 500 \(\^GSPC\):\s*letzter Schluss\s*"
+        r"(?P<close>[0-9]+(?:[.,][0-9]+)?)\s*;\s*1M\s*"
+        r"[+-]?[0-9]+(?:[.,][0-9]+)?%\s*;\s*3M\s*"
+        r"(?P<three>[+-]?[0-9]+(?:[.,][0-9]+)?)%",
+        snapshot,
+    )
+    if index_match:
+        expected_close = float(index_match.group("close").replace(",", "."))
+        expected_three = float(index_match.group("three").replace(",", "."))
+        for line in executive.splitlines():
+            if not re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", line):
+                continue
+            close_match = re.search(
+                r"(?i)\bbei\s+([0-9]+(?:[.,][0-9]+)?)\s+Punkten",
+                line,
+            )
+            if close_match and abs(float(close_match.group(1).replace(",", ".")) - expected_close) > 0.005:
+                errors.append(
+                    "Berichtskonsistenz: S&P-500-Schlussstand in der Executive Summary "
+                    f"weicht vom Live-Snapshot ab ({close_match.group(1)} statt {expected_close:.2f})."
+                )
+            performance_match = re.search(
+                r"(?i)3M[- ]Performance(?:\s+von)?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                line,
+            )
+            if performance_match and abs(float(performance_match.group(1).replace(",", ".")) - expected_three) > 0.005:
+                errors.append(
+                    "Berichtskonsistenz: S&P-500-3M-Performance in der Executive Summary "
+                    f"weicht vom Live-Snapshot ab ({performance_match.group(1)} statt {expected_three:+.2f}%)."
+                )
+
+    sector_rows = {}
+    row_pattern = re.compile(
+        r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
+        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+        r";\s*3M\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+    )
+    for match in row_pattern.finditer(matrix):
+        sector_rows[match.group("ticker").upper()] = float(match.group("value").replace(",", "."))
+
+    current_start = re.search(r"(?im)^\s*Stärkste Belege\s*:", executive)
+    if current_start:
+        current_text = executive[current_start.start():]
+        summary_lines = [
+            line for line in current_text.splitlines()
+            if re.match(r"(?i)^\s*(?:Stärkste Belege|Wichtigste Gegenbelege)\s*:", line)
+        ]
+        for line in summary_lines:
+            if not re.search(r"(?i)\b3M\b", line):
+                continue
+            for ticker, expected in sector_rows.items():
+                ticker_matches = list(re.finditer(rf"(?i)\b{re.escape(ticker)}\b", line))
+                if not ticker_matches:
+                    continue
+                ticker_match = ticker_matches[-1]
+                suffix = line[ticker_match.end():]
+                value_match = re.search(
+                    r"(?i)\b3M(?:[- ]Relative[- ]Stärke)?\b[^0-9+\-]*"
+                    r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                    suffix,
+                )
+                if value_match is None:
+                    value_match = re.search(
+                        r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                        suffix,
+                    )
+                if value_match:
+                    actual = float(value_match.group("value").replace(",", "."))
+                    if abs(actual - expected) > 0.005:
+                        errors.append(
+                            "Berichtskonsistenz: Executive-3M-Relative-Stärke "
+                            f"für {ticker} weicht von der gemeinsamen Matrix ab "
+                            f"({actual:+.2f}% statt {expected:+.2f}%)."
+                        )
+
+    # The model-authored early winners/losers/divergence summary must match
+    # the deterministic summary emitted from the same complete matrix.
+    prefix = asset[:matrix_match.start()]
+    for label in ("Gewinner", "Verlierer", "Divergenz"):
+        early = re.search(rf"(?im)^\s*{label}\s*:\s*([^\r\n]+)$", prefix)
+        canonical = re.search(rf"(?im)^\s*{label}\s*:\s*([^\r\n]+)$", matrix)
+        if early and canonical and early.group(1).strip() != canonical.group(1).strip():
+            errors.append(
+                f"Berichtskonsistenz: frühe {label}-Zusammenfassung weicht "
+                "von der deterministischen Relative-Stärke-Matrix ab."
+            )
+
+    # A Treasury figure in a narrative asset-class row is not a source record.
+    # Do not let a bare number masquerade as an independently sourced quote.
+    for line in asset.splitlines():
+        if re.search(
+            r"(?i)\b10Y\s+Treasury\b(?:\s*\([^)]*\))?\s*(?:bei|:|=)\s*"
+            r"[+-]?[0-9]+(?:[.,][0-9]+)?\s*%",
+            line,
+        ):
+            has_source = bool(re.search(r"(?i)\bQuelle\s*:", line))
+            has_date = bool(re.search(r"(?i)\b(?:Datenstand|Datenstichtag)\s*[:=]?\s*20\d{2}-\d{2}-\d{2}\b", line))
+            if not (has_source and has_date):
+                errors.append(
+                    "Berichtskonsistenz: unprovenanzierter 10Y-Treasury-Zahlenwert "
+                    "im Assetklassen-Narrativ; Messwert nur aus der quellengebundenen Beobachtung in Abschnitt 1 verwenden."
+                )
+    return errors
+
+
+def _trading_radar_unprovenanzierte_treasury_narrative_sperren(text):
+    """Remove unsupported standalone 10Y Treasury numbers from asset prose."""
+    if not isinstance(text, str) or not text:
+        return text
+    section = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?4\s*[.·]\s*Assetklassenvergleich[^\r\n]*\r?$",
+        text,
+    )
+    if not section:
+        return text
+    tail = text[section.end():]
+    next_section = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?$",
+        tail,
+    )
+    if not next_section:
+        return text
+    end = section.end() + next_section.start()
+    body = text[section.end():end]
+    updated = []
+    for line in body.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        content = line[:-len(ending)] if ending else line
+        if (
+            re.search(r"(?i)\b10Y\s+Treasury\b", content)
+            and re.search(r"(?<!\w)[+-]?[0-9]+(?:[.,][0-9]+)?\s*%", content)
+            and not (
+                re.search(r"(?i)\bQuelle\s*:", content)
+                and re.search(r"(?i)\b(?:Datenstand|Datenstichtag)\s*[:=]?\s*20\d{2}-\d{2}-\d{2}\b", content)
+            )
+        ):
+            content = re.sub(
+                r"(?i)\b10Y\s+Treasury\s+bei\s+[+-]?[0-9]+(?:[.,][0-9]+)?\s*%",
+                "10Y Treasury (quellengebundener Messwert siehe Abschnitt 1)",
+                content,
+                count=1,
+            )
+        updated.append(content + ending)
+    text = text[:section.end()] + "".join(updated) + text[end:]
+
+    # The change log and appendix may repeat the same unresolved US10Y values
+    # without carrying observation-level provenance. Preserve the open conflict,
+    # but do not publish those bare numbers as current measurements.
+    rewritten = []
+    for line in text.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        content = line[:-len(ending)] if ending else line
+        if (
+            re.search(r"(?i)\bUS10Y_NOMINAL\b", content)
+            and re.search(r"(?<!\w)[+-]?[0-9]+(?:[.,][0-9]+)?\s*%", content)
+            and not all(re.search(rf"(?i)\b{field}\s*:", content) for field in (
+                "Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung"
+            ))
+            and not re.search(r"(?i)Zinsen/Renditen\s*:", content)
+        ):
+            prefix = re.match(r"^(.*?\bUS10Y_NOMINAL\b).*?$", content, re.I)
+            if prefix:
+                content = (
+                    prefix.group(1)
+                    + ": offener Quellenkonflikt; keine numerische Änderung ohne "
+                    "eindeutige Einzelprovenienz freigegeben."
+                )
+        content = re.sub(
+            r"(?i)US10Y Treasury\s+[+-]?[0-9]+(?:[.,][0-9]+)?\s*%"
+            r".*?\bvia FRED\s+vs\.\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*%"
+            r"\s+via Yahoo Live",
+            "US10Y Treasury: offener Quellenkonflikt; Einzelwerte nicht eindeutig quellengebunden",
+            content,
+        )
+        rewritten.append(content + ending)
+    return "".join(rewritten)
+
+
 def _trading_radar_validate_report_consistency(report_text: str) -> list[str]:
     """Run all additional report-level consistency checks."""
     return (
         _trading_radar_validate_precious_metal_futures_consistency(report_text)
         + _trading_radar_validate_current_breadth_consistency(report_text)
         + _trading_radar_validate_event_period_provenance(report_text)
+        + _trading_radar_validate_market_summary_snapshot_consistency(report_text)
     )
 
 
@@ -2679,7 +2888,9 @@ def _trading_radar_delta_metric_display(key, value):
         "US10Y_NOMINAL", "US10Y_TIPS_REAL_YIELD", "US2Y_TREASURY",
         "FED_FUNDS_EFFECTIVE_RATE",
     }:
-        return f"{value:.4f} %"
+        # Official FRED/Treasury rate observations are published to 0.01
+        # percentage-point precision. Do not manufacture four decimal places.
+        return f"{value:.2f} %"
     if key == "CME_FEDWATCH_PROBABILITY":
         return f"{value:.2f} %"
     if key in {"CPI_INDEX", "CORE_CPI_INDEX"}:
@@ -2768,7 +2979,9 @@ def _trading_radar_delta_evidence_value(key, value):
         return f"{float(value):+.2f} %"
     if key == "MARKET_BREADTH_SMA50":
         return f"{int(round(float(value)))} / 11"
-    if key in {"US10Y_NOMINAL", "CPI_INDEX", "CORE_CPI_INDEX"}:
+    if key == "US10Y_NOMINAL":
+        return f"{float(value):.2f}"
+    if key in {"CPI_INDEX", "CORE_CPI_INDEX"}:
         return f"{float(value):.4f}"
     if key == "VIX_INDEX":
         return f"{float(value):.2f}"
@@ -20540,6 +20753,219 @@ def _trading_radar_marktrotation_zu_kandidaten(text):
     return text[:section.start()] + replacement + text[section.end():]
 
 
+
+def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
+    """Synchronize current executive prose with the deterministic live snapshot/matrix.
+
+    Only current summary claims are rewritten. Historical delta text and source
+    observations remain untouched. The snapshot and section-4 matrix are the
+    sole authorities; missing source values cause a no-op (the validation gate
+    then remains responsible for blocking incomplete reports).
+    """
+    if not isinstance(text, str) or not text:
+        return text
+
+    sections = _trading_radar_report_sections(text)
+    executive = sections.get(1, "")
+    if executive.startswith("\r\n"):
+        executive = executive[2:]
+    elif executive.startswith("\n") or executive.startswith("\r"):
+        executive = executive[1:]
+    asset = sections.get(4, "")
+    if not executive or not asset:
+        return text
+
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        executive,
+    )
+    if not snapshot_match:
+        return text
+    snapshot = snapshot_match.group(1)
+
+    index_match = re.search(
+        r"(?im)^\s*-\s*Index S&P 500 \(\^GSPC\):\s*letzter Schluss\s*"
+        r"(?P<close>[0-9]+(?:[.,][0-9]+)?)\s*;\s*1M\s*"
+        r"(?P<one>[+-]?[0-9]+(?:[.,][0-9]+)?%)\s*;\s*3M\s*"
+        r"(?P<three>[+-]?[0-9]+(?:[.,][0-9]+)?%)",
+        snapshot,
+    )
+    breadth_match = re.search(
+        r"(?i)\bSMA50:\s*(?P<above>\d+)\s*/\s*(?P<valid>\d+)\s+von\s+11\s+ETFs\b",
+        snapshot,
+    )
+    matrix_match = re.search(
+        r"(?ims)^Relative-Stärke-Matrix\s*\(adjusted close;.*\Z",
+        asset,
+    )
+    if not matrix_match:
+        return text
+    matrix_block = matrix_match.group(0)
+
+    sector_values = {}
+    row_pattern = re.compile(
+        r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
+        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+        r";\s*3M\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+    )
+    for row in row_pattern.finditer(matrix_block):
+        sector_values[row.group("ticker").upper()] = {
+            "label": row.group("label").strip(),
+            "value": row.group("value"),
+        }
+
+    # The canonical matrix owns its own winner/loser/divergence summary.
+    canonical_summaries = {}
+    for key in ("Gewinner", "Verlierer", "Divergenz"):
+        match = re.search(rf"(?im)^\s*{key}\s*:\s*([^\r\n]+)$", matrix_block)
+        if match:
+            canonical_summaries[key] = f"{key}: {match.group(1).strip()}"
+
+    # Bind every current S&P 500 close/performance claim (including the
+    # current "NEU" delta row) to the exact Yahoo observation in the snapshot.
+    if index_match:
+        updated = []
+        for original in executive.splitlines(keepends=True):
+            content = original.rstrip("\r\n")
+            ending = original[len(content):]
+            if re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", content):
+                content = re.sub(
+                    r"(?i)(S&P 500 Index\s*\(\^GSPC\)[^\r\n]*?\bbei\s+)"
+                    r"[0-9]+(?:[.,][0-9]+)?",
+                    lambda m: m.group(1) + index_match.group("close"),
+                    content,
+                )
+                content = re.sub(
+                    r"(?i)(3M[- ]Performance(?:\s+von)?\s*)"
+                    r"[+-]?[0-9]+(?:[.,][0-9]+)?\s*%",
+                    lambda m: m.group(1) + index_match.group("three"),
+                    content,
+                )
+            updated.append(content + ending)
+        executive = "".join(updated)
+
+    # Sector-relative-strength prose is synchronized only after the current
+    # evidence section begins; predecessor delta/history is deliberately kept.
+    executive_start = re.search(r"(?im)^\s*Stärkste Belege\s*:", executive)
+    if executive_start:
+        current_lines = executive[executive_start.start():].splitlines(keepends=True)
+        updated_lines = []
+        for original in current_lines:
+            content = original.rstrip("\r\n")
+            ending = original[len(content):]
+            if not re.match(r"(?i)^\s*(?:Stärkste Belege|Wichtigste Gegenbelege)\s*:", content):
+                updated_lines.append(content + ending)
+                continue
+            # Bind sector claims in the current executive prose to the matrix.
+            for ticker, data in sector_values.items():
+                if not re.search(rf"(?i)\b{re.escape(ticker)}\b", content):
+                    continue
+                ticker_pos = re.search(rf"(?i)\b{re.escape(ticker)}\b", content)
+                suffix = content[ticker_pos.end():]
+                three_m = re.search(
+                    r"(?i)\b3M(?:[- ]Relative[- ]Stärke)?\b[^0-9+\-]*"
+                    r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                    suffix,
+                )
+                if three_m is None and re.search(r"(?i)\b3M\b", content):
+                    three_m = re.search(
+                        r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                        suffix,
+                    )
+                if three_m:
+                    start = ticker_pos.end() + three_m.start("value")
+                    end = ticker_pos.end() + three_m.end("value")
+                    content = content[:start] + data["value"] + content[end:]
+            # The dated legacy breadth proxy is a current summary claim, not a
+            # historical series. Rebind it to the same snapshot and matrix date.
+            if breadth_match and re.search(r"(?i)Marktbreite-Proxy\s+SMA50", content):
+                cutoff = re.search(
+                    r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+                    matrix_block,
+                )
+                if cutoff:
+                    content = re.sub(
+                        r"(?i)(Marktbreite-Proxy\s+SMA50\s+bei\s+)\d+\s*/\s*\d+",
+                        lambda m: m.group(1) + f"{breadth_match.group('above')}/{breadth_match.group('valid')}",
+                        content,
+                    )
+                    content = re.sub(
+                        r"(?i)(Datenstand\s+)\d{4}-\d{2}-\d{2}",
+                        lambda m: m.group(1) + cutoff.group(1),
+                        content,
+                    )
+            updated_lines.append(content + ending)
+        executive = executive[:executive_start.start()] + "".join(updated_lines)
+
+    # Breadth is a current summary metric regardless of its position relative
+    # to the evidence prose; bind every explicit proxy line to the snapshot.
+    if breadth_match:
+        cutoff = re.search(
+            r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+            matrix_block,
+        )
+        if cutoff:
+            updated = []
+            for original in executive.splitlines(keepends=True):
+                content = original.rstrip("\r\n")
+                ending = original[len(content):]
+                if re.search(r"(?i)Marktbreite-Proxy\s+SMA50", content):
+                    content = re.sub(
+                        r"(?i)(Marktbreite-Proxy\s+SMA50\s+bei\s+)\d+\s*/\s*\d+",
+                        lambda m: m.group(1) + f"{breadth_match.group('above')}/{breadth_match.group('valid')}",
+                        content,
+                    )
+                    content = re.sub(
+                        r"(?i)(Datenstand\s+)\d{4}-\d{2}-\d{2}",
+                        lambda m: m.group(1) + cutoff.group(1),
+                        content,
+                    )
+                updated.append(content + ending)
+            executive = "".join(updated)
+
+    # Rebuild section 1 into the original report without disturbing other sections.
+    section1_match = re.search(
+        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
+        text,
+    )
+    if section1_match:
+        text = (
+            text[:section1_match.start("body")]
+            + executive
+            + text[section1_match.end("body"):]
+        )
+
+    # Replace the model-authored early summary with the canonical matrix
+    # summaries. The later matrix lines themselves are left unchanged.
+    section4_match = re.search(
+        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?4[.)·][ \t]*Assetklassenvergleich[^\r\n]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?5[.)·][ \t]*Technische Kandidaten\b)",
+        text,
+    )
+    if section4_match and canonical_summaries:
+        body = section4_match.group("body")
+        matrix_start = re.search(r"(?im)^Relative-Stärke-Matrix\s*\(adjusted close;", body)
+        if matrix_start:
+            prefix = body[:matrix_start.start()]
+            suffix = body[matrix_start.start():]
+            for key, canonical in canonical_summaries.items():
+                prefix = re.sub(
+                    rf"(?im)^\s*{key}\s*:\s*[^\r\n]*$",
+                    canonical,
+                    prefix,
+                    count=1,
+                )
+            body = prefix + suffix
+            text = (
+                text[:section4_match.start("body")]
+                + body
+                + text[section4_match.end("body"):]
+            )
+    return text
+
+
 def _trading_radar_lesefassung_komprimieren(text):
     """Remove machine-heavy appendix payloads after all validation has run."""
     if not isinstance(text, str) or not text:
@@ -22530,6 +22956,75 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
 
     def enrich_multiple_us10y_observations(line):
         """Value-bind missing local fields before deciding a multi-value row is ambiguous."""
+        # Gemini can repeat an unverified, differently rounded "Live-Wert"
+        # beside the independently sourced Yahoo ^TNX close and a claimed FRED
+        # DGS10 value. The unprovenanced 5.0040 live echo is never a separate
+        # observation. Keep the report-claimed FRED number only as explicitly
+        # unverified text when its original macro record is unavailable; it may
+        # become a source-bound observation only when the exact numeric value is
+        # matched to complete nominal-DGS10 metadata in the loaded macro file.
+        # Never borrow Yahoo provenance, infer a date, or pass M-07 on a series
+        # name alone. Missing/ambiguous FRED metadata must remain a gate failure.
+        yahoo_match = re.search(
+            r"(?i)US-10J-Rendite\s*\(\s*\^TNX\s*\)\s*:\s*"
+            r"(?P<value>[+-]?\d+(?:[,.]\d+)?)\s*%",
+            line,
+        )
+        yahoo_is_complete = False
+        if yahoo_match:
+            yahoo_annotation = _local_parenthesized_annotation(line, yahoo_match.end())
+            yahoo_fields = fields(yahoo_annotation[2]) if yahoo_annotation else {}
+            required_fields = ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+            yahoo_is_complete = (
+                all(not is_missing(yahoo_fields.get(key)) for key in required_fields)
+                and yahoo_fields.get("Einheit", "").strip() == "%"
+                and bool(re.search(r"(?i)Yahoo\s+Finance\s*\(\s*\^TNX\s*\)",
+                                   str(yahoo_fields.get("Quelle") or "")))
+            )
+        if yahoo_is_complete:
+            ghost = re.compile(
+                r"(?i)(?:;\s*)?US\s+10Y\s+Treasury\s*\(\s*US10Y_NOMINAL\s*\)\s+bei\s*"
+                r"(?P<ghost_value>[+-]?\d+(?:[,.]\d+)?)\s*%\s*"
+                r"\((?P<ghost_provenance>[^()]*)\)\s*\(\s*Live-Wert\s*\)\s*bzw\.\s*"
+                r"(?P<fred_value>[+-]?\d+(?:[,.]\d+)?)\s*%\s*"
+                r"\(\s*Makro-Wert\s*,\s*FRED\s+DGS10\s*\)"
+            )
+            ghost_match = ghost.search(line)
+            if ghost_match:
+                ghost_fields = fields(ghost_match.group("ghost_provenance"))
+                ghost_is_unprovenanced = all(
+                    is_missing(ghost_fields.get(key))
+                    for key in ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+                )
+                fred_raw = ghost_match.group("fred_value").replace(",", ".")
+                fred_decimals = len(fred_raw.split(".", 1)[1]) if "." in fred_raw else 0
+                try:
+                    fred_metadata = source_metadata_for(float(fred_raw), fred_decimals)
+                except (TypeError, ValueError, OverflowError):
+                    fred_metadata = {}
+                fred_complete = (
+                    _is_valid_nominal_us10y_macro_source(fred_metadata)
+                    and all(not is_missing(fred_metadata.get(key)) for key in
+                            ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung"))
+                    and fred_metadata.get("Einheit", "").strip() == "%"
+                    and re.search(r"(?i)\bFRED\b.*\bDGS10\b", str(fred_metadata.get("Quelle") or ""))
+                )
+                if ghost_is_unprovenanced:
+                    fred_display_value = f"{float(fred_raw):.2f}"
+                    if fred_complete:
+                        replacement = (
+                            "; US 10Y Treasury: "
+                            f"{fred_display_value}% ({_format_local_provenance(fred_metadata)})"
+                        )
+                    else:
+                        replacement = (
+                            "; US 10Y Treasury (US10Y_NOMINAL): "
+                            f"{fred_display_value}% "
+                            "(im Bericht genannter FRED-DGS10-Wert; "
+                            "Original-Makro-Provenienz nicht verfügbar – nicht freigegeben)"
+                        )
+                    line = line[:ghost_match.start()] + replacement + line[ghost_match.end():]
+
         matches = production_us10y_matches(line)
         if len(matches) < 2:
             return line
@@ -22999,7 +23494,7 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                     if complete_macro:
                         fred_field = (
                             f"US 10Y Treasury (FRED DGS10; Status={matched_metadata.get('Status', 'UNBEKANNT')}): "
-                            f"{matched_macro_value:.4f}% ("
+                            f"{matched_macro_value:.2f}% ("
                             + _format_local_provenance(matched_metadata) + ")"
                             + (f" | Quelldatei: {source_file}" if source_file else "")
                         )
@@ -23018,7 +23513,7 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                     else:
                         missing_fields = [key for key in required_macro if is_missing(matched_metadata.get(key))]
                         macro_note = (
-                            f"- Makro-Cache DGS10 (FRED-Serie): {matched_macro_value:.4f}% "
+                            f"- Makro-Cache DGS10 (FRED-Serie): {matched_macro_value:.2f}% "
                             f"(Datenstichtag: {matched_metadata.get('Datenstichtag', 'NICHT VERFÜGBAR')}; "
                             f"Status: {matched_metadata.get('Status', 'UNBEKANNT')}; "
                             f"fehlende Provenienzfelder: {', '.join(missing_fields) or 'Einheit'}; "
@@ -24059,6 +24554,8 @@ def speichere_ergebnis(text, eingabedateien=None):
             text, market_snapshot_findings = append_live_market_snapshot(text)
             validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
             text = normalize_market_first_report_structure(text)
+            text = _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
+            text = _trading_radar_unprovenanzierte_treasury_narrative_sperren(text)
             text = _trading_radar_szenarien_ergänzen(text)
             # Scenario text is finalized only after the live snapshot exists.
             # Bind its breadth to that unique authoritative SMA50 observation.

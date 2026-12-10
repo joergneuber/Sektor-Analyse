@@ -2270,7 +2270,12 @@ def fred_snapshot(name, series_id):
             # cache fallback rejects H.15 because its old HTML parser did not
             # preserve an actual observation date.
             source_label = f"Legacy Federal Reserve Board H.15 DGS10 cache ({source_label})"
-    base = f"{name}: {_fmt(value,4)} | Datenstand={date} | STATUS={status} | SOURCE={source_label}"
+    rate_series_ids = {
+        "DFF", "DFEDTARU", "DFEDTARL", "ECBDFR",
+        "DFII10", "DGS2", "DGS5", "DGS10", "DGS30",
+    }
+    display_decimals = 2 if series_id in rate_series_ids else 4
+    base = f"{name}: {_fmt(value,display_decimals)} | Datenstand={date} | STATUS={status} | SOURCE={source_label}"
     if name == "US 10Y Treasury":
         # saved_at is written atomically with the FRED cache entry after the
         # actual source request. A missing timestamp remains unavailable;
@@ -3579,7 +3584,7 @@ def fed_expectation_snapshot(today):
     return [
         f"FED-MARKTERWARTUNG: FOMC={meeting.isoformat()} | STATUS=CALCULATED | {move_text}",
         f"Implizierter EFFR-Start={start:.4f}% | Implizierter EFFR-Ende={end:.4f}% | Erwartete EFFR-Aenderung={delta:+.4f} Prozentpunkte | Erwartete 25bp-Schritte={expected_moves:+.4f}",
-        f"Aktueller Fed-Zielkorridor: Untergrenze={_fmt(lower,4)}% | Obergrenze={_fmt(upper,4)}% | STATUS={'REAL' if lower is not None and upper is not None else 'UNAVAILABLE'}",
+        f"Aktueller Fed-Zielkorridor: Untergrenze={_fmt(lower,2)}% | Obergrenze={_fmt(upper,2)}% | STATUS={'REAL' if lower is not None and upper is not None else 'UNAVAILABLE'}",
         f"Reale Futures: {', '.join(f'{_month_contract(y,m)}={prices[(y,m)]:.4f}' for y,m in required)} | SOURCE={FED_FUTURES_PUBLIC_URL}",
         "Berechnungsmethodik: CME-publizierte FedWatch-Methodik (monatlicher ZQ-Preis = 100 - durchschnittlich erwarteter EFFR; Nicht-FOMC-Ankermonat zur Start-/Endsatz-Rekonstruktion).",
         "WICHTIG: Die Wahrscheinlichkeiten sind CALCULATED aus realen Futurespreisen; sie sind keine geschaetzten Marktdatenwerte.",
@@ -6348,19 +6353,19 @@ def bond_market_snapshot(lines):
     for n in names:
         line = _line_for(lines, n)
         data_date = re.search(r"(?:Datenstand|Datenmonat)=([^|]+)", line)
-        out.append(f"{n}: {('NICHT VERFUEGBAR' if vals[n] is None else _fmt(vals[n],4))} | Datenstand={data_date.group(1).strip() if data_date else 'NICHT VERFUEGBAR'} | STATUS={'REAL' if vals[n] is not None else 'UNAVAILABLE'}")
+        out.append(f"{n}: {('NICHT VERFUEGBAR' if vals[n] is None else _fmt(vals[n],2))} | Datenstand={data_date.group(1).strip() if data_date else 'NICHT VERFUEGBAR'} | STATUS={'REAL' if vals[n] is not None else 'UNAVAILABLE'}")
     y2, y5, y10, y30, real10 = (vals[n] for n in names)
     if y2 is not None and y10 is not None:
-        out.append(f"2Y-10Y Spread: {_fmt(y10-y2,4)} | STATUS=CALCULATED")
+        out.append(f"2Y-10Y Spread: {_fmt(y10-y2,2)} | STATUS=CALCULATED")
     else: out.append("2Y-10Y Spread: NICHT VERFUEGBAR | STATUS=UNAVAILABLE")
     if y5 is not None and y10 is not None:
-        out.append(f"5Y-10Y Spread: {_fmt(y10-y5,4)} | STATUS=CALCULATED")
+        out.append(f"5Y-10Y Spread: {_fmt(y10-y5,2)} | STATUS=CALCULATED")
     else: out.append("5Y-10Y Spread: NICHT VERFUEGBAR | STATUS=UNAVAILABLE")
     if y10 is not None and y30 is not None:
-        out.append(f"10Y-30Y Spread: {_fmt(y30-y10,4)} | STATUS=CALCULATED")
+        out.append(f"10Y-30Y Spread: {_fmt(y30-y10,2)} | STATUS=CALCULATED")
     else: out.append("10Y-30Y Spread: NICHT VERFUEGBAR | STATUS=UNAVAILABLE")
     if y10 is not None and real10 is not None:
-        out.append(f"10Y Nominal-Real Differenz: {_fmt(y10-real10,4)} | STATUS=CALCULATED")
+        out.append(f"10Y Nominal-Real Differenz: {_fmt(y10-real10,2)} | STATUS=CALCULATED")
     else: out.append("10Y Nominal-Real Differenz: NICHT VERFUEGBAR | STATUS=UNAVAILABLE")
     return out
 

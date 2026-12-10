@@ -2693,31 +2693,44 @@ def _fomc_cutoff_date(report_text: str, event_kind: str, *, today=None) -> date:
             fallback = datetime.now(new_york).date()
     else:
         fallback = datetime.now(new_york).date()
-    cutoff_match = re.search(
-        r"(?i)(?:Datenstand|Cutoff)[^\n]*?(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)",
-        str(report_text or ""),
+    # A report can contain many historical date-only "Datenstand" labels.
+    # Prefer the newest full timestamp (normally the live snapshot timestamp)
+    # instead of the first date-only mention, which may be an older proxy.
+    cutoff_pattern = re.compile(
+        r"(?i)(?:Datenstand|Cutoff)[^\n]*?(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?)"
     )
-    if not cutoff_match:
-        return fallback
-    cutoff_value = cutoff_match.group(1)
-    try:
-        if "T" in cutoff_value:
-            cutoff_dt = datetime.fromisoformat(cutoff_value.replace("Z", "+00:00"))
-            if cutoff_dt.tzinfo is None:
-                cutoff_dt = cutoff_dt.replace(tzinfo=timezone.utc)
-            cutoff_local = cutoff_dt.astimezone(ZoneInfo("America/New_York"))
-            cutoff = cutoff_local.date()
-            scheduled_time = (
-                datetime_time(14, 30)
-                if str(event_kind).upper() == "PRESS_CONFERENCE"
-                else datetime_time(14, 0)
-            )
-            if cutoff_local.time().replace(tzinfo=None) >= scheduled_time:
-                cutoff = date.fromordinal(cutoff.toordinal() + 1)
-            return cutoff
-        return date.fromisoformat(cutoff_value)
-    except (ValueError, OverflowError):
-        return fallback
+    timestamp_values = []
+    date_values = []
+    for match in cutoff_pattern.finditer(str(report_text or "")):
+        cutoff_value = match.group(1)
+        try:
+            if "T" in cutoff_value:
+                cutoff_dt = datetime.fromisoformat(cutoff_value.replace("Z", "+00:00"))
+                if cutoff_dt.tzinfo is None:
+                    cutoff_dt = cutoff_dt.replace(tzinfo=timezone.utc)
+                timestamp_values.append(cutoff_dt.astimezone(timezone.utc))
+            else:
+                date_values.append(date.fromisoformat(cutoff_value))
+        except (ValueError, OverflowError):
+            continue
+
+    if timestamp_values:
+        cutoff_dt = max(timestamp_values).astimezone(new_york)
+        cutoff = cutoff_dt.date()
+        scheduled_time = (
+            datetime_time(14, 30)
+            if str(event_kind).upper() == "PRESS_CONFERENCE"
+            else datetime_time(14, 0)
+        )
+        if cutoff_dt.time().replace(tzinfo=None) >= scheduled_time:
+            cutoff = date.fromordinal(cutoff.toordinal() + 1)
+        return cutoff
+    if date_values:
+        # Date-only snapshots cannot establish an intraday event cutoff. Use
+        # the later of their newest date and the local run date to avoid
+        # carrying an already-past event forward as an upcoming appointment.
+        return max(max(date_values), fallback)
+    return fallback
 
 
 def _enrich_fomc_event(
