@@ -267,7 +267,10 @@ Relative Stärke.
     normalized, findings = normalize_event_section(
         report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
     )
-    assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
+    assert any(
+        "FOMC-Minutes/Protokoll nicht über eine eigene offizielle" in item
+        for item in findings
+    ), findings
     assert normalized.count("FOMC-Zinsentscheid") >= 2  # header plus continuation summary
     assert "FOMC-Sitzungsprotokoll" in normalized
     assert "NICHT VERIFIZIERT" in normalized
@@ -338,7 +341,10 @@ Quellen und Datenstände dokumentiert.
     event_normalized, findings = normalize_event_section(
         report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
     )
-    assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
+    assert any(
+        "FOMC-Minutes/Protokoll nicht über eine eigene offizielle" in item
+        for item in findings
+    ), findings
     production_normalizer = _load_production_event_normalizer()
     production_normalized = production_normalizer(event_normalized)
 
@@ -346,8 +352,16 @@ Quellen und Datenstände dokumentiert.
     assert "Wirkung: Höhere Zinsen belasten zinssensitive Sektoren." in production_normalized
     assert production_normalized.count("- Datum: 2026-12-09") == 2
     assert "Datum: NICHT VERFÜGBAR" not in production_normalized
-    assert "Uhrzeit: NICHT VERFÜGBAR" not in production_normalized
     assert "FOMC-Sitzungsprotokoll (Minutes)" in production_normalized
+    decision_record = production_normalized.split(
+        "- Ereignis: FOMC-Zinsentscheid", 1
+    )[1].split("* FOMC-Sitzungsprotokoll (Minutes)", 1)[0]
+    minutes_record = production_normalized.split(
+        "* FOMC-Sitzungsprotokoll (Minutes)", 1
+    )[1].split("4. Assetklassenvergleich", 1)[0]
+    assert "Uhrzeit: 14:00" in decision_record
+    assert "Uhrzeit: NICHT VERFÜGBAR" in minutes_record
+    assert "14:00" not in minutes_record
     assert "Wirkung: Höhere Zinsen belasten zinssensitive Sektoren.\nUhrzeit:" not in production_normalized
 
     # Complete the relevant release path with the actual strict report gate.
@@ -397,7 +411,10 @@ def test_report_gate_keeps_same_day_fomc_decision_and_minutes_as_separate_record
     market_first_text, findings = normalize_event_section(
         report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
     )
-    assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
+    assert any(
+        "FOMC-Minutes/Protokoll nicht über eine eigene offizielle" in item
+        for item in findings
+    ), findings
     production_normalizer = _load_production_event_normalizer()
     normalized = production_normalizer(market_first_text)
     event_section = normalized[

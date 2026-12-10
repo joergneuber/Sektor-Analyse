@@ -305,7 +305,7 @@ Quelle: Federal Reserve, Projektkalender
 Assetklassenvergleich mit nachvollziehbaren Belegen und Gegenargumenten.
 """
     normalized, findings = market.normalize_event_section(
-        report, today=date(2026, 12, 10)
+        report, fomc_requester=requester_for_annual, today=date(2026, 12, 10)
     )
     event = normalized.split("3. Ereignisradar", 1)[1].split(
         "4. Assetklassenvergleich", 1
@@ -313,7 +313,9 @@ Assetklassenvergleich mit nachvollziehbaren Belegen und Gegenargumenten.
     assert "Uhrzeit: NICHT VERFÜGBAR" in event
     assert "14:00" not in event
     assert "Datum: 2027-01-27" in event
-    assert "Projektkalender (nicht live verifiziert" in event
+    assert "Federal Reserve preliminary annual meeting calendar" in event
+    assert "DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT" in event
+    assert "Termin bleibt vorläufig" in event
     blockers, warnings = radar._trading_radar_partition_event_quality_findings(findings)
     assert blockers == []
     assert warnings

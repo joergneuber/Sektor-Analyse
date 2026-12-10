@@ -517,7 +517,8 @@ def test_run1382_mislabelled_tnx_summary_is_rebound_only_to_unique_fred_observat
     assert "US-10J-Rendite (^TNX): 5.02%" in rates
     assert "Quelle: Yahoo Finance (^TNX)" in rates
     assert "Datenstichtag: 2026-12-04" in rates
-    assert "US 10Y Treasury Yield (FRED DGS10 / US10Y_NOMINAL)" in rates
+    assert "US-10J-Rendite (FRED DGS10 / US10Y_NOMINAL)" in rates
+    assert "US 10Y Treasury Yield (^TNX)" not in rates
     assert "5.0800 %" in rates
     assert "Quelle: FRED DGS10" in rates
     assert "Datenstichtag: 2026-12-03" in rates
