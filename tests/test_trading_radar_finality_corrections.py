@@ -307,7 +307,9 @@ def test_fomc_event_clock_report_verifies_decision_and_press_independently():
     assert section.count("Quellenprüfung: LIVE_VERIFIZIERT") == 2
     assert "FOMC_MINUTES" in section
     assert "Quellenprüfung: NICHT VERIFIZIERT" in section
-    assert any("FOMC-Ereignis nicht live" in finding for finding in findings)
+    minutes = section.split("Event-ID: FOMC_MINUTES", 1)[1]
+    assert "14:00" not in minutes
+    assert any("FOMC-Minutes/Protokoll nicht über eine eigene offizielle" in finding for finding in findings)
 
     # A wrong press-conference date must not inherit the decision's valid
     # evidence merely because both records belong to the same FOMC meeting.
@@ -340,7 +342,7 @@ def test_fomc_event_clock_report_verifies_decision_and_press_independently():
     )
     assert unbulleted_normalized.count("Event-ID: FOMC_DECISION") == 1
     assert unbulleted_normalized.count("Event-ID: FOMC_PRESS_CONFERENCE") == 1
-    assert "FOMC-Ereignis nicht live" in " ".join(unbulleted_findings)
+    assert any("FOMC-Minutes/Protokoll" in item for item in unbulleted_findings)
 
 def test_fomc_record_identity_rejects_unknown_explicit_event_id():
     record = """- Ereignis: FOMC Pressekonferenz
@@ -422,7 +424,7 @@ Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
     # this is not a provenance conflict and must collapse to one canonical line.
     assert event_section.count("Quelle: Federal Reserve official calendar") == 1
     assert "FOMC-Datensatz enthält widersprüchliche Quellenangaben" not in findings
-    assert "Ereignis ohne verifizierte Quelle" in findings
+    assert any("FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert" in item for item in findings)
     assert "FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert" in findings
 
 
