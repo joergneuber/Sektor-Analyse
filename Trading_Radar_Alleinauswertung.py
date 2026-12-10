@@ -2979,8 +2979,13 @@ def _trading_radar_delta_evidence_value(key, value):
         return f"{float(value):+.2f} %"
     if key == "MARKET_BREADTH_SMA50":
         return f"{int(round(float(value)))} / 11"
-    if key == "US10Y_NOMINAL":
-        return f"{float(value):.2f}"
+    if key in {
+        "US10Y_NOMINAL", "US10Y_TIPS_REAL_YIELD", "US2Y_TREASURY",
+        "FED_FUNDS_EFFECTIVE_RATE", "CME_FEDWATCH_PROBABILITY",
+    }:
+        # Keep source precision and the percentage unit consistent in both
+        # the current claim and its before/after evidence fragment.
+        return f"{float(value):.2f} %"
     if key in {"CPI_INDEX", "CORE_CPI_INDEX"}:
         return f"{float(value):.4f}"
     if key == "VIX_INDEX":
