@@ -1151,19 +1151,25 @@ def test_m02_m07_run1270_entity_normalized_treasury_observation_is_repaired_end_
         original, macro, {"Makro_Briefing.txt": "/tmp/Makro_Briefing.txt"}
     )
     rates_line = next(line for line in repaired.splitlines() if line.startswith("Zinsen/Renditen:"))
-    assert "(10Y) Treasury 4,98%" in rates_line
+    assert "US-10J-Rendite (FRED DGS10 / US10Y_NOMINAL): 4.98%" in rates_line
     assert "Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations)" in rates_line
     assert "Abrufzeit: 2026-11-02T19:57:03+00:00" in rates_line
     assert "Datenstichtag: 2026-11-02" in rates_line
     assert "Einheit: %" in rates_line
     assert "Verzögerung: 0 Kalendertage" in rates_line
-    assert "Makro-Provenienz: Quelle=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations)" in repaired
+    assert "Makro-Provenienz:" not in repaired
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in repaired
+    assert "QUELLENKONFLIKT: OFFEN" not in repaired
     findings = validate_report(repaired)
     assert not any("M-02: US-10Y-Rendite" in item for item in findings), findings
-    # M-02 keeps the original normalized Treasury wording; M-07 correctly
-    # remains blocked because the conflict row's Live-Wert is only partially
-    # sourced and cannot borrow metadata from the rounded live snapshot.
-    assert any("M-07: Jede abweichende 10Y-Treasury-Beobachtung" in item for item in findings), findings
+    assert not any(
+        item.startswith("M-07:") and (
+            "10Y-Treasury-Beobachtung" in item
+            or "US-10Y" in item
+            or "US 10Y" in item
+        )
+        for item in findings
+    ), findings
 
 
 def test_treasury_provenance_second_pass_replaces_unavailable_placeholders():
@@ -1709,7 +1715,7 @@ def test_m07_provenance_migration_preserves_unrelated_parenthetical_text_byte_fo
     report = "Zinsen/Renditen: US 10Y Treasury bei 4.00% " + unrelated + "."
     result = production._trading_radar_treasury_provenienz_ergänzen(report, macro, {})
     assert unrelated in result, result
-    assert result.index(unrelated) > result.index("US 10Y Treasury bei 4.00%"), result
+    assert result.index(unrelated) > result.index("US-10J-Rendite (FRED DGS10 / US10Y_NOMINAL)"), result
     assert result.count("Kommentar: vorläufig") == 1, result
     _assert_parentheses_are_stack_balanced(result)
 

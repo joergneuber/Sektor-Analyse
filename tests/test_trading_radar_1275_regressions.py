@@ -71,15 +71,18 @@ def test_thesis_trigger_450_is_not_market_observation_and_live_provenance_is_com
         "und signifikante Zinssenkungssignale\n"
     )
     result, _warnings = append_live_market_snapshot(report, fetcher=lambda _symbols: data)
-    paired = [line for line in result.splitlines() if "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in line]
-    assert len(paired) == 1
-    observation = paired[0]
-    assert "Makro-Wert: 4.9800%" in observation
-    assert "Makro-Wert: 4.5000%" not in observation
+    live_observation = next(
+        line for line in result.splitlines()
+        if line.startswith("- US-10J-Rendite (^TNX):")
+    )
+    assert "4.95%" in live_observation
+    assert "4.5000%" not in live_observation
     for field in ("Quelle:", "Abrufzeit:", "Datenstichtag:", "Einheit:", "Verzögerung:"):
-        assert observation.count(field) >= 2
-    assert "Yahoo Finance (^TNX)" in observation
-    assert "Tages-Schlusskurs" in observation
+        assert field in live_observation
+    assert "Yahoo Finance (^TNX)" in live_observation
+    assert "Tages-Schlusskurs" in live_observation
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in result
+    assert "QUELLENKONFLIKT: OFFEN" not in result
 
 
 def test_m07_does_not_borrow_live_provenance_for_macro_observation():

@@ -45,7 +45,7 @@ def test_sector_etf_matrix_uses_readable_german_labels():
     assert "XLV (XLV)" not in result
 
 
-def test_us10y_different_observation_dates_are_reported_as_temporal_and_keep_provenance():
+def test_us10y_different_observation_dates_are_kept_as_inputs_without_publishing_a_pair():
     report = (
         "### 1. Trading-Radar\n"
         "Zinsen/Renditen: US 10Y Treasury bei 4.9800% "
@@ -58,20 +58,22 @@ def test_us10y_different_observation_dates_are_reported_as_temporal_and_keep_pro
     )
     result, findings = append_live_market_snapshot(report, fetcher=lambda _symbols: _market_data())
     assert not findings
-    paired = next(line for line in result.splitlines() if "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" in line)
-    assert "Makro-Wert: 4.9800%" in paired
-    assert "Live-Wert:" in paired
-    assert "Datenstichtag: 2026-10-29" in paired
-    assert "Datenstichtag: 2026-11-03" in paired
-    assert "Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations)" in paired
-    assert "QUELLENKONFLIKT: OFFEN" not in paired
-    records = _us10y_conflict_observation_records(paired)
-    assert [role for role, _value, _record in records] == ["Makro", "Live"]
-    assert all(_treasury_observation_has_complete_provenance(record) for _role, _value, record in records)
+    live_line = next(
+        line for line in result.splitlines()
+        if line.startswith("- US-10J-Rendite (^TNX):")
+    )
+    assert "4.91%" in live_line
+    assert "Datenstichtag: 2026-11-03" in live_line
+    assert "Yahoo Finance (^TNX)" in live_line
+    assert "Abrufzeit:" in live_line and "Einheit: %" in live_line
+    assert "Verzögerung: Tages-Schlusskurs" in live_line
+    assert "US 10Y Treasury bei 4.9800%" in result
+    assert "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" not in result
+    assert "QUELLENKONFLIKT: OFFEN" not in result
 
 
 
-def test_report_gate_accepts_temporal_pair_without_open_conflict_marker():
+def test_report_gate_rejects_separate_temporal_macro_live_pair():
     import importlib.util
     fixture_path = Path(__file__).with_name("test_trading_radar_report_gate.py")
     spec = importlib.util.spec_from_file_location("temporal_report_gate_fixture", fixture_path)
@@ -90,7 +92,10 @@ def test_report_gate_accepts_temporal_pair_without_open_conflict_marker():
     )
     report = report.replace("Dollar/Liquidität/Volatilität:", temporal_line + "\nDollar/Liquidität/Volatilität:", 1)
     errors = validate_report(report)
-    assert not any("M-07:" in item for item in errors), errors
+    assert any(
+        "Separate numerische Makro-/Live-Konfliktzeilen sind nicht zulässig" in item
+        for item in errors
+    ), errors
     assert not any("M-02: US-10Y-Rendite" in item for item in errors), errors
 
 def test_open_positions_are_sorted_by_performance_descending(tmp_path):

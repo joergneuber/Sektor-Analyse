@@ -157,32 +157,36 @@ def test_section_parser_does_not_treat_numbered_list_items_as_section_headings()
     assert "Thesenregistervergleich folgt." not in body
 
 
-def test_report_gate_requires_treasury_conflict_to_be_open_or_reconciled():
+def test_report_gate_requires_one_canonical_treasury_observation():
     gate = load_gate()
     spec = importlib.util.spec_from_file_location("report_fixture_mod", ROOT / "tests/test_trading_radar_report_gate.py")
     fixture_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture_module)
-    report = fixture_module.report_fixture().replace(
+    report = fixture_module.report_fixture()
+
+    # The fixture's single, fully sourced canonical rates row is accepted.
+    assert not any("M-07" in error for error in gate.validate_report(report))
+
+    # Two numeric source rows remain disallowed even if both are complete.
+    report = report.replace(
         "Index S&P 500: 1M +1,0%; 3M +2,0%.",
-        "US 10Y Treasury (Makroquelle): 5,00%.\nUS 10Y Treasury (Livequelle): 4,99%.\nIndex S&P 500: 1M +1,0%; 3M +2,0%.",
+        "US 10Y Treasury (Makroquelle): 5,00% | Quelle: FRED DGS10 | "
+        "Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | "
+        "Einheit: % | Verzögerung: 1 Börsentag.\n"
+        "US 10Y Treasury (Livequelle): 4,99% | Quelle: Yahoo Finance (^TNX) | "
+        "Abrufzeit: 2026-10-30T04:35:10Z | Datenstichtag: 2026-10-29 | "
+        "Einheit: % | Verzögerung: 1 Börsentag.\n"
+        "Index S&P 500: 1M +1,0%; 3M +2,0%.",
     )
     errors = gate.validate_report(report)
-    assert any("M-07" in error for error in errors)
+    assert any("genau eine formale US-10Y-Beobachtung zulässig" in error for error in errors), errors
+
+    # An open-conflict label cannot make the two published observations valid.
     report = report.replace(
-        "US 10Y Treasury (Livequelle): 4,99%.",
-        "US 10Y Treasury (Livequelle): 4,99%.\n"
-        "QUELLENKONFLIKT: OFFEN | 10Y Treasury 5,00% vs. 4,99%; Quellen-/Zeitstempelabgleich ausstehend."
+        "US 10Y Treasury (Livequelle): 4,99% | Quelle: Yahoo Finance (^TNX) | ",
+        "US 10Y Treasury (Livequelle): 4,99% | QUELLENKONFLIKT: OFFEN | Quelle: Yahoo Finance (^TNX) | ",
     )
-    # An open-conflict label is not a substitute for provenance of each source row.
     assert any("M-07" in error for error in gate.validate_report(report))
-    report = report.replace(
-        "US 10Y Treasury (Makroquelle): 5,00%.",
-        "US 10Y Treasury (Makroquelle): 5,00% | Quelle: FRED DGS10 | Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | Einheit: % | Verzögerung: 1 Börsentag."
-    ).replace(
-        "US 10Y Treasury (Livequelle): 4,99%.",
-        "US 10Y Treasury (Livequelle): 4,99% | Quelle: Yahoo Finance ^TNX | Abrufzeit: 2026-10-30T04:35:10Z | Datenstichtag: 2026-10-29 | Einheit: % | Verzögerung: 1 Börsentag."
-    )
-    assert not any("M-07" in error for error in gate.validate_report(report))
 
 
 def test_run_identity_hashes_workflow_configuration():

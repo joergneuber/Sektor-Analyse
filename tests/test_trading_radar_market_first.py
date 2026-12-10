@@ -1267,7 +1267,7 @@ def test_relative_strength_matrix_uses_common_cutoff_and_identical_21_63_day_win
     assert "1M NICHT VERFÜGBAR" not in matrix
 
 
-def test_live_snapshot_labels_distinct_treasury_dates_as_temporal_observations():
+def test_live_snapshot_does_not_publish_a_second_treasury_conflict_record():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
     symbols = [
@@ -1290,10 +1290,13 @@ def test_live_snapshot_labels_distinct_treasury_dates_as_temporal_observations()
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
     assert findings == []
-    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in result
+    assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" not in result
     assert "QUELLENKONFLIKT: OFFEN" not in result
-    assert "Makro-Wert: 5.0000%" in result
-    assert "Live-Wert: 4.9900%" in result
+    assert "Makro-Wert:" not in result
+    assert "Live-Wert:" not in result
+    assert "10-jährige US-Treasury-Rendite: 5,0000%" in result
+    # The snapshot may have no eligible ^TNX close for its risk-session cutoff;
+    # regardless, it must not emit a second Makro/Live numeric conflict row.
 
 
 

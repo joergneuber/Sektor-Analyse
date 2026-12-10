@@ -873,26 +873,58 @@ Performance-Einzelrenditen-SHA256: DIGEST
 
 
 
-def test_m07_allows_repeated_narrative_value_when_each_distinct_treasury_observation_is_sourced():
+def test_m07_rejects_second_formal_us10y_observation_outside_canonical_rates_line():
     report = report_fixture()
     report = report.replace(
+        "Vergleich von Assetklassen und Marktregimen.",
+        "Vergleich von Assetklassen und Marktregimen. "
+        "US-10J-Rendite (^TNX): 4,95% (Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-10-30T20:00:00Z; Datenstichtag: 2026-10-30; "
+        "Einheit: %; Verzögerung: Tages-Schlusskurs).",
+    )
+    errors = gate.validate_report(report)
+    assert any(
+        "genau eine formale US-10Y-Beobachtung zulässig" in error
+        for error in errors
+    ), errors
+
+
+def test_m07_rejects_two_formal_values_in_the_canonical_rates_line():
+    report = report_fixture()
+    old = (
         "Zinsen/Renditen: US 10Y Treasury bei 5,00% | Quelle: FRED DGS10 | "
         "Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | "
-        "Einheit: % | Verzögerung: 1 Börsentag.",
+        "Einheit: % | Verzögerung: 1 Börsentag."
+    )
+    new = (
         "Zinsen/Renditen: US 10Y Treasury bei 5,00% | Quelle: FRED DGS10 | "
         "Abrufzeit: 2026-10-30T04:30:00Z | Datenstichtag: 2026-10-29 | "
-        "Einheit: % | Verzögerung: 1 Börsentag.\n"
+        "Einheit: % | Verzögerung: 1 Börsentag; "
         "US-10J-Rendite (^TNX): 4,95% | Quelle: Yahoo Finance (^TNX) | "
         "Abrufzeit: 2026-10-30T20:00:00Z | Datenstichtag: 2026-10-30 | "
         "Einheit: % | Verzögerung: Tages-Schlusskurs."
     )
-    report = report.replace(
-        "Vergleich von Assetklassen und Marktregimen.",
-        "Vergleich von Assetklassen und Marktregimen. "
-        "Interpretation: US-10Y-Treasury bleibt mit 5,0000% erhöht."
+    assert old in report
+    errors = gate.validate_report(report.replace(old, new, 1))
+    assert any(
+        "Zinsen/Renditen-Zeile muss genau einen US-10Y-Wert enthalten" in error
+        for error in errors
+    ), errors
+
+
+def test_m07_rejects_separate_numeric_macro_live_conflict_rows():
+    report = report_fixture()
+    report += (
+        "\n- ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN | Instrument: US-10Y Treasury | "
+        "Makro-Wert: 5.0100% (Makro-Provenienz: Quelle=FRED DGS10; "
+        "Abrufzeit=2026-10-30T04:30:00Z; Datenstichtag=2026-10-29; "
+        "Einheit=%; Verzögerung=1 Börsentag) | "
+        "Live-Wert: 4.9500% (Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-10-30T20:00:00Z; Datenstichtag: 2026-10-30; "
+        "Einheit: %; Verzögerung: Tages-Schlusskurs)."
     )
     errors = gate.validate_report(report)
-    assert not any("M-07: Jede abweichende 10Y-Treasury-Beobachtung" in error for error in errors)
+    assert any("Separate numerische Makro-/Live-Konfliktzeilen sind nicht zulässig" in error for error in errors), errors
 
 
 def test_m05_rejects_tampered_register_comparison_digest():
