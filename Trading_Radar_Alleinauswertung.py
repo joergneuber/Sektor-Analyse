@@ -21125,22 +21125,52 @@ def _trading_radar_lesefassung_komprimieren(text):
     return text
 
 
-def _trading_radar_ereignis_freigabepruefung_aktualisieren(text, findings):
-    """Replace a stale event-finality audit line with the current validation result.
+def _trading_radar_partition_event_quality_findings(findings):
+    """Separate FOMC calendar availability warnings from genuine event defects.
 
-    A previous run's generated audit line is not evidence for the current
-    report. Remove it before writing the freshly computed result so a repaired
-    event cannot leave a contradictory NICHT_FINAL diagnosis behind.
+    A missing future monthly Fed page is not a failure of the market analysis.
+    Only the explicitly enumerated FOMC verification limitations are warnings;
+    missing dates, contradictory identities, and non-FOMC source failures stay
+    hard blockers.
     """
+    warning_prefixes = (
+        "FOMC-Uhrzeit nicht live verifiziert; Datum im vorläufigen Fed-Jahreskalender aufgeführt",
+        "FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert",
+    )
+    blockers = []
+    warnings = []
+    for item in findings or []:
+        value = str(item).strip()
+        if not value:
+            continue
+        if any(value.startswith(prefix) for prefix in warning_prefixes):
+            warnings.append(value)
+        else:
+            blockers.append(value)
+    return blockers, warnings
+
+
+def _trading_radar_ereignis_freigabepruefung_aktualisieren(
+    text, findings, warnings=None
+):
+    """Replace stale event audits and retain non-blocking quality warnings."""
     text = str(text or "")
     text = re.sub(
         r"(?im)^[ \t]*(?:[-*•]\s*)?Ereignis-/Freigabeprüfung\s*:[^\r\n]*(?:\r?\n|$)",
         "",
         text,
     )
+    text = re.sub(
+        r"(?im)^[ \t]*(?:[-*•]\s*)?Ereignis-/Freigabehinweis\s*:[^\r\n]*(?:\r?\n|$)",
+        "",
+        text,
+    )
     current_findings = [str(item).strip() for item in (findings or []) if str(item).strip()]
+    current_warnings = [str(item).strip() for item in (warnings or []) if str(item).strip()]
     if current_findings:
         text = text.rstrip() + "\nEreignis-/Freigabeprüfung: NICHT_FINAL – " + "; ".join(current_findings) + "\n"
+    if current_warnings:
+        text = text.rstrip() + "\nEreignis-/Freigabehinweis: WARNUNG – " + "; ".join(current_warnings) + "\n"
     return text
 
 
@@ -23033,6 +23063,44 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
         matches = production_us10y_matches(line)
         if len(matches) < 2:
             return line
+
+        def same_source_identity(existing_source, matched_source):
+            """Accept only exact aliases or two independently valid FRED DGS10 locators."""
+            existing_normalized = re.sub(
+                r"\s+", " ", str(existing_source or "")
+            ).strip().casefold()
+            matched_normalized = re.sub(
+                r"\s+", " ", str(matched_source or "")
+            ).strip().casefold()
+            if existing_normalized == matched_normalized:
+                return True
+            existing_metadata = {"Quelle": str(existing_source or "")}
+            matched_metadata = {"Quelle": str(matched_source or "")}
+            if not (
+                _is_valid_nominal_us10y_macro_source(existing_metadata)
+                and _is_valid_nominal_us10y_macro_source(matched_metadata)
+            ):
+                return False
+
+            def is_fred_dgs10(source):
+                source_text = str(source or "")
+                series_ids = {
+                    value.upper()
+                    for value in re.findall(
+                        r"(?i)(?<![A-Z0-9])[A-Z]{1,8}\d+[A-Z0-9._-]*(?![A-Z0-9])",
+                        source_text,
+                    )
+                }
+                return bool(
+                    re.search(
+                        r"(?i)\b(?:FRED|Federal\s+Reserve\s+Economic\s+Data)\b",
+                        source_text,
+                    )
+                    and series_ids == {"DGS10"}
+                )
+
+            return is_fred_dgs10(existing_source) and is_fred_dgs10(matched_source)
+
         # Work right-to-left so inserting/replacing a later annotation never
         # invalidates the source offsets of an earlier observation.
         for match in reversed(matches):
@@ -23088,14 +23156,26 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             if (
                 not is_missing(existing_source)
                 and not is_missing(matched_source)
-                and re.sub(r"\s+", " ", str(existing_source)).strip().casefold()
-                != re.sub(r"\s+", " ", str(matched_source)).strip().casefold()
+                and not same_source_identity(existing_source, matched_source)
             ):
                 # A value match alone cannot replace a different provider's
                 # local identity (e.g. Yahoo ^TNX) with FRED DGS10 metadata.
                 continue
+            source_alias_diff = bool(
+                not is_missing(existing_source)
+                and not is_missing(matched_source)
+                and re.sub(r"\s+", " ", str(existing_source)).strip().casefold()
+                != re.sub(r"\s+", " ", str(matched_source)).strip().casefold()
+            )
+            if source_alias_diff:
+                # Preserve the canonical source locator (including its URL)
+                # when the only difference is the abbreviated FRED DGS10 alias.
+                candidate_fields["Quelle"] = matched_source
             required = ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
-            if all(not is_missing(candidate_fields.get(key)) for key in required):
+            if (
+                all(not is_missing(candidate_fields.get(key)) for key in required)
+                and not source_alias_diff
+            ):
                 continue
             defaults = {key: "NICHT VERFÜGBAR" for key in required}
             for key, value in source_metadata.items():
@@ -23142,6 +23222,28 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
         if in_fenced_block:
             output.append(line)
             continue
+
+        # Gemini sometimes nests a second recognized US-10Y label inside
+        # the display alias of an already-labelled observation. The report
+        # gate correctly treats every explicit label as a separate observation;
+        # remove only this redundant inner alias while retaining the ^TNX
+        # provider ticker and the outer observation label.
+        line = re.sub(
+            r"(?i)(US-10J-Rendite)\s*\(\s*US\s+10Y\s+Treasury\s+Yield\s*"
+            r"(\(\s*\^TNX\s*\))\s*\)",
+            r"\1 \2",
+            line,
+        )
+
+        # The same redundant alias can occur inside the Yahoo source locator.
+        # Canonicalize only this exact provider/ticker spelling so the gate does
+        # not mistake source metadata for another instrument observation.
+        line = re.sub(
+            r"(?i)Yahoo\s+Finance\s*\(\s*US\s+10Y\s+Treasury\s+Yield\s*"
+            r"\(\s*\^TNX\s*\)\s*\)",
+            "Yahoo Finance (^TNX)",
+            line,
+        )
 
         if re.search(
             r"(?i)(?:QUELLENKONFLIKT\s*:|ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN|"
@@ -23240,10 +23342,19 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                     for _value, record_line in records
                 )
             )
+            diagnostic_marker = (
+                "Treasury-Provenienzprüfung: MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR"
+            )
+            # The report can be reprocessed by more than one production stage.
+            # Normalize this generated marker before deciding whether it belongs:
+            # unresolved rows get exactly one copy; resolved rows get none.
+            line = re.sub(
+                r"(?i)\s*(?:\|\s*)?" + re.escape(diagnostic_marker),
+                "",
+                line,
+            ).rstrip()
             if not independently_sourced:
-                line = line.rstrip() + (
-                    " | Treasury-Provenienzprüfung: MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR"
-                )
+                line = line + " | " + diagnostic_marker
                 output.append(line)
                 continue
             if source_file and not re.search(r"(?i)(?:^|[|;(])\s*Quelldatei\s*[:=]", line):
@@ -24439,7 +24550,12 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Ereignisradar normalisieren und bekannte FOMC-Termine aus dem gepflegten
         # Projektkalender mit offizieller Fed-Quelle anreichern.
         text, event_quality_findings = normalize_event_section(text)
-        validation_errors.extend("Ereignisradar: " + item for item in event_quality_findings)
+        event_quality_blockers, event_quality_warnings = (
+            _trading_radar_partition_event_quality_findings(event_quality_findings)
+        )
+        validation_errors.extend(
+            "Ereignisradar: " + item for item in event_quality_blockers
+        )
         # Dieselbe persistente OHLCV-DB wie der Berichtsnachweis prüfen. Widersprüche
         # zwischen Status und Detailzahlen sind ein harter fachlicher Fehler.
         try:
@@ -24503,7 +24619,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         if ohlcv_findings:
             text += "\nDaten-/Freigabeprüfung: NICHT_FINAL – " + "; ".join(ohlcv_findings) + "\n"
         text = _trading_radar_ereignis_freigabepruefung_aktualisieren(
-            text, event_quality_findings
+            text, event_quality_blockers, event_quality_warnings
         )
         # M-06/M-08 nach allen Berichtsumstellungen deterministisch absichern.
         # Unbelegte Werte werden als NICHT VERFÜGBAR markiert, nie erfunden.

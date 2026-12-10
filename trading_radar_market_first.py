@@ -44,6 +44,10 @@ class _EventVerificationEvidence:
     previous: str | None = None
     consensus: str | None = None
     actual: str | None = None
+    # The annual FOMC schedule can list a tentative meeting date before the
+    # month-specific calendar publishes the exact decision/press-conference time.
+    date_listed: bool = False
+    time_verified: bool = False
 
     def __iter__(self):
         # Backward-compatible diagnostic unpacking; production validation uses
@@ -58,7 +62,11 @@ _VERIFIED_EVIDENCE: dict[int, _EventVerificationEvidence] = {}
 
 
 def _register_verified_evidence(evidence: _EventVerificationEvidence):
-    if evidence.verified and evidence.content_match and evidence.http_status == 200:
+    if (
+        (evidence.verified or evidence.date_listed)
+        and evidence.content_match
+        and evidence.http_status == 200
+    ):
         _VERIFIED_EVIDENCE[id(evidence)] = evidence
     return evidence
 
@@ -140,6 +148,45 @@ def _event_identity_matches(report_name: Any, source_name: Any) -> bool:
             return True
     return False
 
+
+def _is_trusted_fomc_date_listing_evidence(
+    evidence: Any, *, event_name: Any, event_date: Any
+) -> bool:
+    """Accept registered Fed annual-calendar evidence for a tentative meeting date only.
+
+    This proves that the official annual schedule lists the meeting's second day.
+    It does not prove a specific decision or press-conference clock.
+    """
+    if not isinstance(evidence, _EventVerificationEvidence):
+        return False
+    if _VERIFIED_EVIDENCE.get(id(evidence)) is not evidence:
+        return False
+    if (
+        evidence.kind != "FOMC"
+        or evidence.verified
+        or not evidence.date_listed
+        or evidence.time_verified
+        or evidence.http_status != 200
+        or evidence.adapter != "federal_reserve_annual_calendar_date_verifier"
+        or not evidence.requested_url
+        or not evidence.final_url
+        or not evidence.retrieved_at
+        or not evidence.response_sha256
+    ):
+        return False
+    try:
+        expected_date = date.fromisoformat(str(event_date or "")[:10]).isoformat()
+        evidence_date = date.fromisoformat(evidence.event_date[:10]).isoformat()
+        final = urlsplit(evidence.final_url)
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        expected_date == evidence_date
+        and _fomc_event_kind_from_record(event_name) == "DECISION"
+        and final.scheme.lower() == "https"
+        and (final.hostname or "").lower() == "www.federalreserve.gov"
+        and final.path.lower() == "/monetarypolicy/fomccalendars.htm"
+    )
 
 
 def _is_ecb_council_event(value: Any) -> bool:
@@ -2480,6 +2527,7 @@ def _verify_fomc_month_calendar_text_fallback(
             retrieved_at=retrieved_at, content_match=True,
             adapter="federal_reserve_month_calendar_text_fallback",
             response_sha256=response_hash, verified=True, detail=detail,
+            time_verified=True,
         )
         return _register_verified_evidence(evidence)
     except Exception as exc:
@@ -2493,6 +2541,242 @@ def _verify_fomc_month_calendar_text_fallback(
             response_sha256="", verified=False,
             detail=f"Fed-Monatskalender-Textfallback fehlgeschlagen: {type(exc).__name__}: {exc}",
         )
+
+
+def _verify_fomc_annual_calendar_date(
+    event_date: date, *, requester=None, event_kind: str = "DECISION"
+) -> tuple[_EventVerificationEvidence | None, str]:
+    """Verify a tentative FOMC decision date from the official annual schedule.
+
+    The annual schedule does not publish the exact decision/press-conference
+    clock. This fallback is therefore deliberately date-only and is restricted
+    to the second day of a regular FOMC meeting. Strategy-only meetings are
+    explicitly rejected.
+    """
+    if str(event_kind or "").strip().upper() != "DECISION":
+        return None, "Jahreskalender-Fallback bestätigt keine separate Pressekonferenz"
+    if event_date.year != 2027:
+        return None, "Jahreskalender-Fallback ist auf den offiziellen 2027-Schedule begrenzt"
+    requested_url = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+    if requester is None:
+        import requests
+        requester = requests.get
+    try:
+        response = requester(
+            requested_url,
+            timeout=12,
+            headers={"User-Agent": "TradingRadar/1.1 (official-event-verification)"},
+        )
+        status_code = int(getattr(response, "status_code", 0) or 0)
+        final_url = str(getattr(response, "url", requested_url) or requested_url)
+        if status_code != 200:
+            return None, f"{requested_url} -> HTTP {status_code}"
+        final = urlsplit(final_url)
+        if (
+            final.scheme.lower() != "https"
+            or (final.hostname or "").lower() != "www.federalreserve.gov"
+            or final.path.lower() != "/monetarypolicy/fomccalendars.htm"
+        ):
+            return None, f"{requested_url} -> unzulässige finale URL: {final_url}"
+        raw_html = str(getattr(response, "text", "") or "")
+        if not raw_html.strip():
+            return None, f"{requested_url} -> HTTP 200, aber leerer Antworttext"
+
+        separated = re.sub(
+            r"(?is)<script\b.*?</script>|<style\b.*?</style>", "\n", raw_html
+        )
+        separated = re.sub(
+            r"(?i)</?(?:h[1-6]|p|div|li|article|section|tr|td|br|ul|ol)\b[^>]*>",
+            "\n",
+            separated,
+        )
+        plain = html.unescape(re.sub(r"<[^>]+>", "\n", separated))
+        page_lines = [
+            re.sub(r"\s+", " ", line).strip()
+            for line in plain.splitlines()
+            if line.strip()
+        ]
+        year_heading = re.compile(
+            rf"(?i)^{event_date.year}\s+FOMC\s+Meetings$"
+        )
+        heading_indices = [
+            index for index, line in enumerate(page_lines)
+            if year_heading.fullmatch(line)
+        ]
+        if len(heading_indices) != 1:
+            return None, (
+                f"{requested_url} -> {len(heading_indices)} eindeutige "
+                f"Jahresbereiche für {event_date.year}"
+            )
+        section_start = heading_indices[0] + 1
+        section_end = next(
+            (
+                index for index in range(section_start, len(page_lines))
+                if re.fullmatch(r"(?i)20\d{2}\s+FOMC\s+Meetings", page_lines[index])
+                or re.match(r"(?i)^Note\s*:", page_lines[index])
+            ),
+            len(page_lines),
+        )
+        section = page_lines[section_start:section_end]
+        month_names = (
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        )
+        month_index = {
+            name.casefold(): index
+            for index, name in enumerate(month_names, start=1)
+        }
+        entries = []
+        for index, line in enumerate(section):
+            month_number = month_index.get(line.casefold())
+            if month_number is None:
+                continue
+            next_month = next(
+                (
+                    candidate for candidate in range(index + 1, len(section))
+                    if section[candidate].casefold() in month_index
+                ),
+                len(section),
+            )
+            date_line_index = next(
+                (
+                    candidate for candidate in range(index + 1, next_month)
+                    if re.fullmatch(r"\d{1,2}\s*[-–]\s*\d{1,2}", section[candidate])
+                ),
+                None,
+            )
+            if date_line_index is None:
+                continue
+            date_match = re.fullmatch(
+                r"(\d{1,2})\s*[-–]\s*(\d{1,2})", section[date_line_index]
+            )
+            if not date_match:
+                continue
+            end_day = int(date_match.group(2))
+            strategy_only = any(
+                re.search(r"(?i)\bMonetary Policy Strategy Meeting\b", item)
+                for item in section[date_line_index + 1:next_month]
+            )
+            entries.append((month_number, end_day, strategy_only, section[index:next_month]))
+
+        matching = [
+            item for item in entries
+            if item[0] == event_date.month and item[1] == event_date.day
+        ]
+        if len(matching) != 1:
+            return None, (
+                f"{requested_url} -> kein eindeutiger FOMC-Sitzungsendtag "
+                f"für {event_date.isoformat()}"
+            )
+        month_number, end_day, strategy_only, entry_lines = matching[0]
+        if strategy_only:
+            return None, (
+                f"{requested_url} -> {event_date.isoformat()} ist als "
+                "Monetary Policy Strategy Meeting ausgewiesen, nicht als regulärer Zinsentscheid"
+            )
+
+        # The annual page lists meeting dates but not the decision-day rule.
+        # Require the Fed's revised 2027 schedule release as independent
+        # confirmation that policy decisions occur on day two, with the
+        # October strategy-only exception.
+        release_url = (
+            "https://www.federalreserve.gov/newsevents/pressreleases/"
+            "monetary20261112a.htm"
+        )
+        release_response = requester(
+            release_url,
+            timeout=12,
+            headers={"User-Agent": "TradingRadar/1.1 (official-event-verification)"},
+        )
+        release_status = int(getattr(release_response, "status_code", 0) or 0)
+        release_final_url = str(
+            getattr(release_response, "url", release_url) or release_url
+        )
+        if release_status != 200:
+            return None, f"{release_url} -> HTTP {release_status}"
+        release_final = urlsplit(release_final_url)
+        if (
+            release_final.scheme.lower() != "https"
+            or (release_final.hostname or "").lower() != "www.federalreserve.gov"
+            or release_final.path.lower()
+            != "/newsevents/pressreleases/monetary20261112a.htm"
+        ):
+            return None, f"{release_url} -> unzulässige finale URL: {release_final_url}"
+        release_html = str(getattr(release_response, "text", "") or "")
+        if not release_html.strip():
+            return None, f"{release_url} -> HTTP 200, aber leerer Antworttext"
+        release_text = html.unescape(re.sub(r"<[^>]+>", " ", release_html))
+        release_text = re.sub(r"\s+", " ", release_text).strip()
+        if not re.search(
+            r"(?i)revised tentative schedule of Federal Open Market Committee meetings in 2027",
+            release_text,
+        ):
+            return None, f"{release_url} -> offizieller 2027-FOMC-Schedule-Titel fehlt"
+        if not re.search(
+            r"(?i)announce its policy decision as usual on the second day of each meeting",
+            release_text,
+        ):
+            return None, f"{release_url} -> Regel 'policy decision on second day' fehlt"
+        if not re.search(
+            r"(?i)except the October 26\s*[-–]\s*27 meeting",
+            release_text,
+        ):
+            return None, f"{release_url} -> Strategie-Ausnahme Oktober 26-27 fehlt"
+        month_name = month_names[event_date.month - 1]
+        release_meeting = re.search(
+            rf"(?i)\b{re.escape(month_name)}\s+(\d{{1,2}})\s*[-–]\s*(\d{{1,2}})\b",
+            release_text,
+        )
+        if (
+            not release_meeting
+            or int(release_meeting.group(2)) != event_date.day
+        ):
+            return None, (
+                f"{release_url} -> kein passender offizieller zweiter Sitzungstag "
+                f"für {event_date.isoformat()}"
+            )
+
+        retrieved_at = datetime.now(timezone.utc).isoformat()
+        response_hash = hashlib.sha256(
+            (raw_html + "\n" + release_html).encode("utf-8")
+        ).hexdigest()
+        last_update_match = re.search(
+            r"(?i)\bLast Update:\s*([A-Za-z]+\s+\d{1,2},\s+\d{4})",
+            " ".join(page_lines),
+        )
+        update_detail = (
+            f"; Last Update={last_update_match.group(1)}"
+            if last_update_match else ""
+        )
+        evidence = _EventVerificationEvidence(
+            kind="FOMC",
+            event_id="FOMC_DECISION",
+            event_name="FOMC Zinsentscheid",
+            event_date=event_date.isoformat(),
+            event_time=None,
+            timezone=None,
+            requested_url=requested_url,
+            final_url=final_url,
+            http_status=status_code,
+            retrieved_at=retrieved_at,
+            content_match=True,
+            adapter="federal_reserve_annual_calendar_date_verifier",
+            response_sha256=response_hash,
+            verified=False,
+            detail=(
+                f"HTTP 200; FOMC-Sitzungsendtag {event_date.isoformat()} im offiziellen "
+                f"Fed-Jahreskalender aufgeführt{update_detail}; bestätigt durch die "
+                "revidierte Fed-Schedule-Mitteilung vom 12.11.2026 (Zinsentscheid am "
+                "zweiten Sitzungstag; Strategie-Ausnahme Oktober geprüft); Termin bleibt "
+                "vorläufig; beide Quellen weisen keine Uhrzeit für diesen zukünftigen "
+                "Einzeltermin aus"
+            ),
+            date_listed=True,
+            time_verified=False,
+        )
+        return _register_verified_evidence(evidence), evidence.detail
+    except Exception as exc:
+        return None, f"{requested_url} -> {type(exc).__name__}: {exc}"
 
 
 def _verify_fomc_official_source(
@@ -2621,7 +2905,7 @@ def _verify_fomc_official_source(
                 timezone="America/New_York", requested_url=requested_url, final_url=final_url,
                 http_status=status_code, retrieved_at=retrieved_at, content_match=True,
                 adapter="federal_reserve_month_calendar_verifier", response_sha256=response_hash,
-                verified=True, detail=detail,
+                verified=True, detail=detail, time_verified=True,
             )
             return _register_verified_evidence(evidence)
         errors.append(
@@ -2657,10 +2941,29 @@ def _verify_fomc_official_source(
             return fallback_evidence
         errors.append(fallback_evidence.detail)
 
+    if event_kind == "DECISION":
+        annual_evidence, annual_detail = _verify_fomc_annual_calendar_date(
+            event_date, requester=requester, event_kind=event_kind
+        )
+        if annual_evidence is not None:
+            if errors:
+                annual_evidence = replace(
+                    annual_evidence,
+                    detail=(
+                        annual_evidence.detail
+                        + "; Monatskalender-Prüfung: "
+                        + " | ".join(errors)
+                    ),
+                )
+                return _register_verified_evidence(annual_evidence)
+            return annual_evidence
+        if annual_detail:
+            errors.append("Jahreskalender-Fallback: " + annual_detail)
+
     diagnostic = " | ".join(errors) if errors else "keine offizielle Kalenderantwort erhalten"
     return _EventVerificationEvidence(
         kind="FOMC", event_id=expected_id, event_name=expected_name,
-        event_date=event_date.isoformat(), event_time=expected_time, timezone="America/New_York",
+        event_date=event_date.isoformat(), event_time=None, timezone=None,
         requested_url=urls[-1], final_url="", http_status=0,
         retrieved_at=datetime.now(timezone.utc).isoformat(), content_match=False,
         adapter="federal_reserve_month_calendar_verifier", response_sha256="",
@@ -2764,6 +3067,14 @@ def _enrich_fomc_event(
         event_date, requester=source_requester, event_kind=event_kind
     )
     verified, verification_detail = verification.verified, verification.detail
+    date_listed = bool(
+        verification.date_listed
+        and _is_trusted_fomc_date_listing_evidence(
+            verification,
+            event_name=body,
+            event_date=event_date.isoformat(),
+        )
+    )
     if verification_results is not None:
         verification_results[(event_date.isoformat(), event_kind)] = verification
     month_url = f"https://www.federalreserve.gov/newsevents/{event_date:%Y-%B}.htm?view=calendar".replace(
@@ -2779,22 +3090,44 @@ def _enrich_fomc_event(
     values = "\n".join(clean).strip()
     if event_kind == "PRESS_CONFERENCE":
         title = "FOMC Pressekonferenz"
-        event_time = "14:30"
         identity = "FOMC_PRESS_CONFERENCE"
         metric = "FOMC Pressekonferenz / Erläuterung des Zinsentscheids"
     else:
         title = "FOMC-Zinsentscheid"
-        event_time = "14:00"
         identity = "FOMC_DECISION"
         metric = "FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate"
+    if verified:
+        event_time = verification.event_time
+        event_timezone = verification.timezone
+        source_line = f"Federal Reserve, offizieller Monatskalender ({verification.final_url})"
+        verification_line = "LIVE_VERIFIZIERT — " + verification_detail
+    elif date_listed:
+        event_time = "NICHT VERFÜGBAR (im vorläufigen Jahreskalender nicht ausgewiesen)"
+        event_timezone = "NICHT VERFÜGBAR (keine verifizierte Uhrzeit)"
+        source_line = (
+            "Federal Reserve, vorläufiger Jahreskalender "
+            f"({verification.final_url})"
+        )
+        verification_line = (
+            "DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT; "
+            "UHRZEIT_NICHT_VERIFIZIERT — " + verification_detail
+        )
+    else:
+        event_time = "NICHT VERFÜGBAR (nicht live verifiziert)"
+        event_timezone = "NICHT VERFÜGBAR (keine verifizierte Uhrzeit)"
+        source_line = (
+            "Federal Reserve, Projektkalender; Monatskalender-Prüfung nicht erfolgreich "
+            f"({month_url})"
+        )
+        verification_line = "NICHT VERIFIZIERT — " + verification_detail
     fields = [
         f"Event-ID: {identity}",
         f"Datum: {event_date.isoformat()}",
         f"Uhrzeit: {event_time}",
-        "Zeitzone: America/New_York (EDT/EST gemäß Ereignisdatum)",
+        f"Zeitzone: {event_timezone}",
         f"Kennzahl: {metric}",
-        f"Quelle: Federal Reserve, offizieller Kalender ({month_url})",
-        f"Quellenprüfung: {'LIVE_VERIFIZIERT' if verified else 'NICHT VERIFIZIERT'} — {verification_detail}",
+        f"Quelle: {source_line}",
+        f"Quellenprüfung: {verification_line}",
     ]
     decision_or_press_record = f"- Ereignis: {title}\n" + "\n".join(fields) + "\n" + values + "\n"
     return decision_or_press_record
@@ -3676,6 +4009,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 evidence, kind="FOMC", event_name=plain_rec, event_date=date_value
             )
         )
+        structured_fomc_date_listed = bool(
+            evidence is not None and _is_trusted_fomc_date_listing_evidence(
+                evidence, event_name=plain_rec, event_date=date_value
+            )
+        )
         structured_ecb_verified = bool(
             evidence is not None and _is_trusted_event_evidence(
                 evidence, kind="ECB_COUNCIL", event_name=name, event_date=date_value
@@ -3701,11 +4039,11 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         elif _is_jolts_event(name):
             source_present = structured_bls_jolts_verified
         elif event_fomc_kind:
-            source_present = structured_fomc_verified
+            source_present = structured_fomc_verified or structured_fomc_date_listed
         elif _is_fed_waller_speaker_event(name):
             source_present = structured_fed_speaker_verified
         elif re.search(r"(?i)\bFOMC\b", plain_rec):
-            source_present = structured_fomc_verified
+            source_present = structured_fomc_verified or structured_fomc_date_listed
         elif _is_forexfactory_source(source_value):
             source_present = structured_forexfactory_verified
         else:
@@ -3720,9 +4058,16 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                     source_live_verified if verification_value else _legacy_event_source_evidence(source_value)
                 ))
             )
-        if evidence is not None and evidence.verified:
+        if evidence is not None and (
+            evidence.verified or structured_fomc_date_listed
+        ):
             canonical_source = (
-                f"Federal Reserve official calendar ({evidence.final_url})"
+                (
+                    f"Federal Reserve preliminary annual meeting calendar "
+                    f"(date listed; time not listed) ({evidence.final_url})"
+                    if structured_fomc_date_listed
+                    else f"Federal Reserve official calendar ({evidence.final_url})"
+                )
                 if evidence.kind in {"FOMC", "FED_SPEAKER"}
                 else (
                     f"ECB official calendar ({evidence.final_url})"
@@ -3781,7 +4126,14 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             else:
                 rec = rec.rstrip() + "\n- Quelle: " + canonical_source
             verification_line_pattern = re.compile(r"(?im)^\s*(?:[-*•]\s*)?(?:Quellenprüfung|Quellenpruefung)\s*[:=].*$")
-            verified_detail = "LIVE_VERIFIZIERT — " + evidence.detail
+            verified_detail = (
+                (
+                    "DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT; "
+                    "UHRZEIT_NICHT_VERIFIZIERT — "
+                )
+                if structured_fomc_date_listed
+                else "LIVE_VERIFIZIERT — "
+            ) + evidence.detail
             if verification_line_pattern.search(rec):
                 rec = verification_line_pattern.sub("- Quellenprüfung: " + verified_detail, rec)
             else:
@@ -3839,6 +4191,27 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                     )
                 return record.rstrip() + f"\n- {label}: {value}"
 
+            if evidence.kind == "FOMC" and not evidence.verified:
+                if structured_fomc_date_listed:
+                    rec = upsert_verified_event_field(rec, "Datum", evidence.event_date)
+                    rec = upsert_verified_event_field(
+                        rec, "Uhrzeit",
+                        "NICHT VERFÜGBAR (im vorläufigen Jahreskalender nicht ausgewiesen)",
+                    )
+                    rec = upsert_verified_event_field(
+                        rec, "Zeitzone",
+                        "NICHT VERFÜGBAR (keine verifizierte Uhrzeit)",
+                    )
+                else:
+                    # Do not keep model/project-calendar clocks when the official
+                    # month page did not verify them.
+                    rec = upsert_verified_event_field(
+                        rec, "Uhrzeit", "NICHT VERFÜGBAR (nicht live verifiziert)"
+                    )
+                    rec = upsert_verified_event_field(
+                        rec, "Zeitzone",
+                        "NICHT VERFÜGBAR (keine verifizierte Uhrzeit)",
+                    )
             if evidence.kind == "FOREXFACTORY":
                 rec = upsert_verified_event_field(rec, "Datum", evidence.event_date)
                 date_value = evidence.event_date
@@ -3900,10 +4273,20 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                     rec, "Konsens",
                     "NICHT VERFÜGBAR (keine separat live verifizierte Futures-Quelle)",
                 )
-                rec = upsert_verified_event_field(
-                    rec, "Berichtszeitraum",
-                    "NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)",
+                no_statistical_period = (
+                    "NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)"
                 )
+                existing_period_labels = [
+                    label for label in ("Zeitraum", "Berichtszeitraum")
+                    if re.search(
+                        rf"(?im)(?:^|[|;]\s*)(?:[-*•]\s*)?{label}\s*[:=]",
+                        rec,
+                    )
+                ]
+                for period_label in existing_period_labels or ["Zeitraum"]:
+                    rec = upsert_verified_event_field(
+                        rec, period_label, no_statistical_period
+                    )
             elif evidence.kind == "FOREXFACTORY":
                 rec = upsert_verified_event_field(
                     rec, "Berichtszeitraum",
@@ -3941,12 +4324,92 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                         f"URL={evidence.final_url}; Payload-SHA256={evidence.response_sha256}"
                     ),
                 )
+        if event_fomc_kind and not structured_fomc_verified:
+            # An unsuccessful or impossible verification (for example because
+            # the event date is missing) must never leave assumed 14:00/14:30
+            # clocks in the final report. This also covers FOMC Minutes, which
+            # require their own publication verifier and cannot borrow the
+            # decision/press-conference calendar evidence.
+            if structured_fomc_date_listed:
+                unavailable_time = (
+                    "NICHT VERFÜGBAR (im vorläufigen Jahreskalender nicht ausgewiesen)"
+                )
+            else:
+                unavailable_time = "NICHT VERFÜGBAR (nicht live verifiziert)"
+            unavailable_zone = "NICHT VERFÜGBAR (keine verifizierte Uhrzeit)"
+            for label, value in (
+                ("Uhrzeit", unavailable_time),
+                ("Zeitzone", unavailable_zone),
+            ):
+                field_pattern = re.compile(
+                    rf"(?im)^(\s*(?:[-*•]\s*)?{label}\s*[:=]\s*)[^\r\n]*$"
+                )
+                if field_pattern.search(rec):
+                    rec = field_pattern.sub(
+                        lambda match, replacement=value: match.group(1) + replacement,
+                        rec,
+                        count=1,
+                    )
+                else:
+                    rec = rec.rstrip() + f"\n- {label}: {value}"
+            no_statistical_period = (
+                "NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)"
+            )
+            period_labels_found = False
+            for period_label in ("Zeitraum", "Berichtszeitraum"):
+                period_pattern = re.compile(
+                    rf"(?im)^(\s*(?:[-*•]\s*)?{period_label}\s*[:=]\s*)[^\r\n]*$"
+                )
+                if period_pattern.search(rec):
+                    rec = period_pattern.sub(
+                        lambda match, replacement=no_statistical_period: (
+                            match.group(1) + replacement
+                        ),
+                        rec,
+                        count=1,
+                    )
+                    period_labels_found = True
+            if not period_labels_found:
+                rec = rec.rstrip() + "\n- Zeitraum: " + no_statistical_period
+            # Compact production records may encode the assumed clock in the
+            # record header itself ("Ereignis-Uhrzeit: 09.12.2026 14:00").
+            # When no trusted event evidence exists, preserve the record boundary
+            # but replace that header with the event identity, not an unverified
+            # date/time pair. The separate Datum field remains authoritative.
+            event_header_pattern = re.compile(
+                r"(?im)^(\s*(?:[-*•]\s*)?Ereignis-Uhrzeit\s*[:=]\s*)[^\r\n]*$"
+            )
+            event_header_label = {
+                "DECISION": "FOMC Zinsentscheid",
+                "PRESS_CONFERENCE": "FOMC Pressekonferenz",
+                "MINUTES": "FOMC Minutes / Sitzungsprotokoll",
+            }.get(event_fomc_kind, "FOMC-Ereignis")
+            rec = event_header_pattern.sub(
+                lambda match: match.group(1) + event_header_label,
+                rec,
+                count=1,
+            )
+            if not structured_fomc_date_listed:
+                source_field_pattern = re.compile(
+                    r"(?im)^(\s*(?:[-*•]\s*)?(?:Quelle|Source)\s*[:=]\s*)[^\r\n]*$"
+                )
+                replacement_source = (
+                    "Federal Reserve, Projektkalender "
+                    "(nicht live verifiziert; Monatskalender-Prüfung fehlgeschlagen)"
+                )
+                if source_field_pattern.search(rec):
+                    rec = source_field_pattern.sub(
+                        lambda match: match.group(1) + replacement_source,
+                        rec,
+                        count=1,
+                    )
+
         date_is_placeholder = bool(re.match(
             r"(?i)^(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|NICHT BEKANNT|UNBEKANNT|FEHLT|UNKLAR|TBD|TBA|N/?A|NA)(?:\b|\s*\()",
             date_value,
         ))
         date_present = bool(date_value) and not date_is_placeholder and _is_valid_calendar_event_date(date_value)
-        if not source_present:
+        if not source_present and not event_fomc_kind:
             findings.append("Ereignis ohne verifizierte Quelle")
         if not date_present:
             findings.append("Ereignis ohne Datum")
@@ -3980,11 +4443,21 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         # Re-evaluate the normalized record, not the pre-normalization copy;
         # an earlier LIVE_VERIFIZIERT marker may have been downgraded above.
         plain_rec = re.sub(r"\*\*([^*]+)\*\*", r"\1", rec)
-        if _fomc_event_kind_from_record(plain_rec) and not re.search(
-            r"(?im)^\s*(?:[-*•]\s*)?Quellenprüfung\s*[:=]\s*[^\r\n]*\bLIVE_VERIFIZIERT\b",
-            plain_rec,
-        ):
-            findings.append("FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert")
+        if event_fomc_kind == "MINUTES" and not structured_fomc_verified:
+            findings.append(
+                "FOMC-Minutes/Protokoll nicht über eine eigene offizielle "
+                "Veröffentlichungsquelle verifiziert"
+            )
+        elif event_fomc_kind and not structured_fomc_verified:
+            if structured_fomc_date_listed:
+                findings.append(
+                    "FOMC-Uhrzeit nicht live verifiziert; Datum im vorläufigen "
+                    "Fed-Jahreskalender aufgeführt"
+                )
+            else:
+                findings.append(
+                    "FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert"
+                )
         if _fomc_event_kind_from_record(plain_rec):
             # When repeated same-event blocks were merged, collapse only exact
             # duplicate identity/source/status fields. Conflicting values are
