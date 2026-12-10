@@ -14,6 +14,7 @@ _HELPER_NAMES = {
     "_trading_radar_validate_current_breadth_consistency",
     "_trading_radar_validate_event_period_provenance",
     "_trading_radar_validate_report_consistency",
+    "_trading_radar_validate_market_summary_snapshot_consistency",
     "_trading_radar_apply_report_consistency_gate",
 }
 _SELECTED_NODES = []

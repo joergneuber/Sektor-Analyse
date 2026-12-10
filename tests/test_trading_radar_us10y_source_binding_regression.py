@@ -595,3 +595,97 @@ def test_duplicate_dgs10_date_source_note_with_different_date_is_preserved():
 
     assert "(Datenstand 2026-12-03; Quelle: FRED US 10Y Treasury Yield (DGS10))" in repaired
     assert any(item.startswith("M-07:") for item in validate_report(repaired))
+
+
+def test_run48471198975_unprovenanced_model_live_value_is_removed_only_with_two_confirmed_sources():
+    """The 2026-12-10 report's third, unprovenanced 10Y value is not an observation."""
+    report = _replace_rates_line(
+        report_fixture(ohlcv_warning=False),
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 4.94% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-10T05:07:13+00:00; "
+        "Datenstichtag: 2026-12-09; Einheit: %; Verzögerung: Tages-Schlusskurs) | "
+        "Quelldatei: Makro_Briefing(2026-12-10).txt; "
+        "US 10Y Treasury (US10Y_NOMINAL) bei 5.0040 % "
+        "(Quelle: NICHT VERFÜGBAR; Abrufzeit: NICHT VERFÜGBAR; "
+        "Datenstichtag: NICHT VERFÜGBAR; Einheit: NICHT VERFÜGBAR; "
+        "Verzögerung: NICHT VERFÜGBAR) (Live-Wert) bzw. "
+        "5.0100 % (Makro-Wert, FRED DGS10); Realzins 10Y TIPS bei 2.9000 %.",
+    )
+    macro = (
+        "US 10Y Treasury: 5.0100 | Datenstand=2026-12-04 | STATUS=REAL_CACHED | "
+        "SOURCE=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations?series_id=DGS10) | "
+        "RETRIEVED_AT=2026-12-10T04:50:00+00:00 | DELAY_DAYS=6 | UNIT=%"
+    )
+    enriched = production._trading_radar_treasury_provenienz_ergänzen(
+        report, macro, {"Makro": "Makro_Briefing(2026-12-10).txt"}
+    )
+    rates = next(line for line in enriched.splitlines() if line.startswith("Zinsen/Renditen:"))
+    assert "5.0040" not in rates
+    assert "US 10Y Treasury: 5.01%" in rates
+    assert "US 10Y Treasury: 5.0100%" not in rates
+    assert "Quelle: FRED DGS10" in rates
+    assert "Abrufzeit: 2026-12-10T04:50:00+00:00" in rates
+    assert "Datenstichtag: 2026-12-04" in rates
+    assert "Einheit: %" in rates
+    assert "Verzögerung: 6 Kalendertage" in rates
+
+    # Repeat the complete production sequence five times against the report's
+    # exact Yahoo close. The result must remain stable and M-07 must stay clear.
+    data = _market_data()
+    data[("^TNX", "Close")] = [49.37] * len(data.index)
+    outputs = []
+    for _ in range(5):
+        repeated = production._trading_radar_treasury_provenienz_ergänzen(
+            report, macro, {"Makro": "Makro_Briefing(2026-12-10).txt"}
+        )
+        snapshot, findings = append_live_market_snapshot(
+            repeated,
+            fetcher=lambda _symbols, frame=data: frame,
+            as_of_time="2026-12-10T05:07:13+00:00",
+        )
+        assert findings == []
+        assert not [item for item in validate_report(snapshot) if item.startswith("M-07:")]
+        assert "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN" in snapshot
+        outputs.append(snapshot)
+    assert len(set(outputs)) == 1
+
+    # Without the original macro source record, the unprovenanced 5.0040 live
+    # echo is removed. The report-claimed 5.0100 FRED number is retained only
+    # as explicitly unverified text; it must not receive Yahoo provenance and
+    # M-07 must continue to block the report.
+    blocked = production._trading_radar_treasury_provenienz_ergänzen(
+        report, "", {"Makro": "Makro_Briefing(2026-12-10).txt"}
+    )
+    blocked_rates = next(line for line in blocked.splitlines() if line.startswith("Zinsen/Renditen:"))
+    assert "5.0040" not in blocked_rates
+    assert "5.01%" in blocked_rates
+    assert "5.0100%" not in blocked_rates
+    assert "Original-Makro-Provenienz nicht verfügbar – nicht freigegeben" in blocked_rates
+    assert "4.94% (Quelle: Yahoo Finance (^TNX)" in blocked_rates
+    blocked_snapshot, blocked_findings = append_live_market_snapshot(
+        blocked,
+        fetcher=lambda _symbols, frame=data: frame,
+        as_of_time="2026-12-10T05:07:13+00:00",
+    )
+    assert blocked_findings == []
+    assert any(item.startswith("M-07:") for item in validate_report(blocked_snapshot))
+
+    # A complete DGS10 record for a different numeric value must not be used
+    # as a nearest-value substitute for the report's 5.0100 claim.
+    mismatching_macro = (
+        "US 10Y Treasury: 5.0200 | Datenstand=2026-12-04 | STATUS=REAL | "
+        "SOURCE=FRED DGS10 "
+        "(https://api.stlouisfed.org/fred/series/observations?series_id=DGS10) | "
+        "RETRIEVED_AT=2026-12-10T04:50:00+00:00 | DELAY_DAYS=6 | UNIT=%"
+    )
+    mismatched = production._trading_radar_treasury_provenienz_ergänzen(
+        report, mismatching_macro, {"Makro": "Makro_Briefing(2026-12-10).txt"}
+    )
+    mismatched_rates = next(
+        line for line in mismatched.splitlines() if line.startswith("Zinsen/Renditen:")
+    )
+    assert "5.0040" not in mismatched_rates
+    assert "5.01%" in mismatched_rates
+    assert "5.0100%" not in mismatched_rates
+    assert "Original-Makro-Provenienz nicht verfügbar – nicht freigegeben" in mismatched_rates
+    assert "5.0200%" not in mismatched_rates

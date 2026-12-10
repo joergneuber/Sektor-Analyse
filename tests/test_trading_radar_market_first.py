@@ -2796,8 +2796,11 @@ def test_fomc_calendar_does_not_masquerade_as_a_live_rate_or_futures_consensus_s
         "- Quelle: Federal Reserve / FOMC Termine\n"
         "\n4. Assetklassenvergleich\n"
     )
+    from datetime import date
+
     normalized, findings = normalize_event_section(
-        report, fomc_requester=lambda *_a, **_k: FedResponse()
+        report, fomc_requester=lambda *_a, **_k: FedResponse(),
+        today=date(2026, 12, 9),
     )
     assert findings == []
     assert "Letzter Wert: NICHT VERFÜGBAR (Fed-Kalender bestätigt keinen vorherigen Zielkorridor)" in normalized
@@ -3608,3 +3611,66 @@ Relative Stärke.
     assert normalized.count("Event-ID: ADP_EMPLOYMENT_CHANGE") == 1
     assert normalized.count("Datum: 2026-12-08") == 1
     assert normalized_again == normalized
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "expected"),
+    [
+        ("2026-12-09T18:00:00+00:00", "2026-12-09"),  # 13:00 New York, before decision
+        ("2026-12-09T19:00:00+00:00", "2026-12-10"),  # 14:00 New York, decision time reached
+        ("2026-12-10T05:07:13+00:00", "2026-12-10"),  # report run after midnight New York
+    ],
+)
+def test_fomc_cutoff_prefers_latest_full_report_timestamp_over_older_date_only_labels(cutoff, expected):
+    from datetime import date
+    from trading_radar_market_first import _fomc_cutoff_date
+
+    report = (
+        "Datenstand 2026-12-08 (historischer Marktbreite-Proxy).\n"
+        f"Datenstand UTC: {cutoff}\n"
+        "Datenstand 2026-12-09 (gemeinsamer Marktdatenstichtag).\n"
+    )
+    assert _fomc_cutoff_date(report, "DECISION", today=date(2026, 12, 10)).isoformat() == expected
+
+
+def test_fomc_cutoff_date_only_labels_never_override_newer_local_run_date():
+    from datetime import date
+    from trading_radar_market_first import _fomc_cutoff_date
+
+    report = "Datenstand 2026-12-08\nDatenstand 2026-12-09\n"
+    assert _fomc_cutoff_date(
+        report, "DECISION", today=date(2026, 12, 10)
+    ).isoformat() == "2026-12-10"
+
+
+def test_past_fomc_event_is_not_kept_as_upcoming_when_report_snapshot_is_newer():
+    from trading_radar_market_first import normalize_event_section
+
+    class JanuaryFedResponse:
+        status_code = 200
+        url = "https://www.federalreserve.gov/newsevents/2027-january.htm"
+        text = (
+            "<html><body><table><tr><td>January 26-27, 2027</td>"
+            "<td>FOMC Meeting</td><td>2:00 p.m.</td></tr></table></body></html>"
+        )
+
+    report = (
+        "1. Trading-Radar\n"
+        "Datenstand 2026-12-08 (historischer Proxy).\n"
+        "Datenstand UTC: 2026-12-10T05:07:13+00:00\n"
+        "Datenstand 2026-12-09 (Marktdatenstichtag).\n"
+        "3. Ereignisradar\n"
+        "- Ereignis: FOMC Leitzinsentscheidung (Fed)\n"
+        "- Datum: 2026-12-09\n"
+        "- Kennzahl: Fed Target Range\n"
+        "- Quelle: Federal Reserve / FOMC Termine\n"
+        "\n4. Assetklassenvergleich\n"
+    )
+    normalized, findings = normalize_event_section(
+        report, fomc_requester=lambda *_a, **_k: JanuaryFedResponse(),
+        today=__import__("datetime").date(2026, 12, 10),
+    )
+    assert "Datum: 2027-01-27" in normalized
+    assert "Datum: 2026-12-09" not in normalized
+    assert "FOMC-Zinsentscheid" in normalized
+    assert not any("zukünftigen FOMC-Termin" in item for item in findings)

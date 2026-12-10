@@ -1,0 +1,154 @@
+import ast
+import re
+from pathlib import Path
+
+
+_SOURCE = Path(__file__).resolve().parents[1] / "Trading_Radar_Alleinauswertung.py"
+_TREE = ast.parse(_SOURCE.read_text(encoding="utf-8"))
+_NAMES = {
+    "_trading_radar_report_sections",
+    "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
+    "_trading_radar_unprovenanzierte_treasury_narrative_sperren",
+    "_trading_radar_validate_market_summary_snapshot_consistency",
+    "_trading_radar_validate_report_consistency",
+    "_trading_radar_validate_precious_metal_futures_consistency",
+    "_trading_radar_validate_current_breadth_consistency",
+    "_trading_radar_validate_event_period_provenance",
+    "_trading_radar_delta_metric_display",
+    "_trading_radar_delta_evidence_value",
+    "_trading_radar_sector_rs_key",
+}
+_NODES = []
+for node in _TREE.body:
+    if isinstance(node, ast.FunctionDef) and node.name in _NAMES:
+        _NODES.append(node)
+    elif isinstance(node, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id in {"_SECTION_RE", "_METAL_FUTURES", "_TRADING_RADAR_SECTOR_ETF_TICKERS"}
+        for target in node.targets
+    ):
+        _NODES.append(node)
+_NS = {"re": re}
+exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
+
+synchronize = _NS["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
+sanitize_treasury = _NS["_trading_radar_unprovenanzierte_treasury_narrative_sperren"]
+validate_market = _NS["_trading_radar_validate_market_summary_snapshot_consistency"]
+validate_all = _NS["_trading_radar_validate_report_consistency"]
+
+
+def test_interest_rate_delta_displays_two_decimals_but_cpi_keeps_index_precision():
+    display = _NS["_trading_radar_delta_metric_display"]
+    evidence = _NS["_trading_radar_delta_evidence_value"]
+    assert display("US10Y_NOMINAL", 5.01) == "5.01 %"
+    assert display("US10Y_TIPS_REAL_YIELD", 2.45) == "2.45 %"
+    assert display("US2Y_TREASURY", 4.39) == "4.39 %"
+    assert display("FED_FUNDS_EFFECTIVE_RATE", 3.64) == "3.64 %"
+    assert evidence("US10Y_NOMINAL", 5.01) == "5.01"
+    assert evidence("CPI_INDEX", 336.789) == "336.7890"
+
+
+def _report():
+    return """1. Trading-Radar
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [NEU] Der S&P 500 Index (^GSPC) schließt bei 7257.08 Punkten mit einer 3M-Performance von -4.97%.
+Stärkste Belege: Gesundheit-ETF (XLV) (Relative-Stärke-Matrix (3M) +11.54%) und Basiskonsum-ETF (XLP) (Relative-Stärke-Matrix (3M) +11.48%).
+Wichtigste Gegenbelege: negative Relative-Stärke-Matrix (3M)-Relative-Stärke beim Energie-ETF (XLE) von -3.49% und beim Technologie-ETF (XLK) von -14.98%.
+Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.
+- Marktbreite: SMA50: 9/11 von 11 ETFs.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Thesen-Update
+Thesenregister.
+
+3. Ereignisradar
+Keine relevanten Ereignisse.
+
+4. Assetklassenvergleich
+Zinsen / Dollar: Restriktiv. Belege: Fed Funds Rate 3.89%, 10Y Treasury bei 5.0040 %, Realzins 2.90%.
+Relative-Stärke-Matrix (3M):
+Gewinner: Gesundheit-ETF (XLV) (+11.54%), Basiskonsum-ETF (XLP) (+11.48%), US-Dollar (UUP) (+7.04%).
+Verlierer: Technologie-ETF (XLK) (-14.98%), Silber Future (SI=F) (-32.94%).
+Divergenz: 56.26 Prozentpunkte (Relative-Stärke-Matrix (3M)-Spannweite).
+Relative-Stärke-Matrix (adjusted close; 1M=21 Handelstage, 3M=63 Handelstage):
+Gemeinsamer Datenstichtag: 2026-12-09T00:00:00+00:00
+Sektoren:
+- Energie-ETF (XLE) 1M +1.42%; 3M -2.67%
+- Technologie-ETF (XLK) 1M -5.86%; 3M -13.05%
+- Basiskonsum-ETF (XLP) 1M +0.55%; 3M +10.71%
+- Gesundheit-ETF (XLV) 1M -2.40%; 3M +11.38%
+Gewinner: UUP (+7.04% 3M), Basiskonsum-ETF (XLP) (+10.71% 3M), Gesundheit-ETF (XLV) (+11.38% 3M)
+Verlierer: SLV (-26.07% 3M), USO (-13.36% 3M), Technologie-ETF (XLK) (-13.05% 3M)
+Divergenz: 37.45 Prozentpunkte (3M-Spannweite)
+
+5. Technische Kandidaten
+Keine bestätigten Setups.
+
+8. Daten-/Prüfanhang
+Widersprüche: US10Y Treasury 5.01% (Quelle: NICHT VERFÜGBAR) via FRED vs. 5.004% via Yahoo Live.
+"""
+
+
+def test_market_summary_is_synchronized_to_snapshot_and_matrix():
+    original = _report()
+    assert validate_market(original)
+    updated = sanitize_treasury(synchronize(original))
+
+    assert "7258.07 Punkten" in updated
+    assert "3M-Performance von -4.39%" in updated
+    assert "Marktbreite-Proxy SMA50 bei 9/11" in updated
+    assert "Datenstand 2026-12-09" in updated
+    assert "XLV) (Relative-Stärke-Matrix (3M) +11.38%)" in updated
+    assert "XLP) (Relative-Stärke-Matrix (3M) +10.71%)" in updated
+    assert "Energie-ETF (XLE) von -2.67%" in updated
+    assert "Technologie-ETF (XLK) von -13.05%" in updated
+    assert "Gewinner: UUP (+7.04% 3M), Basiskonsum-ETF (XLP) (+10.71% 3M), Gesundheit-ETF (XLV) (+11.38% 3M)" in updated
+    assert "Divergenz: 37.45 Prozentpunkte (3M-Spannweite)" in updated
+    assert "10Y Treasury bei 5.0040 %" not in updated
+    assert "US10Y Treasury 5.01%" not in updated
+    assert "US10Y Treasury: offener Quellenkonflikt" in updated
+    assert validate_market(updated) == []
+    assert validate_all(updated) == []
+
+
+def test_market_summary_synchronization_is_idempotent():
+    first = sanitize_treasury(synchronize(_report()))
+    second = sanitize_treasury(synchronize(first))
+    assert second == first
+
+
+def test_missing_snapshot_does_not_invent_or_rewrite_values():
+    report = re.sub(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->\s*",
+        "",
+        _report(),
+    )
+    assert synchronize(report) == report
+
+
+def test_pipeline_runs_summary_sync_after_live_snapshot_and_before_scenarios():
+    tree = ast.parse(_SOURCE.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "speichere_ergebnis"
+    )
+    calls = [
+        (node.func.id, node.lineno)
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    positions = {name: min(line for found, line in calls if found == name)
+                 for name in (
+                     "append_live_market_snapshot",
+                     "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
+                     "_trading_radar_unprovenanzierte_treasury_narrative_sperren",
+                     "_trading_radar_szenarien_ergänzen",
+                 )}
+    assert (
+        positions["append_live_market_snapshot"]
+        < positions["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
+        < positions["_trading_radar_unprovenanzierte_treasury_narrative_sperren"]
+        < positions["_trading_radar_szenarien_ergänzen"]
+    )

@@ -60,7 +60,7 @@ def test_run1281_live_tnx_only_in_appendix_is_promoted_and_fred_is_separate():
     assert "Yahoo Finance (^TNX)" in rates_line
     assert "Datenstichtag: 2026-11-04" in rates_line
     assert "10Y Treasury 4,98%" not in rates_line
-    assert "4.9800%" in fred_line and "Datenstichtag: 2026-10-29" in fred_line
+    assert "4.98%" in fred_line and "Datenstichtag: 2026-10-29" in fred_line
     assert "Quelle: FRED DGS10" in fred_line
     assert "Abrufzeit: 2026-10-30T14:30:00+00:00" in fred_line
     assert rates_line != fred_line
@@ -79,7 +79,7 @@ def test_run1281_missing_fred_retrieval_time_is_disclosed_not_fabricated():
     rates_line = next(line for line in executive.splitlines() if line.startswith("Zinsen/Renditen:"))
 
     assert "US-10J-Rendite (^TNX): 4.89%" in rates_line
-    assert "Makro-Cache DGS10 (FRED-Serie): 4.9800%" in executive
+    assert "Makro-Cache DGS10 (FRED-Serie): 4.98%" in executive
     partial_fred_line = next(
         line for line in executive.splitlines() if "Makro-Cache DGS10" in line
     )

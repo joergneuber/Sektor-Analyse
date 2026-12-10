@@ -130,6 +130,99 @@ def test_bond_market_remains_objective_data():
     _assert("Yield-Curve-Form" not in text, "Python still emits qualitative curve interpretation")
 
 
+def test_observed_interest_rates_use_two_decimal_source_precision(monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setattr(
+        m, "fred_series",
+        lambda series_id: pd.DataFrame({
+            "DATE": [pd.Timestamp("2026-12-04")],
+            series_id: [5.01],
+        }),
+    )
+    monkeypatch.setattr(
+        m, "_cache_load",
+        lambda: {"fred": {"DGS10": {
+            "source": "https://api.stlouisfed.org/fred/series/observations",
+            "status": "REAL",
+            "retrieved_at": "2026-12-10T04:43:26+00:00",
+        }}},
+    )
+    rate_series = {
+        "DGS10": "US 10Y Treasury",
+        "DFII10": "Realzins 10Y TIPS",
+        "DGS2": "US 2Y Treasury",
+        "DGS5": "US 5Y Treasury",
+        "DGS30": "US 30Y Treasury",
+        "DFF": "Fed Funds Effective Rate",
+        "DFEDTARU": "Fed Target Range Upper",
+        "DFEDTARL": "Fed Target Range Lower",
+        "ECBDFR": "ECB Deposit Facility Rate",
+    }
+    for series_id, label in rate_series.items():
+        result = m.fred_snapshot(label, series_id)
+        _assert(f"{label}: 5.01 |" in result, f"{series_id} must be displayed to two decimals")
+        _assert("5.0100" not in result, f"{series_id} must not imply four-decimal source precision")
+
+
+def test_bond_market_yields_and_spreads_use_two_decimals():
+    lines = [
+        "US 2Y Treasury: 4.3900 | Datenstand=2026-12-04 | STATUS=REAL",
+        "US 5Y Treasury: 4.5000 | Datenstand=2026-12-04 | STATUS=REAL",
+        "US 10Y Treasury: 5.0100 | Datenstand=2026-12-04 | STATUS=REAL",
+        "US 30Y Treasury: 5.4200 | Datenstand=2026-12-04 | STATUS=REAL",
+        "Realzins 10Y TIPS: 2.4500 | Datenstand=2026-12-04 | STATUS=REAL",
+    ]
+    text = "\\n".join(m.bond_market_snapshot(lines))
+    for expected in (
+        "US 2Y Treasury: 4.39 |",
+        "US 5Y Treasury: 4.50 |",
+        "US 10Y Treasury: 5.01 |",
+        "US 30Y Treasury: 5.42 |",
+        "Realzins 10Y TIPS: 2.45 |",
+        "2Y-10Y Spread: 0.62 |",
+        "5Y-10Y Spread: 0.51 |",
+        "10Y-30Y Spread: 0.41 |",
+        "10Y Nominal-Real Differenz: 2.56 |",
+    ):
+        _assert(expected in text, f"two-decimal bond output missing: {expected}")
+    _assert("5.0100" not in text, "bond snapshot must not imply four-decimal source precision")
+
+
+def test_fed_target_range_is_two_decimals_but_futures_implied_effr_retains_calculation_precision(monkeypatch):
+    import pandas as pd
+
+    meeting = dt.date(2027, 1, 27)
+    monkeypatch.setattr(m, "_next_fomc_date", lambda _today: meeting)
+    monkeypatch.setattr(
+        m, "_fomc_meeting_dates",
+        lambda year: [meeting] if year == 2027 else [],
+    )
+    monkeypatch.setattr(m, "_month_contract", lambda year, month: f"{year}-{month:02d}")
+    monkeypatch.setattr(
+        m, "get_public_fed_futures",
+        lambda: {
+            "2026-12": 96.36,
+            "2027-01": 96.35,
+            "2027-02": 96.34,
+            "2027-03": 96.33,
+        },
+    )
+    monkeypatch.setattr(
+        m, "fred_series",
+        lambda series_id: pd.DataFrame({
+            "DATE": [pd.Timestamp("2026-12-04")],
+            series_id: [3.75 if series_id == "DFEDTARU" else 3.50],
+        }),
+    )
+    result = m.fed_expectation_snapshot(dt.date(2026, 12, 10))
+    target = next(line for line in result if line.startswith("Aktueller Fed-Zielkorridor:"))
+    implied = next(line for line in result if line.startswith("Implizierter EFFR-Start="))
+    _assert("Untergrenze=3.50% | Obergrenze=3.75%" in target, "observed Fed target range must use two decimals")
+    _assert("3.5000%" not in target and "3.7500%" not in target, "target range must not imply four-decimal precision")
+    _assert("Implizierter EFFR-Start=3.6400%" in implied, "calculated futures-implied EFFR keeps calculation precision")
+
+
 def test_python_contains_no_macro_scenario_interpretation():
     text = (ROOT / "makro_szenario.py").read_text(encoding="utf-8")
     forbidden = [
