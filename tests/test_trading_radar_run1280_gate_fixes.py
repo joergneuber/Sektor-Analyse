@@ -1,5 +1,6 @@
 """Regression tests for the 2026-11-05 Trading-Radar report-gate fixes."""
 import importlib.util
+from datetime import date
 from pathlib import Path
 
 from trading_radar_market_first import normalize_event_section
@@ -130,7 +131,9 @@ def test_event_source_newline_wirkung_and_wrapped_live_verification_are_continua
 4. Assetklassenvergleich
 Relative Stärke.
 """
-    normalized, findings = normalize_event_section(report, fomc_requester=_fake_fomc_requester)
+    normalized, findings = normalize_event_section(
+        report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
+    )
     assert findings == []
     assert normalized.count("- Ereignis: FOMC-Sitzung") == 1
     assert "Quelle: Federal Reserve official calendar" in normalized
@@ -261,7 +264,9 @@ def test_same_day_distinct_fomc_decision_and_minutes_remain_separate():
 4. Assetklassenvergleich
 Relative Stärke.
 """
-    normalized, findings = normalize_event_section(report, fomc_requester=_fake_fomc_requester)
+    normalized, findings = normalize_event_section(
+        report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
+    )
     assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
     assert normalized.count("FOMC-Zinsentscheid") >= 2  # header plus continuation summary
     assert "FOMC-Sitzungsprotokoll" in normalized
@@ -330,7 +335,9 @@ Portfolio-Gesamtperformance: NICHT VERFÜGBAR
 Quellen und Datenstände dokumentiert.
 """
     # This is the exact relevant production order in Trading_Radar_Alleinauswertung.py.
-    event_normalized, findings = normalize_event_section(report, fomc_requester=_fake_fomc_requester)
+    event_normalized, findings = normalize_event_section(
+        report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
+    )
     assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
     production_normalizer = _load_production_event_normalizer()
     production_normalized = production_normalizer(event_normalized)
@@ -387,7 +394,9 @@ def test_report_gate_keeps_same_day_fomc_decision_and_minutes_as_separate_record
   - Quellenprüfung: LIVE_VERIFIZIERT — HTTP 200; Datum, FOMC und 14:00 Uhr im abgegrenzten offiziellen Kalenderbereich bestätigt (https://www.federalreserve.gov/newsevents/2026-december.htm; Abruf: https://www.federalreserve.gov/newsevents/2026-december.htm)
 """
     report = report[:event_start] + event_section + report[event_end:]
-    market_first_text, findings = normalize_event_section(report, fomc_requester=_fake_fomc_requester)
+    market_first_text, findings = normalize_event_section(
+        report, fomc_requester=_fake_fomc_requester, today=date(2026, 12, 8)
+    )
     assert any("FOMC-Ereignis nicht live" in item for item in findings), findings
     production_normalizer = _load_production_event_normalizer()
     normalized = production_normalizer(market_first_text)

@@ -1288,7 +1288,7 @@ def test_real_yield_verbleibt_phrase_is_a_changed_metric_against_full_predecesso
         current, previous
     )
     assert "[NEU] Der Realzins 10Y TIPS" not in normalized
-    assert "[GEÄNDERT] Realzins 10Y TIPS 2.7800 % (Vorher: 2.79 → Nachher: 2.78)" in normalized
+    assert "[GEÄNDERT] Realzins 10Y TIPS 2.78 % (Vorher: 2.79 % → Nachher: 2.78 %)" in normalized
     assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
 
 
@@ -1423,7 +1423,7 @@ def test_run1379_b4_production_regression_normalizes_narrative_change_without_fa
     assert normalized != current
     assert "[NEU] Der S&P 500" not in normalized
     assert "[GEÄNDERT] Der S&P 500" in normalized
-    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.0800 %" in normalized
+    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.08 %" in normalized
     assert "[UNVERÄNDERT] ISM Manufacturing PMI 55.4" in normalized
     assert "[UNVERÄNDERT] Kern-CPI 339.9000" in normalized
     assert "ENTFALLEN AUS DER DELTA-LISTE:" not in normalized

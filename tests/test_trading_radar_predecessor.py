@@ -568,7 +568,7 @@ def test_us10y_value_in_full_predecessor_report_body_is_paired_as_changed():
     result = radar.vergleiche_trading_radar_vorberichte(previous, comparison_input)
     assert result["status"] == "VERIFIZIERT"
     assert len(result["geaendert"]) == 1
-    assert result["geaendert"][0]["vorher"] == "US10Y_NOMINAL 4.8500 %"
+    assert result["geaendert"][0]["vorher"] == "US10Y_NOMINAL 4.85 %"
     assert result["entfallen"] == ["VIX bei 23.81."]
     assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
 

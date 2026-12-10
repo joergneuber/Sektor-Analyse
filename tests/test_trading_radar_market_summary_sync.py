@@ -43,7 +43,11 @@ def test_interest_rate_delta_displays_two_decimals_but_cpi_keeps_index_precision
     assert display("US10Y_TIPS_REAL_YIELD", 2.45) == "2.45 %"
     assert display("US2Y_TREASURY", 4.39) == "4.39 %"
     assert display("FED_FUNDS_EFFECTIVE_RATE", 3.64) == "3.64 %"
-    assert evidence("US10Y_NOMINAL", 5.01) == "5.01"
+    assert evidence("US10Y_NOMINAL", 5.01) == "5.01 %"
+    assert evidence("US10Y_TIPS_REAL_YIELD", 2.45) == "2.45 %"
+    assert evidence("US2Y_TREASURY", 4.39) == "4.39 %"
+    assert evidence("FED_FUNDS_EFFECTIVE_RATE", 3.64) == "3.64 %"
+    assert evidence("CME_FEDWATCH_PROBABILITY", 62.5) == "62.50 %"
     assert evidence("CPI_INDEX", 336.789) == "336.7890"
 
 

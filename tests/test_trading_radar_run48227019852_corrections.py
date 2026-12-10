@@ -195,8 +195,8 @@ def test_final_predecessor_normalization_repairs_stale_changed_label_after_later
     )
     findings = production._pruefe_trading_radar_vorberichtsausgabe(normalized, previous)
 
-    assert "1. [UNVERÄNDERT] US10Y_NOMINAL 5.0100 %" in normalized
+    assert "1. [UNVERÄNDERT] US10Y_NOMINAL 5.01 %" in normalized
     assert "[GEÄNDERT] US10Y_NOMINAL" not in normalized
-    assert "4. [UNVERÄNDERT] Realzins 10Y TIPS 2.9000 %" in normalized
+    assert "4. [UNVERÄNDERT] Realzins 10Y TIPS 2.90 %" in normalized
     assert "ENTFALLEN AUS DER DELTA-LISTE:" in normalized
     assert findings == []
