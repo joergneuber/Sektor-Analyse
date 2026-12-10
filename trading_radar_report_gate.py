@@ -2958,6 +2958,42 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             _us10y_observation_records(line, allow_run1270_context=contextual)
         )
 
+    # The executive rates field is the single published US-10Y value. Source
+    # comparisons are audit inputs, not additional report observations.
+    canonical_rates_lines = [
+        line for line in text.splitlines()
+        if re.match(r"(?i)^\s*(?:[-*•]\s*)?Zinsen/Renditen\s*:", line)
+    ]
+    if len(canonical_rates_lines) != 1:
+        errors.append(
+            "M-07: Genau eine kanonische Zinsen/Renditen-Zeile mit einer US-10Y-Beobachtung ist erforderlich."
+        )
+    else:
+        canonical_rates_records = _us10y_observation_records(canonical_rates_lines[0])
+        if len(canonical_rates_records) != 1:
+            errors.append(
+                "M-07: Die kanonische Zinsen/Renditen-Zeile muss genau einen US-10Y-Wert enthalten."
+            )
+    formal_observation_records = [
+        (value, line)
+        for value, line in observation_records
+        if not _is_narrative_placeholder_us10y_reference(line)
+    ]
+    if len(formal_observation_records) != 1:
+        errors.append(
+            "M-07: Im Bericht ist genau eine formale US-10Y-Beobachtung zulässig; "
+            "weitere Quellenwerte gehören ausschließlich in den internen Laufnachweis."
+        )
+    elif canonical_rates_lines and formal_observation_records[0][1] != canonical_rates_lines[0]:
+        errors.append(
+            "M-07: Der einzige formale US-10Y-Wert muss in der kanonischen Zinsen/Renditen-Zeile stehen."
+        )
+    if conflict_observation_groups:
+        errors.append(
+            "M-07: Separate numerische Makro-/Live-Konfliktzeilen sind nicht zulässig; "
+            "nur der kanonische Berichtswert darf als US-10Y-Beobachtung veröffentlicht werden."
+        )
+
     value_bound_observation_records = list(observation_records) + [
         (value, line) for _role, value, line in conflict_observation_records
     ]

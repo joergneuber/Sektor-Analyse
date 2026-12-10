@@ -1738,57 +1738,6 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     # M-07: only the canonical Zinsen/Renditen observation is a market source.
     # Thesis triggers, invalidation levels and other narrative percentages are
     # not observations and must never create a Treasury source conflict.
-    def _balanced_local_parenthetical(value: str) -> str:
-        value = value.lstrip()
-        if not value.startswith("("):
-            return ""
-        depth = 0
-        for index, char in enumerate(value):
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    return value[1:index]
-        return ""
-
-    def _macro_provenance(source_line: str, value_match) -> dict[str, str]:
-        annotation = _balanced_local_parenthetical(source_line[value_match.end():])
-        patterns = {
-            "source": r"(?i)(?:^|[;|])\s*(?:Quelle|Source)\s*[:=]\s*",
-            "retrieved": r"(?i)(?:^|[;|])\s*(?:Abruf|Abrufzeit|Abrufzeitpunkt|Retrieved(?:_At)?)\s*[:=]\s*",
-            "observed": r"(?i)(?:^|[;|])\s*(?:Datenstand|Datenstichtag|Beobachtungsdatum|Observation_Date|DATA_DATE)\s*[:=]\s*",
-            "unit": r"(?i)(?:^|[;|])\s*(?:Einheit|Unit)\s*[:=]\s*",
-            "delay": r"(?i)(?:^|[;|])\s*(?:Verzögerung|Verzoegerung|Delay(?:_Days)?)\s*[:=]\s*",
-        }
-
-        def field_value(pattern):
-            match = re.search(pattern, annotation)
-            if not match:
-                return "NICHT VERFÜGBAR"
-            start = match.end()
-            depth = 0
-            for index in range(start, len(annotation)):
-                char = annotation[index]
-                if char == "(":
-                    depth += 1
-                elif char == ")" and depth:
-                    depth -= 1
-                elif char in ";|" and depth == 0:
-                    return annotation[start:index].strip()
-            return annotation[start:].strip().rstrip(")").strip()
-
-        return {key: field_value(pattern) for key, pattern in patterns.items()}
-
-    macro_observations = []
-    treasury_value_pattern = re.compile(
-        r"(?i)(?:US\s*[- ]?\s*10Y(?:\s*[- ]?Treasury)?"
-        r"|10Y\s*[- ]?US\s*[- ]?Treasury"
-        r"|10\s*[- ]?year\s+US\s+Treasury"
-        r"|10\s*[- ]?year\s+US\s+yield"
-        r"|10\s*[- ]?jährig(?:er|e|en)?\s+US\s*[- ]?(?:Treasury|Rendite))"
-        r"[^\r\n]{0,100}?(\d+(?:[,.]\d+)?)\s*%"
-    )
     for source_line in report_text.splitlines():
         canonical_rate_line = bool(re.match(
             r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?Zinsen/Renditen(?:\*\*)?\s*:",
@@ -2000,20 +1949,6 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                     f"(FRED DGS10 ist in der Zinszeile genannt, aber {reason}; "
                     "keine Makro-Beobachtung erzeugt)."
                 )
-                if tnx is not None:
-                    # Emit an explicitly OPEN, one-sided conflict diagnostic.
-                    # The known Yahoo observation is retained with its own
-                    # provenance; no Makro-Wert is invented. M-07 recognizes
-                    # the incomplete Makro/Live role pair and therefore blocks.
-                    lines.append(
-                        "- QUELLENKONFLIKT: OFFEN | Instrument: US-10Y Treasury | "
-                        f"Live-Wert: {tnx:.4f}% (Quelle: Yahoo Finance (^TNX); "
-                        f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; "
-                        "Einheit: %; Verzögerung: Tages-Schlusskurs) | "
-                        "Makro-Quellenbindung: NICHT EINDEUTIG "
-                        "(FRED DGS10 genannt, aber kein Makro-Wert eindeutig gebunden; "
-                        "kein Makro-Wert wird behauptet)."
-                    )
                 continue
             match = unique_fred_matches[0]
             try:
@@ -2025,61 +1960,12 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                     "keine Makro-Beobachtung erzeugt)."
                 )
                 continue
-            macro_observations.append((observed_value, _macro_provenance(source_line, match)))
             continue
 
-        # A Yahoo ^TNX observation is a market observation, never a macro
-        # observation. Without an explicit FRED DGS10 binding, do not relabel it.
-        if re.search(r"(?i)\bYahoo\s+Finance\b", source_line):
-            continue
-
-        for match in treasury_value_pattern.finditer(source_line):
-            try:
-                observed_value = float(match.group(1).replace(",", "."))
-            except ValueError:
-                continue
-            macro_observations.append((observed_value, _macro_provenance(source_line, match)))
-
-    if tnx is not None:
-        # Keep every distinct value/provenance pair; conflicting metadata must
-        # remain visible so M-07 can reject ambiguity instead of hiding it.
-        distinct_records = {}
-        for value, provenance in macro_observations:
-            key = (round(value, 6), tuple(provenance.items()))
-            distinct_records[key] = (value, provenance)
-        for macro_value, provenance in sorted(distinct_records.values(), key=lambda item: item[0]):
-            if abs(macro_value - tnx) < 0.001:
-                continue
-            macro_fields = (
-                f"Quelle: {provenance['source']}; "
-                f"Abrufzeit: {provenance['retrieved']}; "
-                f"Datenstichtag: {provenance['observed']}; "
-                f"Einheit: {provenance['unit']}; "
-                f"Verzögerung: {provenance['delay']}"
-            )
-            live_fields = (
-                f"Quelle: Yahoo Finance (^TNX); Abrufzeit: {now}; "
-                f"Datenstichtag: {tnx_observation_date}; Einheit: %; "
-                "Verzögerung: Tages-Schlusskurs"
-            )
-            macro_date_match = re.search(r"\d{4}-\d{2}-\d{2}", provenance["observed"])
-            live_date_match = re.search(r"\d{4}-\d{2}-\d{2}", tnx_observation_date)
-            dates_differ = bool(
-                macro_date_match and live_date_match
-                and macro_date_match.group(0) != live_date_match.group(0)
-            )
-            observation_label = (
-                "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN"
-                if dates_differ else "GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN"
-            )
-            lines.append(
-                f"- {observation_label} | Instrument: US-10Y Treasury | "
-                f"Makro-Wert: {macro_value:.4f}% "
-                f"(Makro-Provenienz: {macro_fields}) | "
-                f"Live-Wert: {tnx:.4f}% ({live_fields}) | "
-                "Beide Werte bleiben mit eigenem Datenstichtag und eigener Provenienz erhalten; "
-                "sie werden nicht als gleichzeitige Messung verglichen und nicht überschrieben."
-            )
+    # FRED identity checks above are diagnostic-only. The production report
+    # enrichment uses the macro source to complete only an explicitly
+    # value-bound FRED observation, then compares it with the live ^TNX close.
+    # Alternate values are not emitted as a second Makro/Live report row.
 
     groups = {
         "Indizes": [("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq"), ("^RUT", "Russell 2000")],

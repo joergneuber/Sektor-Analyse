@@ -22490,12 +22490,6 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
     if not isinstance(text, str) or not text:
         return text
 
-    source_file = None
-    for label, raw_path in (eingabedateien or {}).items():
-        if "makro" in str(label).casefold() and raw_path:
-            source_file = os.path.basename(os.fspath(raw_path))
-            break
-
     def _top_level_segments(segment):
         """Return (delimiter, start, end) segments split only outside parentheses."""
         parts = []
@@ -23357,8 +23351,6 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                 line = line + " | " + diagnostic_marker
                 output.append(line)
                 continue
-            if source_file and not re.search(r"(?i)(?:^|[|;(])\s*Quelldatei\s*[:=]", line):
-                line += f" | Quelldatei: {source_file}"
             output.append(line)
             continue
 
@@ -23516,138 +23508,350 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             )
             line = line[:suffix_start] + suffix
 
-        if source_file and not re.search(r"(?i)(?:^|[|;(])\s*Quelldatei\s*[:=]", line):
-            line += f" | Quelldatei: {source_file}"
         output.append(line)
 
-    # Promote the fully sourced live ^TNX close into the canonical executive
-    # rates line. The Gemini narrative may contain an unqualified "10Y Treasury"
-    # value while the explicit US observation exists only in the live appendix;
-    # the report gate reads the executive line and must see that same evidence.
-    # Keep any matching FRED DGS10 value as a separate dated observation;
-    # select the newest fully sourced observation for the executive field.
-    live_index = None
-    live_field = None
-    live_value = None
-    live_metadata = None
-    for index, candidate_line in enumerate(output):
-        if not re.search(r"(?i)^\s*[-*•]\s+US-10J-Rendite\s*\(\^TNX\)", candidate_line):
-            continue
-        live_match = re.search(
-            r"(?i)US-10J-Rendite\s*\(\^TNX\)\s*:\s*"
-            r"(?P<value>[+-]?\d+(?:[,.]\d+)?)\s*%",
-            candidate_line,
-        )
-        if not live_match:
-            continue
-        annotation = _local_parenthesized_annotation(candidate_line, live_match.end())
-        if not annotation:
-            continue
-        live_metadata = fields(annotation[2])
-        if (
-            not re.search(r"(?i)Yahoo Finance\s*\(\^TNX\)", live_metadata.get("Quelle", ""))
-            or any(is_missing(live_metadata.get(key)) for key in ("Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung"))
-            or live_metadata.get("Einheit", "").strip() != "%"
-        ):
-            continue
-        live_index = index
-        live_value = float(live_match.group("value").replace(",", "."))
-        # Keep the observation and its complete local provenance only. The
-        # trailing source-file note is not part of the canonical field value.
-        live_field = candidate_line[:annotation[1] + 1].strip().lstrip("-*• ")
-        if source_file:
-            live_field += f" | Quelldatei: {source_file}"
-        break
-
-    rates_index = next(
-        (index for index, line in enumerate(output)
-         if re.match(r"(?i)^\s*(?:[-*•]\s*)?Zinsen/Renditen\s*:", line)),
-        None,
-    )
-    if live_index is not None and rates_index is not None and live_field:
-        rates_line = output[rates_index]
-        rates_match = re.match(r"(?i)^([ \t]*(?:[-*•]\s*)?Zinsen/Renditen\s*:\s*)(.*)$", rates_line)
-        if rates_match:
-            current_rates_value = rates_match.group(2).strip()
-            # A previous pass already promoted the same live observation.
-            # Do not prepend it again when this function is called after a save.
-            already_promoted = bool(re.search(
-                r"(?i)US-10J-Rendite\s*\(\^TNX\)\s*:\s*"
-                + re.escape(str(live_value)).replace(r"\.", r"[.,]") + r"\s*%|"
-                r"US\s+10Y\s+Treasury\s*\(\s*FRED\s+DGS10",
-                current_rates_value,
-            ))
-            if already_promoted:
-                return "\n".join(output)
-            remainder = current_rates_value
-            generic_match = re.search(
-                r"(?i)(?:^|[,;]\s*)10Y Treasury\s+(?:bei\s+)?"
-                r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%",
-                remainder,
+    # Publish exactly one canonical nominal US-10Y observation. Source
+    # comparisons remain in the loaded macro/live evidence, but alternate
+    # values are not repeated as competing report observations.
+    def _canonical_candidate(value, metadata):
+        required = ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+        if not isinstance(metadata, dict) or any(is_missing(metadata.get(key)) for key in required):
+            return None
+        if str(metadata.get("Einheit", "")).strip() != "%":
+            return None
+        source = str(metadata.get("Quelle") or "").strip()
+        if not _is_valid_nominal_us10y_macro_source(metadata):
+            return None
+        is_fred = bool(re.search(
+            r"(?i)\bFRED\b.*(?<![A-Z0-9])DGS10(?![A-Z0-9])", source
+        ))
+        is_yahoo = bool(re.search(
+            r"(?i)\bYahoo\s+Finance\b.*\^TNX", source
+        ))
+        # A provenance field must identify exactly one provider/instrument.
+        # Mixed FRED/Yahoo labels are not a valid single-source observation.
+        if is_fred == is_yahoo:
+            return None
+        series_ids = {
+            item.upper() for item in re.findall(
+                r"(?i)(?<![A-Z0-9])[A-Z]{1,8}\d+[A-Z0-9._-]*(?![A-Z0-9])",
+                source,
             )
-            macro_note = None
-            if generic_match:
-                raw_generic = generic_match.group("value").replace(",", ".")
-                decimals = len(raw_generic.split(".", 1)[1]) if "." in raw_generic else 0
-                try:
-                    generic_value = float(raw_generic)
-                except ValueError:
-                    generic_value = None
-                matched_metadata = (
-                    source_metadata_for(generic_value, decimals)
-                    if generic_value is not None else {}
+        }
+        if is_fred:
+            kind = "FRED"
+            if series_ids != {"DGS10"}:
+                return None
+        else:
+            kind = "YAHOO"
+            if series_ids:
+                return None
+        try:
+            numeric_value = float(value)
+            retrieved = datetime.datetime.fromisoformat(
+                str(metadata.get("Abrufzeit") or "").strip().replace("Z", "+00:00")
+            )
+            if retrieved.tzinfo is None or retrieved.utcoffset() is None:
+                return None
+            observed_raw = str(metadata.get("Datenstichtag") or "").strip()
+            if "T" in observed_raw:
+                observed = datetime.datetime.fromisoformat(
+                    observed_raw.replace("Z", "+00:00")
                 )
-                matched_macro_value = next((
-                    source_value for source_value, metadata in macro_observations
-                    if abs(source_value - generic_value) <= (0.5 * (10 ** (-decimals)) + 1e-8)
-                    and metadata == matched_metadata
-                ), None) if generic_value is not None and matched_metadata else None
-                remaining = (remainder[:generic_match.start()] + remainder[generic_match.end():]).strip(" ,;")
-                if matched_macro_value is not None:
-                    required_macro = ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
-                    complete_macro = all(not is_missing(matched_metadata.get(key)) for key in required_macro)
-                    complete_macro = complete_macro and matched_metadata.get("Einheit", "").strip() == "%"
-                    if complete_macro:
-                        fred_field = (
-                            f"US 10Y Treasury (FRED DGS10; Status={matched_metadata.get('Status', 'UNBEKANNT')}): "
-                            f"{matched_macro_value:.2f}% ("
-                            + _format_local_provenance(matched_metadata) + ")"
-                            + (f" | Quelldatei: {source_file}" if source_file else "")
-                        )
-                        try:
-                            live_date = datetime.date.fromisoformat(str(live_metadata.get("Datenstichtag", ""))[:10])
-                            fred_date = datetime.date.fromisoformat(str(matched_metadata.get("Datenstichtag", ""))[:10])
-                        except (TypeError, ValueError):
-                            live_date = fred_date = None
-                        if live_date is not None and fred_date is not None and fred_date >= live_date:
-                            # The newest complete observation is the executive
-                            # value. The other sourced observation remains in
-                            # its own line (Yahoo in the live appendix).
-                            live_field = fred_field
-                        else:
-                            macro_note = "- " + fred_field + "."
-                    else:
-                        missing_fields = [key for key in required_macro if is_missing(matched_metadata.get(key))]
-                        macro_note = (
-                            f"- Makro-Cache DGS10 (FRED-Serie): {matched_macro_value:.2f}% "
-                            f"(Datenstichtag: {matched_metadata.get('Datenstichtag', 'NICHT VERFÜGBAR')}; "
-                            f"Status: {matched_metadata.get('Status', 'UNBEKANNT')}; "
-                            f"fehlende Provenienzfelder: {', '.join(missing_fields) or 'Einheit'}; "
-                            "nicht als vollständige Quellenbeobachtung gewertet)."
-                        )
-                else:
-                    macro_note = (
-                        f"- Nicht zugeordneter Makro-Textwert: 10Y Treasury {raw_generic}% "
-                        "(keine wertgleiche DGS10-Quellenbeobachtung im geladenen Makro-Briefing)."
-                    )
+                if observed.tzinfo is None or observed.utcoffset() is None:
+                    return None
+                observation_date = observed.date()
             else:
-                remaining = remainder
+                observation_date = datetime.date.fromisoformat(observed_raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(numeric_value) or observation_date is None:
+            return None
+        delay = str(metadata.get("Verzögerung") or "").strip()
+        numeric_delay = re.fullmatch(
+            r"(?i)\d+(?:[.,]\d+)?\s*(?:kalendertage?n?|tage?n?|"
+            r"börsentage?n?|handelstage?n?|minuten?|stunden?|sekunden?|"
+            r"days?|business\s+days?|minutes?|hours?)",
+            delay,
+        )
+        cadence_delay = re.fullmatch(
+            r"(?i)(?:Tages[- ]Schlusskurs|Tagesabschluss|End[- ]of[- ]Day|"
+            r"EOD|Realtime|Echtzeit|Intraday)",
+            delay,
+        )
+        if not (numeric_delay or cadence_delay):
+            return None
+        raw_value = str(value).strip().replace(",", ".")
+        precision = len(raw_value.split(".", 1)[1]) if "." in raw_value else 0
+        normalized_metadata = dict(metadata)
+        if kind == "YAHOO":
+            normalized_metadata["Quelle"] = "Yahoo Finance (^TNX)"
+        return {
+            "kind": kind,
+            "value": numeric_value,
+            "precision": precision,
+            "date": observation_date,
+            "metadata": normalized_metadata,
+        }
 
-            # The newest complete observation is first on the canonical field
-            # line (M-02); the other source remains separate for M-07 validation.
-            output[rates_index] = rates_match.group(1) + live_field + (f"; {remaining}" if remaining else "")
-            if macro_note and not any(macro_note.split(":", 1)[0] in line for line in output):
-                output.insert(rates_index + 1, macro_note)
+    canonical_candidates = []
+    # FRED metadata is eligible only when it is bound to an explicit report
+    # observation by the provenance enricher below. A nearby macro value must
+    # never cross an opaque/foreign annotation boundary or invent a report row.
+    # Also collect source-bound observations already present in the report.
+    # This includes the live ^TNX close added by the market snapshot and allows
+    # a later idempotent pass to retain a previously selected FRED record even
+    # when the original macro file is no longer passed to this function.
+    for candidate_line in output:
+        for match in production_us10y_matches(candidate_line):
+            annotation = _local_parenthesized_annotation(candidate_line, match.end())
+            if not annotation:
+                continue
+            metadata = fields(annotation[2])
+            candidate = _canonical_candidate(
+                match.group("value").replace(",", "."), metadata
+            )
+            if candidate:
+                canonical_candidates.append(candidate)
+
+        # A previous production pass may have put a complete FRED record in a
+        # Makro/Live comparison row. Treat its role-bound Makro value as an
+        # input candidate before the comparison row is removed from the report.
+        if re.search(
+            r"(?i)ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN|"
+            r"GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN|QUELLENKONFLIKT\s*:",
+            candidate_line,
+        ):
+            macro_value_match = re.search(
+                r"(?i)Makro-Wert\s*:\s*([+-]?\d+(?:[,.]\d+)?)\s*%",
+                candidate_line,
+            )
+            if macro_value_match:
+                annotation = _local_parenthesized_annotation(
+                    candidate_line, macro_value_match.end()
+                )
+                if annotation:
+                    marker = re.match(
+                        r"(?i)\s*Makro-Provenienz\s*:\s*", annotation[2]
+                    )
+                    if marker:
+                        macro_metadata = fields(annotation[2][marker.end():])
+                        candidate = _canonical_candidate(
+                            macro_value_match.group(1).replace(",", "."),
+                            macro_metadata,
+                        )
+                        if candidate:
+                            canonical_candidates.append(candidate)
+
+    # Collapse duplicate observations. A lower-precision rendering within
+    # half of its displayed unit is treated as the same source observation;
+    # materially different values on one source/date remain ambiguous.
+    grouped_candidates = {}
+    for candidate in canonical_candidates:
+        key = (candidate["kind"], candidate["date"])
+        grouped_candidates.setdefault(key, []).append(candidate)
+    eligible_candidates = []
+    for (kind, observation_date), group in grouped_candidates.items():
+        values = [item["value"] for item in group]
+        # Compare at the precision of the least precise rendering in this
+        # source/date group. A 2-decimal display may round a 3/4-decimal close;
+        # two 4-decimal observations must not be collapsed with a 0.005 band.
+        least_precision = min(item["precision"] for item in group)
+        rounding_tolerance = (0.5 * (10 ** (-least_precision))) + 1e-8
+        if max(values) - min(values) > rounding_tolerance:
+            continue
+        signatures = {
+            (
+                item["kind"],
+                str(item["metadata"].get("Datenstichtag") or "").strip(),
+                str(item["metadata"].get("Einheit") or "").strip(),
+                str(item["metadata"].get("Verzögerung") or "").strip(),
+            )
+            for item in group
+        }
+        if len(signatures) != 1:
+            continue
+        selected_record = max(
+            group,
+            key=lambda item: (
+                item["precision"],
+                str(item["metadata"].get("Abrufzeit") or ""),
+                len(str(item["metadata"].get("Quelle") or "")),
+            ),
+        )
+        eligible_candidates.append(selected_record)
+
+    if eligible_candidates:
+        # Newest observed date wins. FRED wins only when the observation dates
+        # are identical; source retrieval time never outranks data freshness.
+        selected = max(
+            eligible_candidates,
+            key=lambda item: (item["date"], 1 if item["kind"] == "FRED" else 0),
+        )
+        selected_metadata = selected["metadata"]
+        if selected["kind"] == "FRED":
+            canonical_field = (
+                f"US-10J-Rendite (FRED DGS10 / US10Y_NOMINAL): "
+                f"{selected['value']:.2f}% ({_format_local_provenance(selected_metadata)})"
+            )
+        else:
+            canonical_field = (
+                f"US-10J-Rendite (^TNX): "
+                f"{selected['value']:.2f}% ({_format_local_provenance(selected_metadata)})"
+            )
+        def _remove_us10y_values(line):
+            """Remove formal US-10Y value records without eating foreign notes."""
+            cleaned = line
+
+            def balanced_close(source, open_pos):
+                depth = 0
+                for position in range(open_pos, len(source)):
+                    if source[position] == "(":
+                        depth += 1
+                    elif source[position] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            return position
+                return None
+
+            def own_provenance(note):
+                parsed = fields(note)
+                recognized = any(
+                    key in parsed
+                    for key in ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+                )
+                return "FOREIGN_CONTEXT" not in parsed and (
+                    recognized or re.search(r"(?i)FRED\s+DGS10|Yahoo\s+Finance|US10Y_NOMINAL", note)
+                )
+
+            # First remove US-10J labels with balanced nested instrument aliases.
+            label_pattern = re.compile(r"(?i)US-10J-Rendite\s*")
+            for label_match in reversed(list(label_pattern.finditer(cleaned))):
+                start = label_match.start()
+                cursor = label_match.end()
+                while cursor < len(cleaned) and cleaned[cursor].isspace():
+                    cursor += 1
+                if cursor < len(cleaned) and cleaned[cursor] == "(":
+                    close_pos = balanced_close(cleaned, cursor)
+                    if close_pos is None:
+                        continue
+                    cursor = close_pos + 1
+                operator = re.match(r"(?i)\s*(?::|=|bei\b)?\s*", cleaned[cursor:])
+                if operator:
+                    cursor += operator.end()
+                value_match = re.match(r"[+-]?\d+(?:[,.]\d+)?\s*%", cleaned[cursor:])
+                if not value_match:
+                    continue
+                end = cursor + value_match.end()
+                annotation = _local_parenthesized_annotation(cleaned, end)
+                if annotation and own_provenance(annotation[2]):
+                    end = annotation[1] + 1
+                    while True:
+                        next_cursor = end
+                        while next_cursor < len(cleaned) and cleaned[next_cursor].isspace():
+                            next_cursor += 1
+                        next_annotation = _local_parenthesized_annotation(cleaned, next_cursor)
+                        if not next_annotation or not own_provenance(next_annotation[2]):
+                            break
+                        end = next_annotation[1] + 1
+                suffix = re.match(r"\s*[;,|]\s*", cleaned[end:])
+                prefix = re.search(r"[;,|]\s*$", cleaned[:start])
+                if suffix:
+                    end += suffix.end()
+                elif prefix:
+                    start = prefix.start()
+                cleaned = cleaned[:start] + cleaned[end:]
+
+            # Then remove generic US 10Y Treasury labels not covered above.
+            for match in reversed(production_us10y_matches(cleaned)):
+                start, end = match.start(), match.end()
+                annotation = _local_parenthesized_annotation(cleaned, end)
+                if annotation and own_provenance(annotation[2]):
+                    end = annotation[1] + 1
+                suffix = re.match(r"\s*[;,|]\s*", cleaned[end:])
+                prefix = re.search(r"[;,|]\s*$", cleaned[:start])
+                if suffix:
+                    end += suffix.end()
+                elif prefix:
+                    start = prefix.start()
+                cleaned = cleaned[:start] + cleaned[end:]
+            cleaned = re.sub(r"([;,|])\s*(?=[;,|])", "", cleaned)
+            return cleaned
+
+
+        # A previous pass may have attached this diagnostic while the report
+        # still contained multiple Treasury values. Once a fully sourced
+        # canonical observation has been selected, the marker is stale.
+        resolved_treasury_marker = re.compile(
+            r"(?i)(?:\s*[;,|]\s*)?Treasury-Provenienzprüfung\s*:\s*"
+            r"MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR"
+        )
+        output = [resolved_treasury_marker.sub("", line) for line in output]
+
+        rates_index = next(
+            (
+                index for index, line in enumerate(output)
+                if re.match(r"(?i)^\s*(?:[-*•]\s*)?Zinsen/Renditen\s*:", line)
+            ),
+            None,
+        )
+        if rates_index is not None:
+            rates_match = re.match(
+                r"(?i)^([ \t]*(?:[-*•]\s*)?Zinsen/Renditen\s*:\s*)(.*)$",
+                output[rates_index],
+            )
+            if rates_match:
+                original_body = rates_match.group(2)
+                had_terminal_period = original_body.rstrip().endswith(".")
+                remainder = _remove_us10y_values(original_body).strip(" ;,|.")
+                remainder = re.sub(
+                    r"(?i)\s*[;|,]?\s*Quelldatei\s*[:=]\s*[^;|]+",
+                    "",
+                    remainder,
+                ).strip(" ;,|.")
+                # Remove bare FRED comparison numbers while preserving
+                # metric-labelled values and unrelated parenthetical notes.
+                bare_fred_pattern = re.compile(
+                    r"(?i)(?:^|[;,|/]\s*)(?:"
+                    r"[+-]?\d+(?:[,.]\d+)?\s*%\s*\(\s*FRED\s+DGS10\b[^)]*\)|"
+                    r"FRED\s+DGS10(?:\s*\([^)]*\))?\s*[:=]\s*"
+                    r"[+-]?\d+(?:[,.]\d+)?\s*%)"
+                )
+                remainder = bare_fred_pattern.sub("", remainder)
+                remainder = re.sub(r"([;,|])\s*(?=[;,|])", "", remainder)
+                remainder = remainder.strip(" ;,|.")
+                remainder = re.sub(r"([;,|])\s*(?=[;,|])", "", remainder).strip(" ;,|.")
+                if remainder and had_terminal_period:
+                    remainder += "."
+                elif not remainder and had_terminal_period:
+                    canonical_field += "."
+                output[rates_index] = rates_match.group(1) + canonical_field
+                if remainder:
+                    output.insert(rates_index + 1, f"Weitere Zins- und Renditeindikatoren: {remainder}")
+
+            compacted_output = []
+            for index, line in enumerate(output):
+                if index == rates_index:
+                    compacted_output.append(line)
+                    continue
+                if re.search(
+                    r"(?i)QUELLENKONFLIKT\s*:|ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN|"
+                    r"GETRENNT DOKUMENTIERTE US-10Y-BEOBACHTUNGEN",
+                    line,
+                ):
+                    continue
+                if re.match(
+                    r"(?i)^\s*[-*•]\s*(?:US-10J-Rendite|US\s+10Y\s+Treasury|"
+                    r"Makro-Cache DGS10|Nicht zugeordneter Makro-Textwert)\b",
+                    line,
+                ):
+                    continue
+                if production_us10y_matches(line):
+                    line = _remove_us10y_values(line)
+                    if not line.strip(" -*•:;,.|"):
+                        continue
+                compacted_output.append(line)
+            output = compacted_output
 
     return "\n".join(output)
 
