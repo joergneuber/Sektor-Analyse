@@ -536,7 +536,14 @@ jobs:
           restore-keys: |
             nmm-macro-cache-v6-${{ runner.os }}-
 
+      # Vor dem Erzeugen entfernen: Ein fehlgeschlagener Makro-Lauf darf niemals
+      # ein altes Briefing als heutige Quelle oder als Run-Artefakt hinterlassen.
+      - name: Altes Makro-Briefing vor Tageslauf entfernen
+        id: macro-briefing-cleanup
+        run: rm -f Makro_Briefing\(*\).txt Makro_Briefing*.txt
+
       - name: Makro-Datenpaket erstellen
+        id: macro-briefing
         continue-on-error: true
         run: python makro_szenario.py
         env:
@@ -545,6 +552,18 @@ jobs:
           # auch nach laengeren Vorstufen noch verwenden. Der Cache wurde zu
           # Job-Beginn geleert und enthaelt daher nur diesen aktuellen Lauf.
           NMM_MARKET_CACHE_TTL_MINUTES: "120"
+
+      # Das Makro-Briefing ist die autoritative Zahlen- und Provenienzquelle
+      # des Trading-Radars. Es muss auch bei NICHT_FINAL als Run-Artefakt
+      # verfuegbar sein, damit Fehler ohne Drive-Freigabe reproduzierbar bleiben.
+      - name: Aktuelles Makro-Briefing als Run-Artefakt sichern
+        if: ${{ always() && steps.macro-briefing-cleanup.outcome == 'success' && hashFiles('Makro_Briefing(*).txt') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-makro-briefing-${{ github.run_id }}
+          path: Makro_Briefing(*).txt
+          if-no-files-found: warn
+          retention-days: 90
 
       - name: Persistenten Makro-Cache explizit speichern
         if: always()
