@@ -1,0 +1,31 @@
+3. Ereignisradar
+- Ereignis: FOMC-Zinsentscheid
+Event-ID: FOMC_DECISION
+Datum: 2027-01-27
+Uhrzeit: 14:00
+Zeitzone: America/New_York (EDT/EST gemäß Ereignisdatum)
+Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+Quelle: Federal Reserve, offizieller Kalender (https://www.federalreserve.gov/newsevents/2027-january.htm?view=calendar)
+Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt, ist nicht vertrauenswürdig oder nicht live verifiziert; Fed-Verifikationsdiagnose: Fed-Kalenderprüfung fehlgeschlagen; https://www.federalreserve.gov/newsevents/2027-january.htm?view=calendar -> HTTP 404 | https://www.federalreserve.gov/newsevents/2027-january.htm -> HTTP 404)
+- Zeitraum: Monatsende / Dezember 2026
+  - Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  - Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  - Betroffene These/Assetklasse/konkrete offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar | iShares Core MSCI World UCITS ETF USD (Acc) (EUNL.DE)
+  - Szenarien: Unter Konsens (unerwartete Zinssenkung): Stärkung von zinssensitiven Wachstumswerten; Entsprechend Konsens: Fortsetzung des substanzorientierten Regimes; Über Konsens: Druck auf Anleihen und Aktien.
+  - Reaktionskanäle: US-Treasury-Yields, US-Dollar-Index (DXY), Sektorrotation.
+  - Bestätigung/Widerlegung: Bestätigung der Zinsstabilität stützt Inflations- und Infrastrukturthese; harte Straffung invalidiert Basisszenario.
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2027-01-27
+Uhrzeit: 14:30
+Zeitzone: America/New_York (EDT/EST gemäß Ereignisdatum)
+Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+Quelle: Federal Reserve, offizieller Kalender (https://www.federalreserve.gov/newsevents/2027-january.htm?view=calendar)
+Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt, ist nicht vertrauenswürdig oder nicht live verifiziert; Fed-Verifikationsdiagnose: Fed-Kalenderprüfung fehlgeschlagen; https://www.federalreserve.gov/newsevents/2027-january.htm?view=calendar -> HTTP 404 | https://www.federalreserve.gov/newsevents/2027-january.htm -> HTTP 404)
+- Zeitraum: Dezember 2026
+  - Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  - Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  - Betroffene These/Assetklasse/konkrete offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar
+  - Szenarien: Falkenhafter Ton erhöht Druck auf Aktien; dovisher Ton stützt Risikoassets.
+  - Reaktionskanäle: Anleiherenditen, Aktienmärkte, Devisenmärkte.
+  - Bestätigung/Widerlegung: Bestätigung des restriktiven Pfads stützt das Zinsregime.
