@@ -3257,6 +3257,10 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
                 r"Event-ID|Datum|Date|Kennzahl|Quelle|Source|Quellenprüfung)\s*[:=]",
                 line,
             )
+            or re.search(
+                r"(?i)\bFOMC\s+Member\s+[A-Z][A-Za-z.\'-]+(?:\s+[A-Z][A-Za-z.\'-]+)*\s+Speaks?\b",
+                line,
+            )
             for line in preserved_preamble
         )
         trailing_is_safe = all(
@@ -4347,7 +4351,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         )
         is_unverified_fomc_speaker_placeholder = bool(
             re.search(
-                r"(?i)\bFOMC\s+Member\s+[A-Z][A-Za-z.-]+\s+Speaks?\b",
+                r"(?i)\bFOMC\s+Member\s+[A-Z][A-Za-z.\'-]+(?:\s+[A-Z][A-Za-z.\'-]+)*\s+Speaks?\b",
                 plain_rec,
             )
             or event_id_match
