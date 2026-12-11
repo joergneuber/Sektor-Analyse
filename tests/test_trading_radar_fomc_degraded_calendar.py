@@ -319,3 +319,164 @@ Assetklassenvergleich mit nachvollziehbaren Belegen und Gegenargumenten.
     blockers, warnings = radar._trading_radar_partition_event_quality_findings(findings)
     assert blockers == []
     assert warnings
+
+
+def test_event_without_date_and_verifiable_source_is_removed_not_a_finality_blocker():
+    report = """3. Ereignisradar
+- Ereignis: FOMC Member Barkin Speaks
+Event-ID: FOMC_BARKIN_SPEAKS
+Datum: NICHT VERFÜGBAR (kein verifizierbarer zukünftiger FOMC-Termin)
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Kennzahl: FOMC Member Barkin Speaks / Geldpolitische Rede
+- Zeitraum: Dezember 2026
+- Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt; Quelle fehlt, ist nicht vertrauenswürdig oder nicht live verifiziert)
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    blockers, warnings = radar._trading_radar_partition_event_quality_findings(
+        findings
+    )
+
+    assert "Barkin" not in event_section
+    assert "FOMC_BARKIN_SPEAKS" not in event_section
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
+    assert blockers == []
+    assert warnings == [
+        "Ereignis ohne Datum und verifizierte Quelle entfernt"
+    ]
+
+    normalized_again, findings_again = market.normalize_event_section(
+        normalized, today=date(2026, 12, 11)
+    )
+    assert normalized_again == normalized
+    assert findings_again == []
+
+
+def test_event_with_date_but_unverified_source_remains_a_hard_blocker():
+    report = """3. Ereignisradar
+- Ereignis: ADP Weekly Employment Change
+Event-ID: ADP_EMPLOYMENT_CHANGE
+Datum: 2026-12-08
+Uhrzeit: NICHT VERFÜGBAR
+Zeitzone: NICHT VERFÜGBAR
+Kennzahl: ADP Weekly Employment Change
+Berichtszeitraum: November 2026
+Quelle: ForexFactory (LIVE)
+Quellenprüfung: NICHT VERIFIZIERT (Quelle fehlt)
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    blockers, warnings = radar._trading_radar_partition_event_quality_findings(
+        findings
+    )
+
+    assert "ADP_EMPLOYMENT_CHANGE" in event_section
+    assert "Datum: 2026-12-08" in event_section
+    assert "Ereignis ohne verifizierte Quelle" in blockers
+    assert warnings == []
+
+
+def test_fomc_speaker_with_unverified_input_date_is_removed_after_calendar_checks():
+    report = """3. Ereignisradar
+- Ereignis: FOMC Member Barkin Speaks
+Event-ID: FOMC_BARKIN_SPEAKS
+Datum: 2027-01-27
+Uhrzeit: NICHT VERFÜGBAR
+Zeitzone: NICHT VERFÜGBAR
+Kennzahl: FOMC Member Barkin Speaks / Geldpolitische Rede
+Quellenprüfung: NICHT VERIFIZIERT (kein offizieller Speaker-Nachweis)
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    blockers, warnings = radar._trading_radar_partition_event_quality_findings(
+        findings
+    )
+
+    # The supplied date is not trusted for a speaker event and is removed by
+    # the pre-existing FOMC calendar checks. The new rule then removes only
+    # this now-undated, source-unverified placeholder.
+    assert "Barkin" not in event_section
+    assert "FOMC_BARKIN_SPEAKS" not in event_section
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
+    assert blockers == []
+    assert warnings == [
+        "Ereignis ohne Datum und verifizierte Quelle entfernt"
+    ]
+
+
+def test_empty_event_state_preserves_explanatory_intro_when_only_speaker_placeholder_is_removed():
+    intro = "Hinweis: Geprüft werden ausschließlich relevante, belegbare Termine."
+    report = f"""3. Ereignisradar
+{intro}
+
+- Ereignis: FOMC Member Barkin Speaks
+Event-ID: FOMC_BARKIN_SPEAKS
+Datum: NICHT VERFÜGBAR
+Uhrzeit: NICHT VERFÜGBAR
+Quellenprüfung: NICHT VERIFIZIERT
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+
+    assert intro in event_section
+    assert "Barkin" not in event_section
+    assert "FOMC_BARKIN_SPEAKS" not in event_section
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
+    assert findings == ["Ereignis ohne Datum und verifizierte Quelle entfernt"]
+
+    normalized_again, findings_again = market.normalize_event_section(
+        normalized, today=date(2026, 12, 11)
+    )
+    assert normalized_again == normalized
+    assert findings_again == []
+
+
+def test_no_events_marker_still_discards_orphaned_placeholder_fields_before_marker():
+    report = """3. Ereignisradar
+- Uhrzeit: NICHT VERFÜGBAR
+* Keine relevanten Ereignisse im geprüften Zeitraum.
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
+    assert "Uhrzeit:" not in event_section
+    assert findings == []
