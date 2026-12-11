@@ -98,7 +98,7 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
 
     @patch("bitcoin_youtube.requests.get")
-    def test_initial_bootstrap_never_backfills_older_feed_entries(self, get):
+    def test_historical_bootstrap_queues_all_uploads_from_cutoff(self, get):
         get.return_value = self.response(
             "Transcript: Bitcoin BTC Gold goldpreis XAU/USD Silver silber XAG/USD "
             "technical analysis trend support resistance."
@@ -132,9 +132,9 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
             patch.object(market, "_fetch_channel_entries", side_effect=[[newest, older], [later, newest, older]]),
         ):
             first = market.prepare_youtube_market_context()
-            self.assertEqual(first["bitcoin"], [VIDEO_ID])
-            self.assertEqual(first["gold"], [VIDEO_ID])
-            self.assertEqual(first["silver"], [VIDEO_ID])
+            self.assertEqual(set(first["bitcoin"]), {VIDEO_ID, "older123456"})
+            self.assertEqual(set(first["gold"]), {VIDEO_ID, "older123456"})
+            self.assertEqual(set(first["silver"]), {VIDEO_ID, "older123456"})
             market.mark_youtube_market_context_processed()
 
             second = market.prepare_youtube_market_context()
@@ -143,9 +143,8 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
         self.assertEqual(second["gold"], ["newvid12345"])
         self.assertEqual(second["silver"], ["newvid12345"])
         requested_ids = [call.args[0].rsplit("/", 1)[-1].split(".")[0] for call in get.call_args_list]
-        self.assertEqual(requested_ids, [VIDEO_ID, "newvid12345"])
-        self.assertNotIn("older123456", requested_ids)
-        self.assertEqual(get.call_count, 2)
+        self.assertEqual(set(requested_ids), {VIDEO_ID, "older123456", "newvid12345"})
+        self.assertEqual(get.call_count, 3)
 
     @patch("bitcoin_youtube.requests.get")
     def test_pending_video_reappears_after_report_failure_from_cache(self, get):
@@ -310,12 +309,12 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
             patch.object(btc, "_fetch_transcript", side_effect=transcript_for),
         ):
             first = market.prepare_youtube_market_context()
-            self.assertEqual(first["gold"], ["goldvid0001", "goldvid0002", "goldvid0003"])
+            self.assertEqual(set(first["gold"]), {"bothvid0001", "goldvid0001", "goldvid0002"})
             self.assertEqual(first["silver"], ["bothvid0001"])
             market.mark_youtube_market_context_processed()
 
             second = market.prepare_youtube_market_context()
-            self.assertEqual(second["gold"], ["bothvid0001"])
+            self.assertEqual(second["gold"], ["goldvid0003"])
             self.assertEqual(second["silver"], [])
 
             market.mark_youtube_market_context_processed()
@@ -339,6 +338,10 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
         self.assertNotIn("python -m unittest tests.test_youtube_transcript_cache", workflow)
         self.assertNotIn("YouTube-Transcript-Cache Regressionstest", workflow)
         self.assertIn("YOUTUBE_TRANSCRIPT_API_KEY: ${{ secrets.YOUTUBE_TRANSCRIPT_API_KEY }}", workflow)
+        prepare_block = workflow.split("id: youtube-market-sources", 1)[1].split("run: python youtube_market_sources.py", 1)[0]
+        self.assertIn("continue-on-error: true", prepare_block)
+        self.assertIn("YouTube-Briefings bei Vorbereitungsfehler entfernen", workflow)
+        self.assertIn("steps.youtube-market-sources.outcome == 'success'", workflow)
         self.assertIn("path: .youtube_transcript_cache", workflow)
         restore_block = workflow.split("id: youtube-transcript-cache-restore", 1)[1].split(
             "- name: Externe YouTube-Marktquellen vorbereiten", 1
@@ -346,6 +349,136 @@ class YouTubeTranscriptCacheTests(unittest.TestCase):
         self.assertIn("continue-on-error: true", restore_block)
         self.assertIn("hashFiles('.youtube_transcript_cache/*.json')", workflow)
         self.assertIn("${{ github.run_attempt }}", workflow)
+
+    @patch("bitcoin_youtube.requests.get")
+    def test_daily_budget_limits_provider_requests_to_ten(self, get):
+        get.return_value = self.response()
+        for index in range(10):
+            video_id = f"v{index:010d}"
+            self.assertEqual(btc._fetch_transcript(video_id), TRANSCRIPT)
+        with self.assertRaisesRegex(RuntimeError, "Tageslimit von 10"):
+            btc._fetch_transcript("lastvid0001")
+        self.assertEqual(get.call_count, 10)
+        budget = json.loads((self.cache_dir / "daily_budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(budget["requests_reserved"], 10)
+
+    @patch("bitcoin_youtube.requests.get")
+    def test_http_401_blocks_further_provider_requests_for_utc_day(self, get):
+        response = self.response(error=requests.HTTPError("unauthorized"))
+        response.status_code = 401
+        response.headers = {}
+        get.return_value = response
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            btc._fetch_transcript(VIDEO_ID)
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            btc._fetch_transcript("othervid001")
+        self.assertEqual(get.call_count, 1)
+
+    def test_upload_discovery_failure_uses_already_persisted_queue(self):
+        queued = {
+            "video_id": VIDEO_ID, "title": "Bitcoin Gold Silver Outlook",
+            "published": "2026-12-11T00:00:00Z",
+            "url": f"https://www.youtube.com/watch?v={VIDEO_ID}",
+            "channel_id": "UC1234567890123456789012",
+        }
+        btc_dir = self.cache_dir / "btc_state"
+        market_dir = self.cache_dir / "market_state"
+        market_dir.mkdir()
+        (market_dir / "state.json").write_text(json.dumps({
+            "initialized": True, "historical_backfill_seeded": True,
+            "video_queue": [queued], "processed_by_market": {"gold": [], "silver": []},
+            "pending_by_market": {"gold": [], "silver": []},
+        }), encoding="utf-8")
+        configs = copy.deepcopy(market.MARKETS)
+        for name in configs:
+            configs[name]["briefing"] = self.cache_dir / f"{name}.txt"
+        with (
+            patch.object(btc, "STATE_DIR", btc_dir),
+            patch.object(btc, "STATE_FILE", btc_dir / "state.json"),
+            patch.object(btc, "BRIEFING_FILE", self.cache_dir / "Bitcoin.txt"),
+            patch.object(market, "STATE_DIR", market_dir),
+            patch.object(market, "STATE_FILE", market_dir / "state.json"),
+            patch.object(market, "INCLUDED_FILE", market_dir / "included_for_gemini.json"),
+            patch.object(market, "MARKETS", configs),
+            patch.object(market, "_fetch_channel_entries", side_effect=RuntimeError("YouTube API unavailable")),
+            patch.object(btc, "prepare_bitcoin_youtube_context", return_value=[]),
+            patch.object(btc, "_fetch_transcript", return_value="Transcript: gold goldpreis xau support trend silver silber xag resistance"),
+        ):
+            result = market.prepare_youtube_market_context()
+        self.assertIn(VIDEO_ID, result["gold"])
+        self.assertIn(VIDEO_ID, result["silver"])
+        self.assertTrue((configs["gold"]["briefing"]).exists())
+
+    @patch("youtube_market_sources.requests.get")
+    def test_upload_discovery_paginates_until_cutoff(self, get):
+        channel_response = Mock()
+        channel_response.json.return_value = {
+            "items": [{"id": "UC1234567890123456789012", "contentDetails": {
+                "relatedPlaylists": {"uploads": "UU1234567890123456789012"}
+            }}]
+        }
+        first_page = Mock()
+        first_page.json.return_value = {
+            "items": [{
+                "snippet": {"title": "Video newer", "publishedAt": "2026-12-11T00:00:00Z",
+                            "resourceId": {"videoId": "newvideo0001"}},
+                "contentDetails": {"videoId": "newvideo0001"},
+            }],
+            "nextPageToken": "page-2",
+        }
+        second_page = Mock()
+        second_page.json.return_value = {
+            "items": [{
+                "snippet": {"title": "Video at cutoff", "publishedAt": "2026-12-01T00:00:00Z",
+                            "resourceId": {"videoId": "cutoffvid01"}},
+                "contentDetails": {"videoId": "cutoffvid01"},
+            }, {
+                "snippet": {"title": "Video before cutoff", "publishedAt": "2026-11-30T00:00:00Z",
+                            "resourceId": {"videoId": "beforevid01"}},
+                "contentDetails": {"videoId": "beforevid01"},
+            }],
+            "nextPageToken": "page-3",
+        }
+        get.side_effect = [channel_response, first_page, second_page]
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "youtube-test-key"}):
+            entries = market._fetch_channel_entries()
+        self.assertEqual({entry["video_id"] for entry in entries}, {"newvideo0001", "cutoffvid01"})
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(get.call_args_list[2].kwargs["params"]["pageToken"], "page-2")
+        self.assertEqual(get.call_args_list[1].kwargs["params"]["maxResults"], 50)
+
+    @patch("bitcoin_youtube.requests.get")
+    def test_http_429_honors_retry_after_without_another_request(self, get):
+        response = self.response(error=requests.HTTPError("rate limited"))
+        response.status_code = 429
+        response.headers = {"Retry-After": "3600"}
+        get.return_value = response
+        with self.assertRaisesRegex(RuntimeError, "HTTP 429"):
+            btc._fetch_transcript(VIDEO_ID)
+        with self.assertRaisesRegex(RuntimeError, "Retry-After"):
+            btc._fetch_transcript("othervid001")
+        self.assertEqual(get.call_count, 1)
+
+    def test_corrupt_daily_budget_fails_closed_at_ten(self):
+        (self.cache_dir / "daily_budget.json").write_text("not-json", encoding="utf-8")
+        budget = btc._load_transcript_daily_budget()
+        self.assertEqual(budget["requests_reserved"], 10)
+
+    def test_prune_does_not_delete_daily_budget_file(self):
+        budget_path = self.cache_dir / "daily_budget.json"
+        budget_path.write_text(json.dumps({"utc_date": dt.datetime.now(dt.timezone.utc).date().isoformat(),
+                                           "requests_reserved": 4}), encoding="utf-8")
+        btc._prune_transcript_cache()
+        self.assertTrue(budget_path.exists())
+
+    def test_merge_queue_keeps_only_post_cutoff_videos_and_orders_oldest_first(self):
+        entries = [
+            {"video_id": "newvideo0001", "published": "2026-12-11T00:00:00Z"},
+            {"video_id": "oldvideo0001", "published": "2026-11-30T23:59:59Z"},
+            {"video_id": "midvideo0001", "published": "2026-12-01T00:00:00Z"},
+        ]
+        queue = market._merge_queue([], entries)
+        self.assertEqual([item["video_id"] for item in queue], ["midvideo0001", "newvideo0001"])
 
     def test_prune_removes_entries_at_60_days(self):
         old = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=60)
