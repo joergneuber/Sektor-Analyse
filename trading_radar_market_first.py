@@ -3226,17 +3226,54 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     if no_events:
         # A no-events statement must not be followed by orphaned event-field
         # placeholders; they otherwise get misread as a malformed event record.
+        # Explanatory preamble text before the marker is safe to retain, provided
+        # it contains no event boundary or event identity/date fields.
         nonempty = [line.strip() for line in body.splitlines() if line.strip()]
         allowed = re.compile(
             r"(?i)^(?:[-*•]\s*)?(?:Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|Kennzahl|Indikator|"
             r"Berichtszeitraum|Zeitraum|Vorwert|Letzter Wert|Konsens|Istwert|Quelle)\s*[:=]\s*"
             r"(?:NICHT VERFÜGBAR(?:\s*\([^)]*\))?|[-–—]|TBD|TBA|N/?A|NA|UNBEKANNT|FEHLT|UNKLAR).*$"
         )
-        if all(re.search(
-            r"(?i)^[-*•]?\s*keine\s+(?:relevanten\s+)?(?:anstehenden\s+)?ereignisse",
-            line,
-        ) or allowed.fullmatch(line) or line in {"---"} for line in nonempty):
-            clean_body = "\n\n* Keine relevanten Ereignisse im geprüften Zeitraum.\n\n"
+        marker_index = next(
+            index for index, line in enumerate(nonempty)
+            if re.search(
+                r"(?i)^[-*•]?\s*keine\s+(?:relevanten\s+)?(?:anstehenden\s+)?ereignisse",
+                line,
+            )
+        )
+        preamble = nonempty[:marker_index]
+        trailing = nonempty[marker_index + 1:]
+        # Preserve the old cleanup behavior for orphaned placeholder fields
+        # that appeared before the no-events marker; they are not explanatory
+        # prose and must not be retained in the canonical empty state.
+        preserved_preamble = [
+            line for line in preamble
+            if not allowed.fullmatch(line) and line not in {"---"}
+        ]
+        preamble_has_event_content = any(
+            re.match(r"(?i)^(?:[-*•]\s+|\d+[.)]\s+)", line)
+            or re.match(
+                r"(?i)^(?:Ereignis\s*\d*|Termin|Event|Ereignis[- ]Uhrzeit|"
+                r"Event-ID|Datum|Date|Kennzahl|Quelle|Source|Quellenprüfung)\s*[:=]",
+                line,
+            )
+            for line in preserved_preamble
+        )
+        trailing_is_safe = all(
+            allowed.fullmatch(line)
+            or line in {"---"}
+            or re.search(
+                r"(?i)^[-*•]?\s*keine\s+(?:relevanten\s+)?(?:anstehenden\s+)?ereignisse",
+                line,
+            )
+            for line in trailing
+        )
+        if not preamble_has_event_content and trailing_is_safe:
+            clean_body = (
+                "\n\n" + "\n".join(preserved_preamble) + "\n\n"
+                if preserved_preamble
+                else "\n\n"
+            ) + "* Keine relevanten Ereignisse im geprüften Zeitraum.\n\n"
             return report_text[:start] + clean_body + report_text[end:], []
     if re.fullmatch(r"(?is)\s*(?:keine\s+(?:relevanten\s+)?(?:anstehenden\s+)?ereignisse[^\n]*\s*)?", body):
         return report_text, []
@@ -3561,6 +3598,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         records = normalized_records
 
     seen = set(); unique = []; findings = []
+    discarded_unverifiable_events = 0
     for rec_lines in records:
         rec = "\n".join(rec_lines).strip()
         name_m = re.search(r"(?im)^\s*(?:[-*•]\s*)?(?:Ereignis|Termin|Event|Kennzahl|Indikator)?\s*[:=]?\s*(.+?)\s*$", rec_lines[0])
@@ -4295,6 +4333,35 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             date_value,
         ))
         date_present = bool(date_value) and not date_is_placeholder and _is_valid_calendar_event_date(date_value)
+        # A named event with neither a valid date surviving the existing
+        # calendar checks nor a verifiable source is unsupported, not an
+        # actionable calendar entry. A merely supplied but unverified date
+        # (for example, for a FOMC speaker) is not sufficient evidence.
+        # Remove that record instead of letting a model-generated placeholder
+        # downgrade an otherwise complete analysis. Records with a verified
+        # date or trusted source evidence remain subject to the existing
+        # fail-closed checks below.
+        event_id_match = re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?Event-ID\s*[:=]\s*(FOMC_[A-Z0-9_]*_SPEAKS)\s*$",
+            plain_rec,
+        )
+        is_unverified_fomc_speaker_placeholder = bool(
+            re.search(
+                r"(?i)\bFOMC\s+Member\s+[A-Z][A-Za-z.-]+\s+Speaks?\b",
+                plain_rec,
+            )
+            or event_id_match
+        )
+        if (
+            is_unverified_fomc_speaker_placeholder
+            and not date_present
+            and not source_present
+        ):
+            discarded_unverifiable_events += 1
+            findings.append(
+                "Ereignis ohne Datum und verifizierte Quelle entfernt"
+            )
+            continue
         if not source_present and not event_fomc_kind:
             findings.append("Ereignis ohne verifizierte Quelle")
         if not date_present:
@@ -4369,6 +4436,22 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             rec = "\n".join(cleaned_fomc_lines)
         unique.append(rec)
     rebuilt = "\n".join(intro + ([""] if intro and unique else []) + [r for r in unique])
+    if not unique and discarded_unverifiable_events:
+        # If every concrete record was unsupported, leave a clear empty-state
+        # declaration. Preserve any explanatory text that preceded the first
+        # event record; it is not part of the discarded placeholder.
+        # This exact wording is recognized by the downstream report gate as
+        # an explicit no-events result.
+        preserved_intro = rebuilt.rstrip()
+        clean_body = (
+            "\n" + preserved_intro + "\n\n"
+            if preserved_intro
+            else "\n\n"
+        ) + "* Keine relevanten Ereignisse im geprüften Zeitraum.\n\n"
+        return (
+            report_text[:start] + clean_body + report_text[end:],
+            sorted(set(findings)),
+        )
     if not unique and body.strip():
         findings.append("Ereignisradar konnte nicht sicher normalisiert werden")
         return report_text, findings

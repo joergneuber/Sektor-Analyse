@@ -21212,6 +21212,7 @@ def _trading_radar_partition_event_quality_findings(findings):
     warning_prefixes = (
         "FOMC-Uhrzeit nicht live verifiziert; Datum im vorläufigen Fed-Jahreskalender aufgeführt",
         "FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert",
+        "Ereignis ohne Datum und verifizierte Quelle entfernt",
     )
     blockers = []
     warnings = []
