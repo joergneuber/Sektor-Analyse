@@ -1,0 +1,42 @@
+name: Isolated YouTube Transcript API Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_id:
+        description: "YouTube video ID from the configured channel (11 characters)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  transcript-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependency
+        run: python -m pip install requests
+
+      - name: Fetch exactly one transcript
+        env:
+          YOUTUBE_TRANSCRIPT_API_KEY: ${{ secrets.YOUTUBE_TRANSCRIPT_API_KEY }}
+          VIDEO_ID: ${{ inputs.video_id }}
+        run: python tests/test_youtube_transcript_api.py --video-id "$VIDEO_ID"
+
+      - name: Upload transcript result
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-transcript-smoke-test
+          path: youtube_transcript_test.txt
+          if-no-files-found: error
+          retention-days: 3
