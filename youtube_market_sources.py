@@ -1,8 +1,8 @@
 """Additional qualitative YouTube market sources for Gold and Silver.
 
-The existing Bitcoin Trading DE implementation in bitcoin_youtube.py remains
-unchanged. This module reuses its feed/transcript helpers for Gold/Silver and
-adds separate qualitative briefings without touching any trading calculations.
+This module shares the channel upload queue and transcript cache across Bitcoin,
+Gold and Silver. It adds historical discovery since 2026-12-01 without touching
+any trading calculations.
 """
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ STATE_FILE = STATE_DIR / "state.json"
 INCLUDED_FILE = STATE_DIR / "included_for_gemini.json"
 MAX_NEW_RELEVANT_VIDEOS = 3
 MAX_TRANSCRIPT_CHARS = 18000
+HISTORICAL_CUTOFF = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+MAX_UPLOAD_PAGES = 100
 
 GENERAL_RELEVANCE_TERMS = (
     "chartanalyse", "technical analysis", "technische analyse", "rsi", "macd",
@@ -59,36 +61,24 @@ MARKETS: dict[str, dict[str, Any]] = {
 
 
 def _fetch_channel_entries() -> list[dict[str, Any]]:
-    """Fetch recent uploads from the public channel via YouTube Data API v3."""
+    """Fetch every upload from the historical cutoff onward, newest page first."""
     api_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError(
-            "YOUTUBE_API_KEY ist nicht gesetzt. Bitte als GitHub Secret bereitstellen."
-        )
+        raise RuntimeError("YOUTUBE_API_KEY ist nicht gesetzt. Bitte als GitHub Secret bereitstellen.")
 
-    # Resolve the public channel by its handle. This avoids scraping YouTube
-    # HTML and avoids the deprecated/broken RSS feed used by the old BTC path.
     handle_match = re.search(r"/@([^/?#]+)", btc.CHANNEL_URL)
     if not handle_match:
-        raise RuntimeError(
-            f"YouTube-Handle konnte aus CHANNEL_URL nicht ermittelt werden: {btc.CHANNEL_URL}"
-        )
+        raise RuntimeError(f"YouTube-Handle konnte nicht aus CHANNEL_URL ermittelt werden: {btc.CHANNEL_URL}")
     handle = handle_match.group(1)
-
     base_url = "https://www.googleapis.com/youtube/v3"
-
     try:
-        channel_response = requests.get(
+        response = requests.get(
             f"{base_url}/channels",
-            params={
-                "part": "contentDetails",
-                "forHandle": f"@{handle}",
-                "key": api_key,
-            },
+            params={"part": "contentDetails", "forHandle": f"@{handle}", "key": api_key},
             timeout=20,
         )
-        channel_response.raise_for_status()
-        channel_data = channel_response.json()
+        response.raise_for_status()
+        channel_data = response.json()
     except requests.RequestException as exc:
         raise RuntimeError(f"YouTube Data API channels.list fehlgeschlagen: {exc}") from exc
     except ValueError as exc:
@@ -96,76 +86,76 @@ def _fetch_channel_entries() -> list[dict[str, Any]]:
 
     channels = channel_data.get("items") or []
     if not channels:
-        raise RuntimeError(
-            f"YouTube Data API hat keinen Kanal für @{handle} zurückgegeben."
-        )
-
+        raise RuntimeError(f"YouTube Data API hat keinen Kanal für @{handle} zurückgegeben.")
     channel = channels[0]
     channel_id = channel.get("id")
-    uploads_playlist_id = (
-        channel.get("contentDetails", {})
-        .get("relatedPlaylists", {})
-        .get("uploads")
-    )
+    uploads_playlist_id = (channel.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads"))
     if not channel_id or not uploads_playlist_id:
-        raise RuntimeError(
-            "YouTube Data API lieferte keine gültige Channel-ID bzw. Uploads-Playlist-ID."
-        )
-
-    try:
-        playlist_response = requests.get(
-            f"{base_url}/playlistItems",
-            params={
-                "part": "snippet,contentDetails",
-                "playlistId": uploads_playlist_id,
-                "maxResults": 10,
-                "key": api_key,
-            },
-            timeout=20,
-        )
-        playlist_response.raise_for_status()
-        playlist_data = playlist_response.json()
-    except requests.RequestException as exc:
-        raise RuntimeError(
-            f"YouTube Data API playlistItems.list fehlgeschlagen: {exc}"
-        ) from exc
-    except ValueError as exc:
-        raise RuntimeError(
-            "YouTube Data API lieferte keine gültige JSON-Antwort für playlistItems.list."
-        ) from exc
+        raise RuntimeError("YouTube Data API lieferte keine gültige Channel-ID bzw. Uploads-Playlist-ID.")
 
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
+    page_token = None
+    pages = 0
+    reached_cutoff = False
+    while pages < MAX_UPLOAD_PAGES:
+        params = {
+            "part": "snippet,contentDetails", "playlistId": uploads_playlist_id,
+            "maxResults": 50, "key": api_key,
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        try:
+            response = requests.get(f"{base_url}/playlistItems", params=params, timeout=20)
+            response.raise_for_status()
+            page_data = response.json()
+        except requests.RequestException as exc:
+            raise RuntimeError(f"YouTube Data API playlistItems.list fehlgeschlagen (Seite {pages + 1}): {exc}") from exc
+        except ValueError as exc:
+            raise RuntimeError(f"YouTube Data API lieferte ungültiges JSON (Seite {pages + 1}).") from exc
 
-    for item in playlist_data.get("items", []):
-        snippet = item.get("snippet") or {}
-        content = item.get("contentDetails") or {}
-        resource = snippet.get("resourceId") or {}
+        pages += 1
+        for item in page_data.get("items", []):
+            snippet = item.get("snippet") or {}
+            content = item.get("contentDetails") or {}
+            resource = snippet.get("resourceId") or {}
+            video_id = content.get("videoId") or resource.get("videoId")
+            title = snippet.get("title")
+            published = str(content.get("videoPublishedAt") or snippet.get("publishedAt") or "")
+            if not video_id or not title or video_id in seen:
+                continue
+            try:
+                published_at = dt.datetime.fromisoformat(published.replace("Z", "+00:00"))
+                if published_at.tzinfo is None:
+                    published_at = published_at.replace(tzinfo=dt.timezone.utc)
+                published_at = published_at.astimezone(dt.timezone.utc)
+            except ValueError:
+                # An undated upload cannot safely be assigned to the historical window.
+                print(f"WARNUNG: Upload {video_id} ohne gültigen Veröffentlichungszeitpunkt übersprungen.")
+                continue
+            if published_at < HISTORICAL_CUTOFF:
+                reached_cutoff = True
+                continue
+            entries.append({
+                "video_id": video_id, "title": btc.html.unescape(str(title)),
+                "published": published, "url": f"https://www.youtube.com/watch?v={video_id}",
+                "channel_id": channel_id,
+            })
+            seen.add(video_id)
 
-        video_id = content.get("videoId") or resource.get("videoId")
-        title = snippet.get("title")
-        published = content.get("videoPublishedAt") or snippet.get("publishedAt") or ""
+        if reached_cutoff:
+            break
+        page_token = page_data.get("nextPageToken")
+        if not page_token:
+            break
+    else:
+        raise RuntimeError(f"Uploads-Paginierung erreichte Sicherheitslimit von {MAX_UPLOAD_PAGES} Seiten vor dem Stichtag.")
 
-        if not video_id or not title or video_id in seen:
-            continue
-
-        entries.append({
-            "video_id": video_id,
-            "title": btc.html.unescape(str(title)),
-            "published": str(published),
-            "url": f"https://www.youtube.com/watch?v={video_id}",
-            "channel_id": channel_id,
-        })
-        seen.add(video_id)
-
-    if not entries:
-        raise RuntimeError(
-            "YouTube Data API hat die Uploads-Playlist erreicht, aber keine Videos geliefert."
-        )
-
+    entries.sort(key=lambda item: (item.get("published", ""), item["video_id"]))
     print(
-        f"YouTube Data API: Kanal @{handle}, "
-        f"Channel-ID {channel_id}, {len(entries)} aktuelle Uploads gefunden."
+        f"YouTube Data API: Kanal @{handle}, Channel-ID {channel_id}, "
+        f"{len(entries)} Uploads seit {HISTORICAL_CUTOFF.date().isoformat()} gefunden "
+        f"({pages} Playlist-Seiten geprüft)."
     )
     return entries
 
@@ -178,6 +168,8 @@ def _load_state() -> dict[str, Any]:
                 value.setdefault("initialized", False)
                 value.setdefault("processed_video_ids", [])
                 value.setdefault("pending_by_market", {k: [] for k in MARKETS})
+                value.setdefault("video_queue", [])
+                value.setdefault("historical_backfill_seeded", False)
                 # Migrate the former global completion list conservatively:
                 # entries already marked processed by the old implementation
                 # must not be backfilled into either market after deployment.
@@ -199,6 +191,8 @@ def _load_state() -> dict[str, Any]:
         "processed_video_ids": [],
         "processed_by_market": {k: [] for k in MARKETS},
         "pending_by_market": {k: [] for k in MARKETS},
+        "video_queue": [],
+        "historical_backfill_seeded": False,
     }
 
 
@@ -302,19 +296,81 @@ def _write_briefings(items_by_market: dict[str, list[dict[str, Any]]]) -> None:
         config["briefing"].write_text("\n".join(lines), encoding="utf-8")
 
 
-def prepare_youtube_market_context() -> dict[str, list[str]]:
-    """Fetch the shared channel once and independently classify videos for Gold/Silver."""
-    entries = _fetch_channel_entries()
+def _merge_queue(existing: list[dict[str, Any]], discovered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    for entry in existing + discovered:
+        video_id = str(entry.get("video_id", ""))
+        if not video_id:
+            continue
+        try:
+            published = dt.datetime.fromisoformat(str(entry.get("published", "")).replace("Z", "+00:00"))
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=dt.timezone.utc)
+            if published.astimezone(dt.timezone.utc) < HISTORICAL_CUTOFF:
+                continue
+        except ValueError:
+            continue
+        by_id[video_id] = entry
+    return sorted(by_id.values(), key=lambda item: (item.get("published", ""), item["video_id"]))
 
-    # Reuse the existing Bitcoin relevance/state/briefing logic unchanged.
-    # Only its feed lookup is supplied by the shared channel fetch above.
+
+def _seed_historical_backfill(state: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    """Undo legacy bootstrap skips once so all post-cutoff uploads enter the queue."""
+    if state.get("historical_backfill_seeded"):
+        return
+    queued_ids = {entry["video_id"] for entry in entries}
+    btc_state = btc._load_state()
+    btc_state["processed_video_ids"] = [
+        video_id for video_id in btc_state.get("processed_video_ids", []) if video_id not in queued_ids
+    ]
+    btc_state["pending_video_ids"] = list(dict.fromkeys(
+        btc_state.get("pending_video_ids", []) + sorted(queued_ids)
+    ))
+    btc._save_state(btc_state)
+    for market_name in MARKETS:
+        state.setdefault("processed_by_market", {}).setdefault(market_name, [])
+        state["processed_by_market"][market_name] = [
+            video_id for video_id in state["processed_by_market"][market_name] if video_id not in queued_ids
+        ]
+    state["processed_video_ids"] = [
+        video_id for video_id in state.get("processed_video_ids", []) if video_id not in queued_ids
+    ]
+    state["historical_backfill_seeded"] = True
+
+
+def _prune_completed_queue(state: dict[str, Any]) -> None:
+    btc_processed = set(btc._load_state().get("processed_video_ids", []))
+    processed_by_market = {
+        market: set(state.get("processed_by_market", {}).get(market, [])) for market in MARKETS
+    }
+    state["video_queue"] = [
+        entry for entry in state.get("video_queue", [])
+        if entry.get("video_id") not in btc_processed
+        or any(entry.get("video_id") not in processed_by_market[market] for market in MARKETS)
+    ]
+
+
+def prepare_youtube_market_context() -> dict[str, list[str]]:
+    """Discover and persist the historical queue, then classify shared transcripts."""
+    # Never allow a previous run's included-ID manifest to be confirmed after a failed prep.
+    INCLUDED_FILE.unlink(missing_ok=True)
+    state = _load_state()
+    try:
+        discovered = _fetch_channel_entries()
+    except Exception as exc:
+        if not state.get("video_queue"):
+            raise
+        print(f"WARNUNG: Upload-Ermittlung fehlgeschlagen; vorhandene Queue wird weiterverarbeitet: {exc}")
+        discovered = []
+    queue = _merge_queue(state.get("video_queue", []), discovered)
+    _seed_historical_backfill(state, queue)
+    state["video_queue"] = queue
+    _save_state(state)  # Discovery is durable before transcript calls begin.
+
+    entries = queue
     original_fetch_feed = btc._fetch_feed
     original_resolve_channel_id = btc._resolve_channel_id
-    api_channel_id = None
     try:
-        # The shared API fetch already resolved the channel. Reuse that ID so
-        # the existing BTC processor does not perform another web/RSS lookup.
-        api_channel_id = None
         btc._fetch_feed = lambda _channel_id: entries
         btc._resolve_channel_id = lambda: (
             entries[0].get("channel_id") if entries and entries[0].get("channel_id") else original_resolve_channel_id()
@@ -324,38 +380,19 @@ def prepare_youtube_market_context() -> dict[str, list[str]]:
         btc._fetch_feed = original_fetch_feed
         btc._resolve_channel_id = original_resolve_channel_id
 
-    state = _load_state()
     processed_by_market = {
-        market: set(state.get("processed_by_market", {}).get(market, []))
-        for market in MARKETS
+        market: set(state.get("processed_by_market", {}).get(market, [])) for market in MARKETS
     }
     pending_by_market = {k: set(v) for k, v in state.get("pending_by_market", {}).items()}
     pending_by_market = {k: pending_by_market.get(k, set()) for k in MARKETS}
 
-    if not entries:
-        _write_briefings({k: [] for k in MARKETS})
-        INCLUDED_FILE.write_text(json.dumps({"bitcoin": btc_ids, **{k: [] for k in MARKETS}}, indent=2), encoding="utf-8")
-        return {"bitcoin": btc_ids, "gold": [], "silver": []}
-
-    if not state.get("initialized"):
-        # Only the newest upload is eligible on first initialization. Older
-        # items already in the initial feed are deliberately skipped forever;
-        # otherwise they would be treated as new on the next scheduled run.
-        candidates = entries[:1]
-        for market in MARKETS:
-            processed_by_market[market].update(entry["video_id"] for entry in entries[1:])
-        state["initialized"] = True
-    else:
-        candidates = [
-            entry for entry in entries
-            if any(entry["video_id"] not in processed_by_market[market] for market in MARKETS)
-        ]
-
     items_by_market: dict[str, list[dict[str, Any]]] = {k: [] for k in MARKETS}
-    for entry in candidates:
+    for entry in entries:
         if all(len(items_by_market[k]) >= MAX_NEW_RELEVANT_VIDEOS for k in MARKETS):
             break
         video_id = entry["video_id"]
+        if all(video_id in processed_by_market[k] for k in MARKETS):
+            continue
         try:
             transcript = _clean_transcript(btc._fetch_transcript(video_id))
         except Exception as exc:
@@ -363,8 +400,6 @@ def prepare_youtube_market_context() -> dict[str, list[str]]:
             continue
 
         for market_name, config in MARKETS.items():
-            # A market's successful confirmation must never mark another
-            # market complete. Each market owns its own processed/pending IDs.
             if video_id in processed_by_market[market_name]:
                 continue
             score, hits = _score_market(entry["title"], transcript, config)
@@ -378,17 +413,14 @@ def prepare_youtube_market_context() -> dict[str, list[str]]:
                 pending_by_market[market_name].discard(video_id)
                 processed_by_market[market_name].add(video_id)
 
-    # Keep the legacy global list as the intersection: a video is globally
-    # complete only after both Gold and Silver have completed it.
     processed = set.intersection(*(processed_by_market[k] for k in MARKETS))
     state["processed_video_ids"] = sorted(processed)[-200:]
-    state["processed_by_market"] = {
-        k: sorted(v)[-200:] for k, v in processed_by_market.items()
-    }
+    state["processed_by_market"] = {k: sorted(v)[-200:] for k, v in processed_by_market.items()}
     state["pending_by_market"] = {k: sorted(v) for k, v in pending_by_market.items()}
+    _prune_completed_queue(state)
     print(
         "YouTube-Marktquellen: "
-        f"neu/geprüft={len(candidates)}, "
+        f"Queue={len(state['video_queue'])}, entdeckt/geprüft={len(entries)}, "
         + ", ".join(f"{k}={len(items_by_market[k])}" for k in MARKETS)
     )
     _save_state(state)
@@ -430,6 +462,7 @@ def mark_youtube_market_context_processed() -> None:
     }
     state["pending_by_market"] = {k: sorted(v) for k, v in pending_by_market.items()}
     state["processed_video_ids"] = sorted(processed)[-200:]
+    _prune_completed_queue(state)
     _save_state(state)
 
 

@@ -35,6 +35,7 @@ STATE_FILE = STATE_DIR / "state.json"
 TRANSCRIPT_CACHE_DIR = Path(__file__).resolve().parent / ".youtube_transcript_cache"
 TRANSCRIPT_CACHE_TTL_DAYS = 60
 TRANSCRIPT_CACHE_MAX_BYTES = 2 * 1024 * 1024
+TRANSCRIPT_DAILY_REQUEST_LIMIT = 10
 _TRANSCRIPT_FAILURES_THIS_RUN: dict[str, str] = {}
 _TRANSCRIPT_RESULTS_THIS_RUN: dict[str, str] = {}
 BRIEFING_FILE = Path(__file__).resolve().parent / "Bitcoin_Trading_DE_Briefing.txt"
@@ -179,6 +180,8 @@ def _prune_transcript_cache(now: dt.datetime | None = None) -> None:
     TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     current = now or dt.datetime.now(dt.timezone.utc)
     for path in TRANSCRIPT_CACHE_DIR.glob("*.json"):
+        if path.name == "daily_budget.json":
+            continue
         try:
             video_id = path.stem
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -243,6 +246,91 @@ def _write_cached_transcript(video_id: str, transcript: str) -> None:
             os.unlink(temp_name)
 
 
+def _load_transcript_daily_budget(now: dt.datetime | None = None) -> dict[str, Any]:
+    current = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    today = current.date().isoformat()
+    payload: dict[str, Any] = {}
+    budget_path = TRANSCRIPT_CACHE_DIR / "daily_budget.json"
+    corrupt_existing_budget = False
+    try:
+        if budget_path.is_file():
+            loaded = json.loads(budget_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(loaded, dict)
+                and isinstance(loaded.get("utc_date"), str)
+                and isinstance(loaded.get("requests_reserved"), int)
+                and loaded.get("requests_reserved", -1) >= 0
+            ):
+                payload = loaded
+            else:
+                corrupt_existing_budget = True
+    except Exception as exc:
+        corrupt_existing_budget = True
+        print(f"WARNUNG: Transcript-Tagesbudget konnte nicht gelesen werden: {exc}")
+    if payload.get("utc_date") != today:
+        payload = {"schema_version": 1, "utc_date": today,
+                   "requests_reserved": TRANSCRIPT_DAILY_REQUEST_LIMIT if corrupt_existing_budget else 0,
+                   "blocked_until": None, "auth_blocked": False}
+    payload.setdefault("requests_reserved", TRANSCRIPT_DAILY_REQUEST_LIMIT if corrupt_existing_budget else 0)
+    payload.setdefault("blocked_until", None)
+    payload.setdefault("auth_blocked", False)
+    return payload
+
+
+def _save_transcript_daily_budget(payload: dict[str, Any]) -> None:
+    TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    target = TRANSCRIPT_CACHE_DIR / "daily_budget.json"
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temp, target)
+
+
+def _reserve_transcript_provider_request(now: dt.datetime | None = None) -> None:
+    current = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
+    budget = _load_transcript_daily_budget(current)
+    if budget.get("auth_blocked"):
+        raise RuntimeError("Transcript-Provider ist nach HTTP 401 bis zum nächsten UTC-Tag gesperrt.")
+    blocked_until = budget.get("blocked_until")
+    if blocked_until:
+        try:
+            retry_at = dt.datetime.fromisoformat(str(blocked_until).replace("Z", "+00:00"))
+            if retry_at > current:
+                raise RuntimeError(f"Transcript-Provider wartet gemäß Retry-After bis {retry_at.isoformat()}.")
+        except ValueError:
+            pass
+    if int(budget.get("requests_reserved", 0)) >= TRANSCRIPT_DAILY_REQUEST_LIMIT:
+        raise RuntimeError(
+            f"Tageslimit von {TRANSCRIPT_DAILY_REQUEST_LIMIT} Transcript-Aufrufen (UTC) erreicht."
+        )
+    # Reserve before network I/O: failed calls also consume the conservative budget.
+    budget["requests_reserved"] = int(budget.get("requests_reserved", 0)) + 1
+    _save_transcript_daily_budget(budget)
+
+
+def _record_transcript_provider_block(status_code: int, retry_after: str | None = None) -> None:
+    budget = _load_transcript_daily_budget()
+    if status_code == 401:
+        budget["auth_blocked"] = True
+    elif status_code == 429:
+        retry_at = None
+        if retry_after:
+            try:
+                retry_at = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=max(0, int(retry_after)))
+            except (TypeError, ValueError):
+                try:
+                    from email.utils import parsedate_to_datetime
+                    retry_at = parsedate_to_datetime(retry_after).astimezone(dt.timezone.utc)
+                except Exception:
+                    retry_at = None
+        if retry_at is None:
+            retry_at = dt.datetime.combine(
+                dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1),
+                dt.time.min, tzinfo=dt.timezone.utc,
+            )
+        budget["blocked_until"] = retry_at.isoformat()
+    _save_transcript_daily_budget(budget)
+
+
 def _fetch_transcript(video_id: str) -> str:
     """Return the raw transcript from the 60-day cache or the authenticated provider."""
     if video_id in _TRANSCRIPT_FAILURES_THIS_RUN:
@@ -268,6 +356,7 @@ def _fetch_transcript(video_id: str) -> str:
 
     url = TRANSCRIPT_URL_TEMPLATE.format(video_id=video_id)
     try:
+        _reserve_transcript_provider_request()
         # The provider credential is deliberately scoped to this request only;
         # it is never attached to YouTube Data API or channel/feed requests.
         response = requests.get(
@@ -278,6 +367,12 @@ def _fetch_transcript(video_id: str) -> str:
                 "User-Agent": "Mozilla/5.0 (compatible; Neuber-BTC-Research/1.0)",
             },
         )
+        status_code = getattr(response, "status_code", None)
+        if status_code in (401, 429):
+            _record_transcript_provider_block(status_code, response.headers.get("Retry-After"))
+            if status_code == 401:
+                raise RuntimeError("Transcript-Provider verweigert den API-Key (HTTP 401); keine Wiederholung bis zum nächsten UTC-Tag.")
+            raise RuntimeError("Transcript-Tageslimit erreicht (HTTP 429); Retry-After wurde gespeichert.")
         response.raise_for_status()
         text = response.text.strip()
         if not text:
@@ -438,11 +533,9 @@ def prepare_bitcoin_youtube_context() -> list[str]:
     pending = set(state.get("pending_video_ids", []))
 
     if not state.get("initialized"):
-        # Bootstrap only the newest upload. Mark older items already present in
-        # the initial feed as deliberately skipped so they are not backfilled
-        # on the next run when initialized=True.
-        candidates = entries[:1]
-        processed.update(entry["video_id"] for entry in entries[1:])
+        # Historical queue supplies all uploads since the contractual cutoff.
+        # Process oldest-first; do not silently skip older entries on bootstrap.
+        candidates = entries
         state["initialized"] = True
     else:
         # Pending videos must be presented again until the successful report
