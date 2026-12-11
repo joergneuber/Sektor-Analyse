@@ -480,3 +480,53 @@ Relative Stärke.
     assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
     assert "Uhrzeit:" not in event_section
     assert findings == []
+
+
+def test_no_events_marker_does_not_accept_unlabelled_fomc_speaker_title_as_preamble():
+    report = """3. Ereignisradar
+FOMC Member Barkin Speaks
+* Keine relevanten Ereignisse im geprüften Zeitraum.
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+
+    # An unlabelled speaker title is event content, not explanatory prose.
+    # The explicit empty-state shortcut must therefore fail closed.
+    assert "FOMC Member Barkin Speaks" in normalized
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in normalized
+    assert findings == [
+        "Ereignis ohne Datum",
+        "Ereignis ohne verifizierte Quelle",
+    ]
+
+
+def test_unverified_fomc_speaker_with_multiword_name_is_removed_without_event_id():
+    report = """3. Ereignisradar
+- Ereignis: FOMC Member Lael Brainard Speaks
+Datum: NICHT VERFÜGBAR
+Quelle: NICHT VERFÜGBAR
+Quellenprüfung: NICHT VERIFIZIERT
+
+4. Assetklassenvergleich
+Relative Stärke.
+"""
+    normalized, findings = market.normalize_event_section(
+        report, today=date(2026, 12, 11)
+    )
+    event_section = normalized.split("3. Ereignisradar", 1)[1].split(
+        "4. Assetklassenvergleich", 1
+    )[0]
+    blockers, warnings = radar._trading_radar_partition_event_quality_findings(
+        findings
+    )
+
+    assert "Lael Brainard" not in event_section
+    assert "Keine relevanten Ereignisse im geprüften Zeitraum" in event_section
+    assert blockers == []
+    assert warnings == [
+        "Ereignis ohne Datum und verifizierte Quelle entfernt"
+    ]
