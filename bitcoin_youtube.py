@@ -12,9 +12,12 @@ Gemini output.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import html
 import json
+import os
 import re
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -29,6 +32,11 @@ TRANSCRIPT_URL_TEMPLATE = "https://youtube-transcript.ai/transcript/{video_id}.t
 
 STATE_DIR = Path(__file__).resolve().parent / ".bitcoin_youtube_state"
 STATE_FILE = STATE_DIR / "state.json"
+TRANSCRIPT_CACHE_DIR = Path(__file__).resolve().parent / ".youtube_transcript_cache"
+TRANSCRIPT_CACHE_TTL_DAYS = 60
+TRANSCRIPT_CACHE_MAX_BYTES = 2 * 1024 * 1024
+_TRANSCRIPT_FAILURES_THIS_RUN: dict[str, str] = {}
+_TRANSCRIPT_RESULTS_THIS_RUN: dict[str, str] = {}
 BRIEFING_FILE = Path(__file__).resolve().parent / "Bitcoin_Trading_DE_Briefing.txt"
 
 REQUEST_TIMEOUT = 30
@@ -134,16 +142,164 @@ def _fetch_feed(channel_id: str) -> list[dict[str, str]]:
     return entries
 
 
+def _transcript_cache_path(video_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id or ""):
+        raise ValueError("Ungültige YouTube-Video-ID für den Transcript-Cache.")
+    return TRANSCRIPT_CACHE_DIR / f"{video_id}.json"
+
+
+def _transcript_cache_entry_is_valid(payload: Any, video_id: str) -> tuple[str, dt.datetime]:
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get("schema_version")) is not int
+        or payload.get("schema_version") != 1
+    ):
+        raise ValueError("Ungültiges Transcript-Cache-Schema.")
+    if payload.get("video_id") != video_id:
+        raise ValueError("Transcript-Cache enthält eine abweichende Video-ID.")
+    transcript = payload.get("transcript")
+    if not isinstance(transcript, str) or not transcript.strip():
+        raise ValueError("Transcript-Cache enthält keinen gültigen Text.")
+    if len(transcript.encode("utf-8")) > TRANSCRIPT_CACHE_MAX_BYTES:
+        raise ValueError("Transcript-Cache-Eintrag überschreitet die Größenbegrenzung.")
+    expected_hash = hashlib.sha256(transcript.encode("utf-8")).hexdigest()
+    if payload.get("transcript_sha256") != expected_hash:
+        raise ValueError("Transcript-Cache-Hash stimmt nicht.")
+    fetched_at_raw = payload.get("fetched_at")
+    if not isinstance(fetched_at_raw, str):
+        raise ValueError("Transcript-Cache enthält keinen Abrufzeitpunkt.")
+    fetched_at = dt.datetime.fromisoformat(fetched_at_raw.replace("Z", "+00:00"))
+    if fetched_at.tzinfo is None:
+        raise ValueError("Transcript-Cache-Zeitpunkt besitzt keine Zeitzone.")
+    return transcript, fetched_at.astimezone(dt.timezone.utc)
+
+
+def _prune_transcript_cache(now: dt.datetime | None = None) -> None:
+    """Remove invalid or 60-day-old entries; access never extends their TTL."""
+    TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    current = now or dt.datetime.now(dt.timezone.utc)
+    for path in TRANSCRIPT_CACHE_DIR.glob("*.json"):
+        try:
+            video_id = path.stem
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            _transcript, fetched_at = _transcript_cache_entry_is_valid(payload, video_id)
+            age = current - fetched_at
+            if age < dt.timedelta(0) or age >= dt.timedelta(days=TRANSCRIPT_CACHE_TTL_DAYS):
+                path.unlink(missing_ok=True)
+        except Exception as exc:
+            print(
+                f"WARNUNG: Ungültiger YouTube-Transcript-Cache-Eintrag "
+                f"{path.name} wird gelöscht: {exc}"
+            )
+            path.unlink(missing_ok=True)
+
+
+def _read_cached_transcript(video_id: str) -> str | None:
+    path = _transcript_cache_path(video_id)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        transcript, fetched_at = _transcript_cache_entry_is_valid(payload, video_id)
+        age = dt.datetime.now(dt.timezone.utc) - fetched_at
+        if age < dt.timedelta(0) or age >= dt.timedelta(days=TRANSCRIPT_CACHE_TTL_DAYS):
+            path.unlink(missing_ok=True)
+            return None
+        return transcript
+    except Exception as exc:
+        print(f"WARNUNG: YouTube-Transcript-Cache {path.name} ist ungültig und wird neu geladen: {exc}")
+        path.unlink(missing_ok=True)
+        return None
+
+
+def _write_cached_transcript(video_id: str, transcript: str) -> None:
+    TRANSCRIPT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    raw = transcript.encode("utf-8")
+    if len(raw) > TRANSCRIPT_CACHE_MAX_BYTES:
+        raise ValueError("Transcript überschreitet die Cache-Größenbegrenzung.")
+    payload = {
+        "schema_version": 1,
+        "video_id": video_id,
+        "fetched_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "transcript_sha256": hashlib.sha256(raw).hexdigest(),
+        "transcript": transcript,
+    }
+    target = _transcript_cache_path(video_id)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=TRANSCRIPT_CACHE_DIR,
+            prefix=f".{video_id}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temp_name = handle.name
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, target)
+        temp_name = None
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
+
+
 def _fetch_transcript(video_id: str) -> str:
+    """Return the raw transcript from the 60-day cache or the authenticated provider."""
+    if video_id in _TRANSCRIPT_FAILURES_THIS_RUN:
+        reason = _TRANSCRIPT_FAILURES_THIS_RUN[video_id]
+        raise RuntimeError(
+            f"Transcript für {video_id} wurde in diesem Lauf bereits erfolglos angefragt; "
+            f"kein zweiter Provider-Aufruf: {reason}"
+        )
+
+    if video_id in _TRANSCRIPT_RESULTS_THIS_RUN:
+        return _TRANSCRIPT_RESULTS_THIS_RUN[video_id]
+
+    cached = _read_cached_transcript(video_id)
+    if cached is not None:
+        _TRANSCRIPT_RESULTS_THIS_RUN[video_id] = cached
+        return cached
+
+    api_key = os.environ.get("YOUTUBE_TRANSCRIPT_API_KEY", "").strip()
+    if not api_key:
+        reason = "YOUTUBE_TRANSCRIPT_API_KEY ist nicht gesetzt."
+        _TRANSCRIPT_FAILURES_THIS_RUN[video_id] = reason
+        raise RuntimeError(reason)
+
     url = TRANSCRIPT_URL_TEMPLATE.format(video_id=video_id)
-    response = _http_get(url)
-    response.raise_for_status()
-    text = response.text.strip()
-    if not text:
-        raise RuntimeError("Transcript ist leer.")
-    if "Transcript:" not in text:
-        raise RuntimeError("Antwort sieht nicht wie das erwartete Transcript aus.")
-    return text
+    try:
+        # The provider credential is deliberately scoped to this request only;
+        # it is never attached to YouTube Data API or channel/feed requests.
+        response = requests.get(
+            url,
+            timeout=REQUEST_TIMEOUT,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "Mozilla/5.0 (compatible; Neuber-BTC-Research/1.0)",
+            },
+        )
+        response.raise_for_status()
+        text = response.text.strip()
+        if not text:
+            raise RuntimeError("Transcript ist leer.")
+        if "Transcript:" not in text:
+            raise RuntimeError("Antwort sieht nicht wie das erwartete Transcript aus.")
+        _TRANSCRIPT_RESULTS_THIS_RUN[video_id] = text
+        try:
+            _write_cached_transcript(video_id, text)
+        except Exception as cache_exc:
+            # A local disk/cache problem must not discard a valid provider
+            # response or cause a second request for another market.
+            print(
+                f"WARNUNG: Transcript für {video_id} konnte nicht dauerhaft "
+                f"gecacht werden: {cache_exc}"
+            )
+        return text
+    except Exception as exc:
+        # A failed video is not persisted across runs, but it is attempted only
+        # once per run even when BTC, Gold and Silver all inspect the same ID.
+        _TRANSCRIPT_FAILURES_THIS_RUN[video_id] = f"{type(exc).__name__}: {exc}"
+        raise
 
 
 def _clean_transcript(text: str) -> str:
@@ -270,6 +426,7 @@ def prepare_bitcoin_youtube_context() -> list[str]:
     The returned IDs remain pending until mark_bitcoin_youtube_processed()
     is called after a successful Gemini output.
     """
+    _prune_transcript_cache()
     state = _load_state()
     channel_id = _resolve_channel_id()
     entries = _fetch_feed(channel_id)
@@ -281,13 +438,16 @@ def prepare_bitcoin_youtube_context() -> list[str]:
     pending = set(state.get("pending_video_ids", []))
 
     if not state.get("initialized"):
-        candidates = entries[:1]  # Bootstrap: do not ingest the channel history.
+        # Bootstrap only the newest upload. Mark older items already present in
+        # the initial feed as deliberately skipped so they are not backfilled
+        # on the next run when initialized=True.
+        candidates = entries[:1]
+        processed.update(entry["video_id"] for entry in entries[1:])
         state["initialized"] = True
     else:
-        candidates = [
-            entry for entry in entries
-            if entry["video_id"] not in processed and entry["video_id"] not in pending
-        ]
+        # Pending videos must be presented again until the successful report
+        # gate confirms them. Their transcript is served from the shared cache.
+        candidates = [entry for entry in entries if entry["video_id"] not in processed]
 
     relevant: list[dict[str, Any]] = []
     pending_ids = list(pending)
@@ -315,6 +475,7 @@ def prepare_bitcoin_youtube_context() -> list[str]:
         else:
             processed.add(entry["video_id"])
 
+    pending_ids = [video_id for video_id in pending_ids if video_id not in processed]
     state["processed_video_ids"] = sorted(processed)[-200:]
     state["pending_video_ids"] = sorted(set(pending_ids))
     _save_state(state)

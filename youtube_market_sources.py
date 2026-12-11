@@ -178,12 +178,26 @@ def _load_state() -> dict[str, Any]:
                 value.setdefault("initialized", False)
                 value.setdefault("processed_video_ids", [])
                 value.setdefault("pending_by_market", {k: [] for k in MARKETS})
+                # Migrate the former global completion list conservatively:
+                # entries already marked processed by the old implementation
+                # must not be backfilled into either market after deployment.
+                if "processed_by_market" not in value:
+                    legacy_processed = list(value.get("processed_video_ids", []))
+                    value["processed_by_market"] = {
+                        market: list(legacy_processed) for market in MARKETS
+                    }
+                else:
+                    value["processed_by_market"] = {
+                        market: list(value["processed_by_market"].get(market, []))
+                        for market in MARKETS
+                    }
                 return value
     except Exception as exc:
         print(f"WARNUNG: YouTube-Marktquellen-State konnte nicht gelesen werden: {exc}")
     return {
         "initialized": False,
         "processed_video_ids": [],
+        "processed_by_market": {k: [] for k in MARKETS},
         "pending_by_market": {k: [] for k in MARKETS},
     }
 
@@ -311,7 +325,10 @@ def prepare_youtube_market_context() -> dict[str, list[str]]:
         btc._resolve_channel_id = original_resolve_channel_id
 
     state = _load_state()
-    processed = set(state.get("processed_video_ids", []))
+    processed_by_market = {
+        market: set(state.get("processed_by_market", {}).get(market, []))
+        for market in MARKETS
+    }
     pending_by_market = {k: set(v) for k, v in state.get("pending_by_market", {}).items()}
     pending_by_market = {k: pending_by_market.get(k, set()) for k in MARKETS}
 
@@ -321,33 +338,53 @@ def prepare_youtube_market_context() -> dict[str, list[str]]:
         return {"bitcoin": btc_ids, "gold": [], "silver": []}
 
     if not state.get("initialized"):
+        # Only the newest upload is eligible on first initialization. Older
+        # items already in the initial feed are deliberately skipped forever;
+        # otherwise they would be treated as new on the next scheduled run.
         candidates = entries[:1]
+        for market in MARKETS:
+            processed_by_market[market].update(entry["video_id"] for entry in entries[1:])
         state["initialized"] = True
     else:
-        candidates = [e for e in entries if e["video_id"] not in processed]
+        candidates = [
+            entry for entry in entries
+            if any(entry["video_id"] not in processed_by_market[market] for market in MARKETS)
+        ]
 
     items_by_market: dict[str, list[dict[str, Any]]] = {k: [] for k in MARKETS}
     for entry in candidates:
         if all(len(items_by_market[k]) >= MAX_NEW_RELEVANT_VIDEOS for k in MARKETS):
             break
+        video_id = entry["video_id"]
         try:
-            transcript = _clean_transcript(btc._fetch_transcript(entry["video_id"]))
+            transcript = _clean_transcript(btc._fetch_transcript(video_id))
         except Exception as exc:
-            print(f"WARNUNG: Transcript für {entry['video_id']} konnte für Gold/Silber nicht verarbeitet werden: {exc}")
+            print(f"WARNUNG: Transcript für {video_id} konnte für Gold/Silber nicht verarbeitet werden: {exc}")
             continue
 
-        matched_any = False
-        for market, config in MARKETS.items():
+        for market_name, config in MARKETS.items():
+            # A market's successful confirmation must never mark another
+            # market complete. Each market owns its own processed/pending IDs.
+            if video_id in processed_by_market[market_name]:
+                continue
             score, hits = _score_market(entry["title"], transcript, config)
             if score >= 4:
-                matched_any = True
-                pending_by_market[market].add(entry["video_id"])
-                if len(items_by_market[market]) < MAX_NEW_RELEVANT_VIDEOS:
-                    items_by_market[market].append({**entry, "transcript": transcript, "score": score, "hits": hits})
-        if not matched_any:
-            processed.add(entry["video_id"])
+                pending_by_market[market_name].add(video_id)
+                if len(items_by_market[market_name]) < MAX_NEW_RELEVANT_VIDEOS:
+                    items_by_market[market_name].append({
+                        **entry, "transcript": transcript, "score": score, "hits": hits
+                    })
+            else:
+                pending_by_market[market_name].discard(video_id)
+                processed_by_market[market_name].add(video_id)
 
+    # Keep the legacy global list as the intersection: a video is globally
+    # complete only after both Gold and Silver have completed it.
+    processed = set.intersection(*(processed_by_market[k] for k in MARKETS))
     state["processed_video_ids"] = sorted(processed)[-200:]
+    state["processed_by_market"] = {
+        k: sorted(v)[-200:] for k, v in processed_by_market.items()
+    }
     state["pending_by_market"] = {k: sorted(v) for k, v in pending_by_market.items()}
     print(
         "YouTube-Marktquellen: "
@@ -378,12 +415,19 @@ def mark_youtube_market_context_processed() -> None:
         btc.mark_bitcoin_youtube_processed(btc_ids)
 
     state = _load_state()
-    processed = set(state.get("processed_video_ids", []))
+    processed_by_market = {
+        market: set(state.get("processed_by_market", {}).get(market, []))
+        for market in MARKETS
+    }
     pending_by_market = {k: set(v) for k, v in state.get("pending_by_market", {}).items()}
-    for market in MARKETS:
-        for video_id in included.get(market, []) or []:
-            pending_by_market.setdefault(market, set()).discard(video_id)
-            processed.add(video_id)
+    for market_name in MARKETS:
+        for video_id in included.get(market_name, []) or []:
+            pending_by_market.setdefault(market_name, set()).discard(video_id)
+            processed_by_market[market_name].add(video_id)
+    processed = set.intersection(*(processed_by_market[k] for k in MARKETS))
+    state["processed_by_market"] = {
+        k: sorted(v)[-200:] for k, v in processed_by_market.items()
+    }
     state["pending_by_market"] = {k: sorted(v) for k, v in pending_by_market.items()}
     state["processed_video_ids"] = sorted(processed)[-200:]
     _save_state(state)
