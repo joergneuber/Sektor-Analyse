@@ -691,10 +691,34 @@ jobs:
           restore-keys: |
             metals-youtube-state-${{ runner.os }}-${{ github.ref_name }}-
 
+      # Gemeinsamer Roh-Transcript-Cache für Bitcoin, Gold und Silber.
+      # Der Anwendungscode löscht Einträge nach 60 Tagen ab erfolgreichem Abruf.
+      - name: YouTube-Transcript-Cache wiederherstellen
+        id: youtube-transcript-cache-restore
+        continue-on-error: true
+        uses: actions/cache/restore@v5
+        with:
+          path: .youtube_transcript_cache
+          key: youtube-transcript-cache-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            youtube-transcript-cache-${{ runner.os }}-${{ github.ref_name }}-
+
       - name: Externe YouTube-Marktquellen vorbereiten
+        id: youtube-market-sources
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YOUTUBE_TRANSCRIPT_API_KEY: ${{ secrets.YOUTUBE_TRANSCRIPT_API_KEY }}
         run: python youtube_market_sources.py
+
+      # Unabhängig vom späteren Trading-Radar-Report-Gate sichern: Bereits
+      # erfolgreich geladene Transkripte bleiben auch bei Gemini-/Reportfehlern nutzbar.
+      - name: YouTube-Transcript-Cache nach Abruf speichern
+        if: ${{ always() && hashFiles('.youtube_transcript_cache/*.json') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: .youtube_transcript_cache
+          key: youtube-transcript-cache-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Gemini Chunking/Resume Regressionstest
         run: python tests/test_gemini_chunking_reparatur.py
