@@ -674,6 +674,7 @@ jobs:
       # Die Benchmark-Workflows lesen diesen State nicht schreibend.
       - name: Bitcoin Trading DE State wiederherstellen
         id: btc-youtube-state-restore
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: .bitcoin_youtube_state
@@ -684,6 +685,7 @@ jobs:
       # Zusätzlicher State ausschließlich für die Gold-/Silber-Erweiterung.
       - name: Gold/Silber YouTube State wiederherstellen
         id: metals-youtube-state-restore
+        continue-on-error: true
         uses: actions/cache/restore@v5
         with:
           path: .youtube_market_sources_state
@@ -705,10 +707,37 @@ jobs:
 
       - name: Externe YouTube-Marktquellen vorbereiten
         id: youtube-market-sources
+        # Optionale qualitative Quelle: Ein Fehler darf den Trading-Radar-Hauptlauf nie stoppen.
+        continue-on-error: true
         env:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YOUTUBE_TRANSCRIPT_API_KEY: ${{ secrets.YOUTUBE_TRANSCRIPT_API_KEY }}
         run: python youtube_market_sources.py
+
+      # Bei einem YouTube-Fehler alte/teilweise Briefings und die alte ID-Bestätigung
+      # entfernen. So gelangen keine veralteten Inhalte an Gemini und werden nicht bestätigt.
+      - name: YouTube-Briefings bei Vorbereitungsfehler entfernen
+        if: ${{ steps.youtube-market-sources.outcome != 'success' }}
+        continue-on-error: true
+        run: rm -f Bitcoin_Trading_DE_Briefing.txt Gold_Trading_DE_Briefing.txt Silber_Trading_DE_Briefing.txt .youtube_market_sources_state/included_for_gemini.json
+
+      # Die entdeckte historische Queue muss auch dann erhalten bleiben, wenn später
+      # Gemini oder das Trading-Radar-Report-Gate fehlschlägt. Bestätigung erfolgt separat.
+      - name: YouTube-Discovery-State unabhängig vom Report-Gate sichern
+        if: ${{ always() && hashFiles('.bitcoin_youtube_state/state.json') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: .bitcoin_youtube_state
+          key: btc-youtube-state-${{ runner.os }}-${{ github.ref_name }}-discovery-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Gold/Silber-Discovery-State unabhängig vom Report-Gate sichern
+        if: ${{ always() && hashFiles('.youtube_market_sources_state/state.json') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: .youtube_market_sources_state
+          key: metals-youtube-state-${{ runner.os }}-${{ github.ref_name }}-discovery-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Unabhängig vom späteren Trading-Radar-Report-Gate sichern: Bereits
       # erfolgreich geladene Transkripte bleiben auch bei Gemini-/Reportfehlern nutzbar.
@@ -1372,18 +1401,21 @@ jobs:
       # Ein Exit 0 allein genügt nicht: bei fehlendem/ungültigem Bericht bleiben
       # neue Videos pending und werden im nächsten Lauf erneut verarbeitet.
       - name: YouTube-Marktquellen State bestätigen
-        if: steps.trading-radar-report-check.outcome == 'success'
+        if: ${{ steps.youtube-market-sources.outcome == 'success' && steps.trading-radar-report-check.outcome == 'success' }}
+        continue-on-error: true
         run: python -c "from youtube_market_sources import mark_youtube_market_context_processed; mark_youtube_market_context_processed()"
 
       - name: Bitcoin Trading DE State speichern
-        if: steps.trading-radar-report-check.outcome == 'success'
+        if: ${{ steps.youtube-market-sources.outcome == 'success' && steps.trading-radar-report-check.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: .bitcoin_youtube_state
           key: btc-youtube-state-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Gold/Silber YouTube State speichern
-        if: steps.trading-radar-report-check.outcome == 'success'
+        if: ${{ steps.youtube-market-sources.outcome == 'success' && steps.trading-radar-report-check.outcome == 'success' }}
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: .youtube_market_sources_state
