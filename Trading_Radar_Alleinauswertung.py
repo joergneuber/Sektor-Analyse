@@ -2663,7 +2663,8 @@ def _trading_radar_sector_rs_key(key):
 
 def _trading_radar_kennzahlwerte(text, key):
     """Liefert belegte Vorkommen ausgewählter, im Gesamtbericht eindeutiger Kennzahlen."""
-    clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
+    raw_text = str(text or "")
+    clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", raw_text)
     sector_ticker = _trading_radar_sector_rs_key(key)
     if sector_ticker:
         values = []
@@ -2693,6 +2694,34 @@ def _trading_radar_kennzahlwerte(text, key):
                         continue
         return values
     if key == "US10Y_NOMINAL":
+        # In a complete report the formal Zinsen/Renditen row is authoritative.
+        # Re-run the existing source-bound Treasury reducer on that row so an
+        # older FRED observation cannot survive merely because it was copied
+        # into the predecessor's delta list. If the formal row exists but its
+        # provenance cannot be reduced to exactly one valid observation, fail
+        # closed instead of falling back to a stale delta value.
+        rates_lines = [
+            line for line in raw_text.splitlines()
+            if re.match(r"(?i)^\s*Zinsen/Renditen\s*:", line)
+        ]
+        if rates_lines:
+            if len(rates_lines) != 1:
+                return []
+            canonical_line = _trading_radar_treasury_provenienz_ergänzen(
+                rates_lines[0], "", {}
+            )
+            records = _us10y_observation_records(canonical_line)
+            if (
+                len(records) != 1
+                or not _treasury_observation_has_complete_provenance(records[0][1])
+            ):
+                return []
+            canonical_values = extract_us10y_observations(canonical_line)
+            if len(canonical_values) != 1:
+                return []
+            return [float(canonical_values[0])]
+        # Standalone delta claims and legacy test fragments have no formal
+        # rates row; retain the strict label/value parser for those inputs.
         return _trading_radar_us10y_nominal_values(clean_text)
     if key == "US10Y_TIPS_REAL_YIELD":
         return _trading_radar_tips_real_yield_values(clean_text)
@@ -2840,7 +2869,10 @@ def _trading_radar_erkannte_kennzahlen(text):
         metrics.extend(
             (key, value) for value in _trading_radar_kennzahlwerte(text, key)
         )
-    return metrics
+    # Alias pairs such as "Kern-CPI 340.7320 / Core CPI 340.7320" describe
+    # one metric observation, not two. Preserve different values of the same
+    # key; those are handled separately and only with predecessor evidence.
+    return list(dict.fromkeys(metrics))
 
 
 def _trading_radar_kennzahlzeile(text, key, value):
@@ -2928,7 +2960,9 @@ def _trading_radar_delta_metric_claim(key, value):
     return f"{labels[key]} {_trading_radar_delta_metric_display(key, value)}"
 
 
-def _trading_radar_delta_aussagen_aufspalten(aussagen, vollbericht):
+def _trading_radar_delta_aussagen_aufspalten(
+    aussagen, vollbericht, vorheriger_vorbericht=None
+):
     """Expand multi-metric/model shorthand into one source-bound claim per metric.
 
     Expansion occurs only when every named metric has exactly one value in the
@@ -2952,9 +2986,49 @@ def _trading_radar_delta_aussagen_aufspalten(aussagen, vollbericht):
         should_expand = len(keys) > 1
         for key in keys:
             statement_values = set(_trading_radar_kennzahlwerte(statement, key))
+
+            if key == "US10Y_NOMINAL":
+                # The full report's single source-bound Zinsen/Renditen row is
+                # authoritative over a model-authored delta value. This also
+                # repairs stale predecessor deltas before comparing reports.
+                rates_rows = [
+                    line for line in str(vollbericht or "").splitlines()
+                    if re.match(r"(?i)^\s*Zinsen/Renditen\s*:", line)
+                ]
+                if rates_rows:
+                    canonical_values = set(
+                        _trading_radar_kennzahlwerte(vollbericht, key)
+                    )
+                    if len(rates_rows) != 1 or len(canonical_values) != 1:
+                        return None
+                    values_by_key[key] = next(iter(canonical_values))
+                    should_expand = True
+                    continue
+
             if len(statement_values) > 1:
+                # A model may concatenate the predecessor and current value
+                # under two aliases of the same metric (e.g. "Kern-CPI 339.9
+                # Core CPI 340.732"). Split only when the predecessor has
+                # exactly one value and exactly one of the two values equals
+                # it. Otherwise the direction is ambiguous and remains gated.
+                previous_values = (
+                    set(_trading_radar_kennzahlwerte(vorheriger_vorbericht, key))
+                    if vorheriger_vorbericht else set()
+                )
+                if (
+                    len(statement_values) == 2
+                    and len(previous_values) == 1
+                    and next(iter(previous_values)) in statement_values
+                ):
+                    previous_value = next(iter(previous_values))
+                    values_by_key[key] = next(
+                        value for value in statement_values if value != previous_value
+                    )
+                    should_expand = True
+                    continue
                 should_expand = False
                 break
+
             values = statement_values
             if not values:
                 should_expand = True
@@ -3180,7 +3254,9 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
         }
 
     alt = _trading_radar_delta_aussagen_aufspalten(alt, vorbericht)
-    neu = _trading_radar_delta_aussagen_aufspalten(neu, aktueller_bericht)
+    neu = _trading_radar_delta_aussagen_aufspalten(
+        neu, aktueller_bericht, vorheriger_vorbericht=vorbericht
+    )
     if alt is None or neu is None:
         return {
             "status": "NICHT_VERIFIZIERBAR",
