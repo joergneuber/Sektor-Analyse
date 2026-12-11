@@ -164,7 +164,10 @@ def _predecessor_delta_report(delta_lines: str) -> str:
         "Wichtigste Veränderungen seit dem letzten Bericht:\n"
         + delta_lines
         + "\nStärkste Belege: Daten belegen die Aussagen.\n"
-        "Zinsen/Renditen: US 10Y Treasury 5.0100 %; Realzins 10Y TIPS 2.9000 %.\n\n"
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.01% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-10T20:00:00+00:00; "
+        "Datenstichtag: 2026-12-09; Einheit: %; Verzögerung: Tages-Schlusskurs); "
+        "Realzins 10Y TIPS 2.9000 %.\n\n"
         "2. Thesen-Update\nThese.\n"
         "3. Ereignisradar\nKeine.\n"
         "4. Assetklassenvergleich\nDaten.\n"

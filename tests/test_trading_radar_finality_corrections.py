@@ -1425,7 +1425,9 @@ def test_run1379_b4_production_regression_normalizes_narrative_change_without_fa
     assert normalized != current
     assert "[NEU] Der S&P 500" not in normalized
     assert "[GEÄNDERT] Der S&P 500" in normalized
-    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.08 %" in normalized
+    # The predecessor's delta carried stale FRED 5.08%, but its formal
+    # Zinsen/Renditen row has a newer fully sourced Yahoo close at 5.02%.
+    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.02 %" in normalized
     assert "[UNVERÄNDERT] ISM Manufacturing PMI 55.4" in normalized
     assert "[UNVERÄNDERT] Kern-CPI 339.9000" in normalized
     assert "ENTFALLEN AUS DER DELTA-LISTE:" not in normalized
@@ -1451,3 +1453,89 @@ def test_run1379_narrative_change_evidence_rejects_tampered_before_or_after_text
     for tampered in (tampered_before, tampered_after):
         report = normalized.replace(changed_line, tampered, 1)
         assert radar._pruefe_trading_radar_vorberichtsausgabe(report, previous)
+
+
+def _run486366_source_bound_delta_reports(*, current_rates_provenance=True):
+    previous_rates = (
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.00% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-09T08:54:24+00:00; "
+        "Datenstichtag: 2026-12-08; Einheit: %; Verzögerung: Tages-Schlusskurs) | "
+        "Quelldatei: Makro_Briefing(2026-12-09).txt; "
+        "US 10Y Treasury: 5.0100 % "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-09T08:33:24+00:00; Datenstichtag: 2026-12-07; "
+        "Einheit: %; Verzögerung: 2 Kalendertage)"
+    )
+    current_provenance = (
+        " (Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-10T21:10:18+00:00; "
+        "Datenstichtag: 2026-12-09; Einheit: %; Verzögerung: Tages-Schlusskurs)"
+        if current_rates_provenance else ""
+    )
+    current_rates = f"Zinsen/Renditen: US-10J-Rendite (^TNX): 4.94%{current_provenance}"
+    previous = report([
+        "1. [UNVERÄNDERT] US10Y_NOMINAL 5.0100 %",
+        "2. [UNVERÄNDERT] Kern-CPI 339.9000",
+    ]).replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI. Kern-CPI 339.9000.\n" + previous_rates,
+        1,
+    )
+    current = report([
+        "1. [NEU] Kern-CPI 339.9000 Core CPI 340.7320",
+        "2. [UNVERÄNDERT] US10Y_NOMINAL 5.01 %",
+    ]).replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\n" + current_rates,
+        1,
+    )
+    return previous, current
+
+
+def test_run486366_reconciles_repeated_core_cpi_alias_values_against_predecessor():
+    previous, current = _run486366_source_bound_delta_reports()
+
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+
+    assert "[GEÄNDERT] Kern-CPI 340.7320 (Vorher: 339.9000 → Nachher: 340.7320)." in normalized
+    assert "[NEU] Kern-CPI" not in normalized
+    assert "ENTFALLEN AUS DER DELTA-LISTE:\n- Kern-CPI" not in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        normalized, previous
+    ) == normalized
+
+
+def test_run486366_binds_us10y_delta_to_newest_fully_provenanced_observation():
+    previous, current = _run486366_source_bound_delta_reports()
+
+    assert radar._trading_radar_kennzahlwerte(previous, "US10Y_NOMINAL") == [5.0]
+    assert radar._trading_radar_kennzahlwerte(current, "US10Y_NOMINAL") == [4.94]
+
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+
+    assert "[GEÄNDERT] US10Y_NOMINAL 4.94 % (Vorher: 5.00 % → Nachher: 4.94 %)." in normalized
+    assert "[UNVERÄNDERT] US10Y_NOMINAL 5.01 %" not in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+
+
+def test_run486366_us10y_comparison_fails_closed_without_canonical_row_provenance():
+    previous, current = _run486366_source_bound_delta_reports(
+        current_rates_provenance=False
+    )
+
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+
+    assert comparison["status"] == "NICHT_VERIFIZIERBAR"
+    assert comparison["neu"] == []
+    assert comparison["geaendert"] == []
+
+
+def test_repeated_core_cpi_alias_with_same_value_is_one_metric_observation():
+    metrics = radar._trading_radar_erkannte_kennzahlen(
+        "Kern-CPI 340.7320 Core CPI 340.7320"
+    )
+    assert metrics == [("CORE_CPI_INDEX", 340.732)]
