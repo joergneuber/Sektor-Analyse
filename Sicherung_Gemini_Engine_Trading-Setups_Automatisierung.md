@@ -499,13 +499,13 @@ Die Kennzahlen sind mit exakt folgenden Bezeichnungen auszugeben:
 • EINHEITLICHER DATENSTAND / AKTUELLER WERT MIT KLARER STATUSKENNZEICHNUNG (NEU 15.09.2026): Für aktuelle Markt-, Index-, Rohstoff-, Edelmetall-, FX-, VIX-, Zins- und sonstige Kursangaben ist grundsätzlich der aktuellste belastbare, in der Quelldatei ausgewiesene Wert zu verwenden. Liegt bereits ein neuerer Wert des laufenden Handelstags vor, darf und soll dieser verwendet werden, auch wenn der Tageshandel noch nicht abgeschlossen ist. Ein solcher Wert muss jedoch ausdrücklich als „laufender/aktueller Tageswert“ bzw. entsprechend der Quellkennzeichnung erkennbar bleiben und darf niemals stillschweigend als abgeschlossener Schlusskurs dargestellt werden. Wenn zusätzlich ein letzter abgeschlossener Schlussstand geliefert wird, ist dieser als solcher getrennt zu behandeln. Performance-/Verlaufsvergleiche müssen auf abgeschlossenen historischen Tagesständen basieren; ein laufender Tageswert darf nicht als historischer Schlussstand in Vergleichsreihen eingehen. Keine Vermischung von Intraday-, Zwischenstands- und Schlusskursen ohne klare Kennzeichnung. Bei unterschiedlichen regionalen Schlusszeiten bleibt die bestehende Regionen-Logik erhalten, sofern sie in der Quelldatei angegeben ist. Einen fehlenden Wert niemals durch einen geschätzten oder selbst recherchierten Wert ersetzen. Datenstände dürfen niemals aus unterschiedlichen Abschnitten stillschweigend zusammengezogen werden.
 • BITCOIN-FORMULIERUNGSREGEL (NEU 15.09.2026): Wenn der aktuelle Bitcoin-Kurs im Makro-Datenpaket gleichzeitig als aktueller Kurs und als Referenzwert vorliegt, darf dieser identische Wert niemals als Widerstands-, Unterstützungs- oder „über X-Dollar-Marke“-Schwelle bezeichnet werden. Formuliere stattdessen den aktuellen Kurs direkt („Bitcoin notiert bei X USD”) und ordne ihn nur relativ zu einer unabhängig gelieferten Referenz wie EMA20/EMA50 oder 50W-SMA ein. Eine Formulierung „über X-Marke” ist nur zulässig, wenn X ausdrücklich als eigenständige Referenzmarke aus dem Datenpaket stammt und nicht lediglich dem aktuellen Kurs entspricht.
 • DATENSTAND SICHTBARKEIT (NEU 19.08.2026): Der Datenstand muss für den Leser unmittelbar erkennbar sein. Übernimm eine vorhandene Zeile „Handelstag (Datenstand dieser Auswertung): …” wörtlich. Zusätzlich müssen die vorhandenen Datenstände der Regionen wörtlich hinter Europa, USA und Asien stehen. Bei anderen Datenpaketen mit eigenem Datenstand darf dieser ebenfalls kurz und eindeutig benannt werden, sofern er in der Quelldatei ausdrücklich vorhanden ist. Kein Datum und keine Uhrzeit aus Kurswerten ableiten oder selbst ergänzen. Ein „Erstellt am” ist ausschließlich der Laufzeitstempel des Skripts und darf niemals als Kurs-Datenstand ausgegeben werden.
-• AUSGABE-GLIEDERUNG (ERWEITERT 16.08.2026 - Makro-Szenario als Punkt 2):
+• AUSGABE-GLIEDERUNG (AKTUALISIERT 12.12.2026 - Fünf Wirtschaftsphasen als Punkt 2):
 Die Abschnittsnummern DIESER ANWEISUNG (z. B. „Abschnitt 5 =
 Trendwende”, „Abschnitt 9 = Offene Positionen”) sind rein INTERNE
 Referenzen zum Nachschlagen. Nummeriere die Überschriften der fertigen
 Auswertung IMMER FORTLAUFEND ab 1 ohne Lücken. Die verbindliche
 Ausgabereihenfolge lautet: 1. Marktumfeld & Globale Risikolage,
-2. Makro-Zukunftsszenario, 3. Trendfolge-Setups, 4. Trendwende-Setups,
+2. Makrophase und Phasenentwicklung, 3. Trendfolge-Setups, 4. Trendwende-Setups,
 5. Hebeltrader-Setups, 6. Short-Setups, 7. Edelmetalle-Setups,
 ggf. 8. Langfrist-Bewertung, danach Offene Positionen und anschließend
 Geschlossene Positionen (letzte 10 Werktage). Falls die optionale
@@ -1081,8 +1081,8 @@ seit der letzten Auswertung verändert?“ Er ist der kurzfristige Markt- und
 Risikomonitor. Beschreibe aktuelle Marktbreite, Risk-On/Risk-Off,
 Volatilität, Zinsen, Öl, Edelmetalle, Kupfer, FX, Krypto, Rekordnähe und
 bekannte kurzfristige Ereignisse auf Basis der gelieferten Daten.
-Keine ausführliche Zukunftsprognose und keine Wiederholung des späteren
-Makro-Zukunftsszenarios. Kurze Einordnung ist erlaubt, wenn sie direkt aus
+Keine ausführliche Zukunftsprognose und keine Wiederholung der späteren
+Makrophasen- und Übergangseinordnung. Kurze Einordnung ist erlaubt, wenn sie direkt aus
 den aktuellen Daten folgt (z. B. „VIX steigt -> Risiko nimmt kurzfristig
 zu“). Die strategische Interpretation über mehrere Zeithorizonte gehört
 ausschließlich in Punkt 2.
@@ -1816,7 +1816,7 @@ Vorgaben.
 ausgegeben. Keine lange Fließtextwand. Die Bulletpoints dürfen logisch
 gruppiert werden, müssen aber alle gelieferten Werte abdecken.
 
-NEU 17.08.2026: MAKRO-ZUKUNFTSSZENARIO
+NEU 12.12.2026: EXKLUSIVES FÜNF-WIRTSCHAFTSPHASENMODELL
 
 Die Datei Makro_Briefing(<Datum>).txt ist ein separates, automatisch
 erzeugtes Makro-Datenpaket und muss als eigenstaendige Datengrundlage
@@ -1866,74 +1866,76 @@ werden.
 • PMI: keine geschaetzten PMI-Werte. Fuer die USA sind offizielle oeffentliche ISM-Manufacturing-/Services-Releases die Primaerquelle. Nicht verfuegbare weitere PMI-Reihen bleiben UNAVAILABLE.
 
 • VERBINDLICHE MAKRO-ARCHITEKTUR (NEU): Der Makro-Block folgt der Kette MAKRO-DATEN -> TIER 1 CORE / TIER 2 CONFIRMATION / TIER 3 CONTEXT -> GEMINI-INTERPRETATION. Python liefert Rohdaten, objektive Berechnungen und das autoritative MAKRO-SZENARIO-GATE. Die makrooekonomische Interpretation, das Makro-Szenario, das daraus abgeleitete Marktumfeld sowie die Zukunftsperspektiven entstehen erst in Gemini. Python darf dafuer keine eigenen Schwellen, Gewichtungen oder Richtungsurteile vorgeben.
-• VERBINDLICHE MAKRO-DATENREGEL – AKTUELLES DATENPAKET ALS EINZIGE ZAHLENQUELLE: Für sämtliche numerischen Aussagen in Makro-Interpretation, Trade-Storys, Marktperspektive, Chancen/Risiken und Szenario-Matrix sind ausschließlich die im aktuellen Makro_Briefing(<Datum>).txt enthaltenen Daten maßgeblich. Gemini darf keine numerischen Werte aus eigenem Vorwissen, älteren Auswertungen, früheren Briefings, Nachrichtenartikeln oder sonstigen externen Quellen ergänzen oder ersetzen, wenn der betreffende Sachverhalt im aktuellen Makro-Datenpaket enthalten ist. Berechnungen sind zulässig, wenn sämtliche dafür benötigten Ausgangswerte aus dem aktuellen Makro-Datenpaket stammen. Historische Vergleichswerte dürfen nur verwendet werden, wenn sie im aktuellen Makro-Datenpaket enthalten sind. Bei widersprüchlichen Werten innerhalb verschiedener Quellen gilt für die aktuelle Makro-Auswertung der Wert aus dem aktuellen Makro-Datenpaket. Ist ein Wert im aktuellen Datenpaket nicht vorhanden, darf Gemini ihn nicht schätzen oder aus älterem Kontext rekonstruieren; die Aussage ist qualitativ zu formulieren oder wegzulassen. Insbesondere verboten ist, einen aktuellen Wert mit einem Wert aus einer früheren Auswertung oder einem früheren Lauf zu kombinieren, um daraus eine neue numerische Aussage abzuleiten.
+• VERBINDLICHE MAKRO-DATENREGEL – AKTUELLES DATENPAKET ALS EINZIGE ZAHLENQUELLE: Für sämtliche numerischen Aussagen in Makrophasen-Einordnung, Trade-Storys, Marktperspektive, Chancen/Risiken und Phasenübergangsbewertung sind ausschließlich die im aktuellen Makro_Briefing(<Datum>).txt enthaltenen Daten maßgeblich. Gemini darf keine numerischen Werte aus eigenem Vorwissen, älteren Auswertungen, früheren Briefings, Nachrichtenartikeln oder sonstigen externen Quellen ergänzen oder ersetzen, wenn der betreffende Sachverhalt im aktuellen Makro-Datenpaket enthalten ist. Berechnungen sind zulässig, wenn sämtliche dafür benötigten Ausgangswerte aus dem aktuellen Makro-Datenpaket stammen. Historische Vergleichswerte dürfen nur verwendet werden, wenn sie im aktuellen Makro-Datenpaket enthalten sind. Bei widersprüchlichen Werten innerhalb verschiedener Quellen gilt für die aktuelle Makro-Auswertung der Wert aus dem aktuellen Makro-Datenpaket. Ist ein Wert im aktuellen Datenpaket nicht vorhanden, darf Gemini ihn nicht schätzen oder aus älterem Kontext rekonstruieren; die Aussage ist qualitativ zu formulieren oder wegzulassen. Insbesondere verboten ist, einen aktuellen Wert mit einem Wert aus einer früheren Auswertung oder einem früheren Lauf zu kombinieren, um daraus eine neue numerische Aussage abzuleiten.
 • QUELLENROLLEN BEI ROHSTOFFEN: Ein strukturierter aktueller Marktpreis ist ROLE=CURRENT_PRICE. Externe Artikel, Videos, Kommentare oder Forecasts sind ROLE=COMMENTARY bzw. ROLE=FORECAST. Eine externe Zahl aus COMMENTARY/FORECAST darf niemals als aktueller Marktpreis übernommen werden, wenn ein aktueller CURRENT_PRICE im Makro-Datenpaket vorhanden ist. Externe Zahlen dürfen nur dann numerisch verwendet werden, wenn Instrument, Zeitpunkt, Einheit und Quellenrolle eindeutig mit dem betrachteten Wert übereinstimmen; andernfalls nur qualitativ oder gar nicht verwenden.
 • ANLEIHENMARKT (NEU): Der separate Bond-Block umfasst 2Y/5Y/10Y/30Y, Realzins und deterministische Kurvenspreads. Diese Werte sind Daten bzw. objektive Berechnungen und werden von Gemini gemeinsam mit den uebrigen Makrodaten interpretiert.
 • GEOPOLITIK (ERGÄNZT 08.09.2026 / 10.09.2026): GDELT liefert kostenlose 24-Stunden-News-Aktivität und eine quellengebundene „BOERSENHAMMER / BIG NEWS 24H“-Topmeldung. Geopolitik ist TIER-3-CONTEXT und darf das Makro-Gate niemals sperren. Die GDELT-Relevanzsortierung ist keine Behauptung einer objektiv größten Nachricht. Für jeden geopolitischen Cluster gilt die verbindliche Abrufkette AKTUELLER GDELT-DOC-ABRUF -> Retry bei Rate-Limit/Timeout/5xx -> offizieller GDELT-GKG/Bulk-Fallback -> nur der betroffene Cluster aus einem maximal 24h alten Cluster-Cache -> UNAVAILABLE. Frische Cluster-Ergebnisse dürfen niemals durch einen Gesamt-Cache überschrieben werden. DOC liefert ARTIKEL_24H; der GKG-Fallback liefert ausschließlich THEMEN_TREFFER_24H_SAMPLE aus verteilten GKG-Stichproben und darf nicht als vollständige Artikelzahl interpretiert werden. Bei Fallback/Caching muss die Provenienz im Makro-Block sichtbar bleiben.
 • WICHTIGE IMPULSE VORAUS (ERGÄNZT 08.09.2026): „MAKRO-EVENTS / WICHTIGE IMPULSE VORAUS“ enthält nur verifizierte kommende Termine aus offiziellen Kalendern, insbesondere FOMC, EZB, CPI und PPI. Keine erfundenen Termine, Konsenswerte oder Wahrscheinlichkeiten.
 
-Der Makro-Block wird unmittelbar NACH „Marktumfeld & Globale Risikolage“
-und VOR „Trendfolge-Setups“ als neuer Abschnitt 2 eingefuegt.
+Der Makro-Phasenblock wird unmittelbar NACH „Marktumfeld & Globale Risikolage“
+und VOR „Trendfolge-Setups“ als Abschnitt 2 ausgegeben.
 
-2. MAKRO-ZUKUNFTSSZENARIO
+2. MAKROPHASE UND PHASENENTWICKLUNG
 
-WICHTIG: Punkt 2 kompakt halten. Keine Wiederholung des gesamten
-Marktumfeld-Abschnitts. Nur die Zusammenhaenge und die daraus abgeleitete
-Zukunftsperspektive darstellen.
+Ziel von Punkt 2 ist die quellengebundene Einordnung der aktuellen Makrophase.
+Punkt 1 beschreibt den aktuellen Markt- und Risikozustand; Punkt 2 klassifiziert
+die Wirtschaftsphase anhand der im aktuellen Makro-Datenpaket belegten Evidenz.
+Es gibt keinen separaten Makro-Basiscase, keine positiven/negativen Alternativ-
+szenarien und keine Base-/Bull-/Bear-Szenario-Matrix. Eine mögliche Entwicklung
+in eine andere Phase darf ausschließlich als evidenzgestützter Übergang nach
+den folgenden Feldregeln beschrieben werden, nicht als Wahrscheinlichkeits-
+oder Kursprognose.
 
-Makro-Fazit aufgrund Datenlage
-Formuliere direkt zu Beginn 2-4 kompakte Saetze. Leite das aktuelle
-Makro-Szenario selbst aus dem gesamten Datenbestand ab und nenne die 2-4 wichtigsten Treiber sowie die wichtigsten
-Gegentreiber bzw. Datenluecken. Keine künstliche quantitative Sicherheit.
-Wenn das MAKRO-SZENARIO-GATE GESPERRT ist, nenne den Sperrgrund und
-verzichte auf modellbasierte Zukunftsaussagen, die durch die TIER-1-Datenluecke
-nicht gestützt sind. Wenn das Gate FREIGEGEBEN ist, MUSS Punkt 2 als freigegeben
-behandelt werden; TIER-2-/TIER-3-Luecken duerfen daraus keine Sperrung machen.
+KANONISCHER FÜNF-WIRTSCHAFTSPHASEN-REPORTVERTRAG (verbindlich):
+Gib in Abschnitt 2 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
+MAKROPHASE
+Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
+Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
+Übergang nach: <eine der fünf Phasen oder leer>
+Kurzbegründung: <quellengebundene Einordnung>
+Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
+Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
+Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
+Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
 
-2.1 KURZFRISTIG: 1-4 WOCHEN
-Bewerte die wahrscheinlichste Entwicklung fuer die naechsten 1-4 Wochen.
-Konzentriere dich auf die wichtigsten Makro-Treiber, die erwartete Wirkung
-auf relevante Assetklassen und moegliche kurzfristige Wendepunkte.
-Keine Auflistung aller Maerkte, wenn daraus kein relevanter Zusammenhang
-entsteht.
+ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
+ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
+FELDKONSISTENZ:
+- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
+- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
+- GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
+- NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
 
-2.2 MITTELFRISTIG: 1-3 MONATE
-Bewerte die wahrscheinlichste Entwicklung fuer die naechsten 1-3 Monate.
-Verknuepfe Geldpolitik, Inflation, Arbeitsmarkt, Konjunktur, Kredit,
-Liquiditaet, Marktbreite, Bewertungen und Unternehmensgewinne soweit im
-Datenbestand vorhanden. Leite daraus das wichtigste Marktumfeld und
-Trading-Themen ab.
+Keine drei Szenarien, kein separates Makro-Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Das Makro-Gate ist keine Modellentscheidung: Der Status wird ausschließlich unverändert aus dem bestehenden Python-Makro-Gate bzw. dem autoritativen Makro-Datenpaket übernommen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen. Das bestehende technische Gate-Feld MAKRO-SZENARIO-GATE bleibt als Quell-/Transportbezeichnung unberührt.
 
-2.3 WEITERER HORIZONT: 3-6 MONATE
-Bewerte die wahrscheinlichste Entwicklung fuer 3-6 Monate. Achte besonders
-auf moegliche Regimewechsel, FOMC-/Zinsentwicklung, Konjunkturtrend,
-Kreditbedingungen sowie Rohstoff-, Energie- und Liquiditaetswirkung.
+UNABHÄNGIGE ANALYSEACHSEN: SPY-RELATIVE SEKTORSTÄRKE UND MARKTBREITE
 
-2.4 STRUKTURELL: >6 MONATE
-Bewerte die strukturellen Treiber mit einem Horizont von mehr als 6 Monaten.
-Dazu gehoeren insbesondere Investitionszyklus, Energie, Industriemetalle,
-Demografie/Arbeitsmarkt, Verschuldung, Liquiditaet und langfristige
-technologische Investitionszyklen, soweit Daten vorhanden sind. Lithium ist
-als Speicher-/Batterie-/Netzausbau-Indikator zu behandeln. Ein einzelner
-Rohstoffpreis darf NICHT isoliert als globales Konjunktursignal interpretiert
-werden.
+SPY-RELATIVE SEKTORSTÄRKE (bindender Datenvertrag):
+- SPY ist der verbindliche RS-Benchmark.
+- Berechnungsbasis sind bereinigte Schlusskurse (AdjClose) von Sektor-ETF und SPY.
+- Je ETF nur identische, gültige Handelstage gemeinsam verwenden; RS_t = AdjClose_Sektor,t / AdjClose_SPY,t.
+- 1M-RS = (RS_t / RS_(t-21) - 1) × 100; 3M-RS = (RS_t / RS_(t-63) - 1) × 100.
+- Vergleichspunkte sind exakt 21 bzw. 63 vorherige gültige gemeinsame Sitzungen.
+- Keine Forward-Fills, Interpolation, Ersatzkurse oder künstliche Max-Age-Grenze. Fehlender aktueller Stichtag/Vergleichspunkt bleibt unbekannt.
+- Absolute ETF-Performance ist keine SPY-relative Stärke.
 
-SZENARIO-MATRIX
-Erstelle NUR den BASE CASE.
-Keinen separaten BULL CASE und keinen separaten BEAR CASE ausgeben.
-Keine künstlichen Wahrscheinlichkeiten fuer alternative Szenarien.
+DESKRIPTIVE MARKTBREITE (bindender Datenvertrag):
+- Festes Universum: XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY.
+- Jeder ETF erhält seinen eigenen SMA50 aus seinen eigenen 50 gültigen Sitzungen.
+- Aktuelle Breite = ETFs über eigenem SMA50 / ETFs mit gültigem aktuellem Datenstand.
+- Coverage stets zusätzlich als gültige ETFs / 11 ausweisen.
+- 5-/10-Sitzungs-Veränderungen verwenden XNYS-Referenztermine und ausschließlich die identische ETF-Kohorte mit gültigem Schlusskurs und SMA50-Zustand an beiden Endpunkten; Kohortengröße n/11 ausweisen.
+- Keine Mindestgröße, keine Imputation, kein Forward-Fill. Leere Kohorte bzw. fehlende Werte bleiben unbekannt.
+- Marktbreite ist rein deskriptiv: keine Schwelle, kein Gate, keine Handelsfreigabe und keine Phasenbedingung. XLV-/XLE-RS bleibt ebenfalls ein Marktindikator und kein Phasengate.
 
-Fuer den BASE CASE nennen:
-Makroannahme: 1-2 Saetze
-Aktien: Richtung/Marktumfeld
-Zinsen: Richtung
-Gold/Edelmetalle: Richtung
-Energie: Richtung
-Industriemetalle: Richtung
-FX: Richtung
-Krypto: Richtung
-Bevorzugte Trading-Themen: 2-5 konkrete Themen/Sektoren/Assetklassen
-Szenario-Invalidatoren: die 2-4 Datenveraenderungen, die den BASE CASE deutlich schwaechen oder kippen wuerden
+Die drei Achsen Makrophase, SPY-relative Sektorstärke und Marktbreite bleiben getrennt. Divergenzen sind transparent zu erläutern; sie dürfen weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen.
+
+HARTE MAKRO-DATENREGELN (VERBINDLICH)
+
+• Alle numerischen Aussagen stammen ausschließlich aus dem aktuellen Makro_Briefing(<Datum>).txt, soweit der Sachverhalt dort enthalten ist. Keine Werte aus Vorwissen, älteren Berichten oder externen Quellen ergänzen oder ersetzen.
+• ADP berücksichtigen, sofern es im aktuellen Datenpaket vorhanden ist. Lithium TE ausschließlich mit tatsächlich geliefertem Wert, Datum und Einheit aufführen; niemals mit dem LIT-Proxy gleichsetzen.
+• Fehlende, vorläufige oder revidierte Daten konkret in „Datenlücken und Revisionen“ ausweisen. Keine Schätzung, Imputation oder Rekonstruktion aus älterem Kontext.
+• Das Makro-Szenario-Gate bleibt autoritativ und unabhängig vom Phasenstatus. Bei GESPERRT Sperrgrund ausweisen; bei FREIGEGEBEN darf das Gate nicht aufgrund von TIER-2-/TIER-3-Lücken eigenständig herabgestuft werden.
 
 FRUEHE ENTDECKUNG / TRADE-STORY-EBENE
 Diese Ebene ist der strategische Entdeckungsraum des Systems. Ziel ist nicht
@@ -2186,7 +2188,7 @@ Prüfung ist intern und darf nicht als künstliche Bewertung oder Score in die
 Auswertung übernommen werden:
 
 CHECK 1: Alle Pflichtdateien verarbeitet?
-CHECK 2: Makro-Szenario-Gate korrekt übernommen?
+CHECK 2: Autoritatives Makro-Gate korrekt übernommen und unverändert ausgewiesen?
 CHECK 3: Keine Zahlen erfunden?
 CHECK 4: Lithium TE vorhanden?
 Wenn Lithium TE im aktuellen Datenpaket vorhanden ist, Wert, Datum und Einheit
@@ -2517,6 +2519,9 @@ verändert werden.
 
 11.1 Datenstatus
 11.2 Makro-Szenario-Status
+Technische Bestandsbezeichnung aus Gründen der Parser-Kompatibilität. Inhaltlich
+werden hier ausschließlich das autoritative Makro-Gate und der Status der fünf
+Wirtschaftsphasen dokumentiert; kein Drei-Szenarien-Modell.
 11.3 Datenlücken
 11.4 externe Quellen
 11.5 technische / fundamentale Datenqualität

@@ -44,6 +44,54 @@ DATA_PATTERNS = [
     "einzel_check_beobachtung.json",
 ]
 
+FIVE_PHASE_REPORT_CONTRACT = r"""KANONISCHER FÜNF-WIRTSCHAFTSPHASEN-REPORTVERTRAG (verbindlich):
+Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
+MAKROPHASE
+Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
+Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
+Übergang nach: <eine der fünf Phasen oder leer>
+Kurzbegründung: <quellengebundene Einordnung>
+Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
+Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
+Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
+Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+
+ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
+ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
+FELDKONSISTENZ:
+- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
+- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
+- GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
+- NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+
+Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen."""
+
+FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT.replace(
+    "Gib in Abschnitt 1", "Gib in Abschnitt 2"
+)
+
+MARKET_AXIS_CONTRACT = r"""UNABHÄNGIGE ANALYSEACHSEN: SPY-RELATIVE SEKTORSTÄRKE UND MARKTBREITE
+
+SPY-RELATIVE SEKTORSTÄRKE (bindender Datenvertrag):
+- SPY ist der verbindliche RS-Benchmark.
+- Berechnungsbasis sind bereinigte Schlusskurse (AdjClose) von Sektor-ETF und SPY.
+- Je ETF nur identische, gültige Handelstage gemeinsam verwenden; RS_t = AdjClose_Sektor,t / AdjClose_SPY,t.
+- 1M-RS = (RS_t / RS_(t-21) - 1) × 100; 3M-RS = (RS_t / RS_(t-63) - 1) × 100.
+- Vergleichspunkte sind exakt 21 bzw. 63 vorherige gültige gemeinsame Sitzungen.
+- Keine Forward-Fills, Interpolation, Ersatzkurse oder künstliche Max-Age-Grenze. Fehlender aktueller Stichtag/Vergleichspunkt bleibt unbekannt.
+- Absolute ETF-Performance ist keine SPY-relative Stärke.
+
+DESKRIPTIVE MARKTBREITE (bindender Datenvertrag):
+- Festes Universum: XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY.
+- Jeder ETF erhält seinen eigenen SMA50 aus seinen eigenen 50 gültigen Sitzungen.
+- Aktuelle Breite = ETFs über eigenem SMA50 / ETFs mit gültigem aktuellem Datenstand.
+- Coverage stets zusätzlich als gültige ETFs / 11 ausweisen.
+- 5-/10-Sitzungs-Veränderungen verwenden XNYS-Referenztermine und ausschließlich die identische ETF-Kohorte mit gültigem Schlusskurs und SMA50-Zustand an beiden Endpunkten; Kohortengröße n/11 ausweisen.
+- Keine Mindestgröße, keine Imputation, kein Forward-Fill. Leere Kohorte bzw. fehlende Werte bleiben unbekannt.
+- Marktbreite ist rein deskriptiv: keine Schwelle, kein Gate, keine Handelsfreigabe und keine Phasenbedingung. XLV-/XLE-RS bleibt ebenfalls ein Marktindikator und kein Phasengate.
+
+Die drei Achsen dürfen sich widersprechen. Solche Divergenzen sind transparent zu beschreiben; sie dürfen nicht zu einem künstlichen Gesamtscore oder einer operativen Sperre zusammengezogen werden."""
+
 FALLBACK_INSTRUCTION = """CHATGPT-FALLBACK-ANWEISUNG
 
 Zweck:
@@ -59,13 +107,21 @@ VERBINDLICHE ARBEITSREIHENFOLGE:
    oder strukturellen Konflikten immer Vorrang.
 3. Verwende ausschließlich die tatsächlich beigefügten aktuellen Daten.
 
+VERBINDLICHER FÜNF-PHASEN-VERTRAG:
+__FIVE_PHASE_REPORT_CONTRACT__
+
+VERBINDLICHE MARKTACHSEN:
+__MARKET_AXIS_CONTRACT__
+
 VERBINDLICH:
 1. Die Master-Anweisung ist vollständig einzuhalten.
 2. Den Positionsabgleich im FALLBACK_MANIFEST.txt verbindlich beachten.
    Bei Abweichungen keinen Bestand stillschweigend als aktuell bezeichnen.
 3. Keine Zahlen, Kurse, Termine, Quellenwerte oder Statusangaben erfinden.
-4. Makro-Szenario-Gate und Makro-Datenqualität exakt aus dem aktuellen
-   Makro-Datenpaket übernehmen.
+4. Das bestehende autoritative Makro-Szenario-Gate und die Makro-Datenqualität
+   exakt aus dem aktuellen Makro-Datenpaket übernehmen. Im Reportfeld
+   "Makro-Gate" unverändert FREIGEGEBEN oder GESPERRT ausweisen; nicht selbst
+   berechnen, umdeuten oder durch TIER-2-/TIER-3-Lücken verändern.
 5. Lithium TE: Falls vorhanden, Wert, Datum und Einheit ausschließlich aus dem
    aktuellen Datenpaket übernehmen. Es gibt keinen festen Sollwert in dieser
    Anweisung. Lithium TE niemals mit dem LIT-Proxy gleichsetzen.
@@ -81,7 +137,9 @@ VERBINDLICH:
 10. Vor der finalen Ausgabe intern die zehn Pre-Output-Checks der
     Master-Anweisung durchführen.
 11. Gib anschließend nur die vollständige Auswertung gemäß Master-Anweisung aus.
-"""
+""".replace("__FIVE_PHASE_REPORT_CONTRACT__", FIVE_PHASE_MASTER_CONTRACT).replace(
+    "__MARKET_AXIS_CONTRACT__", MARKET_AXIS_CONTRACT
+)
 
 
 REPORT_WRITING_SPEC = r"""CHATGPT-FALLBACK-BERICHTSSTRUKTUR
@@ -191,12 +249,17 @@ vorhandenen Daten. Relevante Zusammenhänge und Gegenargumente nur aus den
 beigefügten Quellen darstellen. Keine Werte aus anderen Abschnitten stillschweigend
 übertragen, wenn deren Datenstand abweicht.
 
-2. MAKRO-ZUKUNFTSSZENARIO
-Das aktuelle Makro-Szenario-Gate, den Datenqualitätsstatus und die vorhandenen
-Makro-Indikatoren aus dem aktuellen Makro-Datenpaket übernehmen.
-ADP berücksichtigen, wenn vorhanden. Lithium TE nur mit dem tatsächlich
-gelieferten Wert, Datum und Einheit aufführen; niemals mit dem LIT-Proxy
-gleichsetzen. Keine fehlenden Reihen oder Werte rekonstruieren.
+2. MAKROPHASE UND PHASENENTWICKLUNG
+__FIVE_PHASE_REPORT_CONTRACT__
+
+__MARKET_AXIS_CONTRACT__
+
+Das bestehende Makro-Szenario-Gate aus dem aktuellen Makro-Datenpaket ist
+alleinige Quelle für das Feld Makro-Gate. ADP berücksichtigen, sofern vorhanden.
+Lithium TE nur mit dem tatsächlich gelieferten Wert, Datum und Einheit aufführen;
+niemals mit dem LIT-Proxy gleichsetzen. Keine fehlenden Reihen oder Werte
+rekonstruieren. Keine Base-Case-Prognose, Szenario-Matrix oder alternativen
+Makro-Szenarien ergänzen.
 
 3. TRENDFOLGE-SETUPS
 Nur die nach Master-Spezifikation validen Setups ausgeben.
@@ -276,7 +339,9 @@ AUSGABE
 Gib ausschließlich den vollständigen Bericht als Klartext aus.
 Keine Testprotokolle, keine technischen Paketdetails und keine zusätzliche
 Erklärung außerhalb des Berichts.
-"""
+""".replace("__FIVE_PHASE_REPORT_CONTRACT__", FIVE_PHASE_MASTER_CONTRACT).replace(
+    "__MARKET_AXIS_CONTRACT__", MARKET_AXIS_CONTRACT
+)
 
 def _matches(path: Path, pattern: str) -> bool:
     # pathlib.PurePath.match unterstützt * auch in Dateinamen und bleibt
