@@ -962,8 +962,9 @@ DATEIMUSTER = {
     "Benchmark_Live.txt": ["Benchmark_Live.txt"],
     "Trade_Story_Universum(...).json": ["Trade_Story_Universum(*).json"],
     "Trade_Story_Aktienuniversum(...).csv": ["Trade_Story_Aktienuniversum(*).csv"],
-    # Legacy-Auswertung bleibt ausschließlich für den alten 11-Abschnitts-Pfad.
-    "Letzte_Auswertung(...).txt": ["Auswertung(*).txt"],
+    # Kompatibilitaetsalias: unmittelbarer Vorgaenger ist in allen Modi
+    # ausschliesslich ein gueltiger Trading_Radar-Bericht.
+    "Letzte_Auswertung(...).txt": ["Trading_Radar(*).txt"],
     # Ausschließlich der tatsächlich veröffentlichte Trading-Radar-Bericht ist
     # Vorgänger für den Delta-Vergleich in Abschnitt 1.1.
     "Letzter_Trading_Radar(...).txt": ["Trading_Radar(*).txt"],
@@ -3405,50 +3406,8 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
 
 
 def lade_letzte_auswertung_von_drive():
-    """Laedt die chronologisch letzte fertige Auswertung vor heute.
-
-    Entscheidend ist das Datum im Dateinamen, nicht ``modifiedTime``. Damit
-    wird z.B. am Montag die Freitag-Auswertung verwendet, auch wenn eine
-    andere alte Datei spaeter geaendert/hochgeladen wurde.
-    """
-    service = get_drive_service()
-    if service is None:
-        return None
-    heute = datetime.date.today()
-    try:
-        query = (
-            f"name contains 'Auswertung(' and '{DRIVE_FOLDER_ID}' in parents "
-            "and trashed=false"
-        )
-        result = service.files().list(
-            q=query,
-            spaces="drive",
-            fields="files(id,name,modifiedTime)",
-            orderBy="modifiedTime desc",
-            pageSize=100,
-        ).execute()
-        kandidaten = []
-        for item in result.get("files", []):
-            name = str(item.get("name", ""))
-            match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", name)
-            if not match:
-                continue
-            try:
-                datum = datetime.date.fromisoformat(match.group(1))
-            except ValueError:
-                continue
-            if datum < heute:
-                kandidaten.append((datum, item))
-        if not kandidaten:
-            return None
-        _, item = max(kandidaten, key=lambda x: x[0])
-        local_name = item["name"]
-        _download_drive_text_file(service, item, local_name)
-        print(f"INFO: Letzte Auswertung aus Drive geladen: {item['name']}")
-        return local_name
-    except Exception as exc:
-        print(f"WARNUNG: Vorherige Auswertung konnte nicht aus Drive geladen werden ({exc}).")
-    return None
+    """Kompatibilitaetswrapper: niemals Auswertung(*).txt als Vorgaenger laden."""
+    return lade_letzten_trading_radar_von_drive()
 
 
 def _trading_radar_vorbericht_status_ergänzen(bericht, status):
@@ -3982,48 +3941,14 @@ def sammle_eingabedateien():
     if "Einzel-Check-Beobachtungsliste" not in gefunden:
         gefunden["Einzel-Check-Beobachtungsliste"] = None
 
-    if globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE"):
-        # Im produktiven eigenständigen Radar-Lauf ist Auswertung(*).txt weder
-        # Vergleichsbasis noch Ersatzquelle. Die Legacy-Auswertung wird hier
-        # bewusst nicht geladen; nur der separate Trading_Radar-Selector folgt.
-        gefunden["Letzte_Auswertung(...).txt"] = None
-    else:
-        # Letzte Auswertung: lokaler Treffer hat Vorrang, aber die heutige
-        # Ausgabedatei darf niemals als "vorheriger Lauf" verwendet werden.
-        heute_auswertung = f"Auswertung({datetime.date.today().isoformat()}).txt"
-        lokale_auswertungen = [
-            p for p in sorted(glob.glob("Auswertung(*).txt"))
-            if os.path.basename(p) != heute_auswertung
-        ]
-        if lokale_auswertungen:
-            # Das Datum im Dateinamen ist autoritativ fuer die Reihenfolge; so wird
-            # auch am Montag die Freitag-Auswertung als direkter Vorgaenger erkannt.
-            datierte = []
-            for pfad in lokale_auswertungen:
-                match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(pfad))
-                if match:
-                    try:
-                        datierte.append((datetime.date.fromisoformat(match.group(1)), pfad))
-                    except ValueError:
-                        pass
-            if datierte:
-                passende = [d for d in datierte if d[0] < datetime.date.today()]
-                gefunden["Letzte_Auswertung(...).txt"] = max(passende, key=lambda x: x[0])[1] if passende else None
-            else:
-                gefunden["Letzte_Auswertung(...).txt"] = None
-        if gefunden.get("Letzte_Auswertung(...).txt") is None:
-            gefunden["Letzte_Auswertung(...).txt"] = lade_letzte_auswertung_von_drive()
-
-
-    # Vorberichtvergleich: ausschließlich tatsächlich veröffentlichte
-    # Trading_Radar-Berichte. Auswertung(*).txt ist ein anderer Reporttyp und
-    # darf niemals als Vorgänger des E-Mail-Trading-Radars dienen.
-    if globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE"):
-        gefunden[_TRADING_RADAR_VORBERICHT_KEY] = lade_letzten_trading_radar_von_drive()
-    else:
-        # Der Legacy-Auswertungslauf verwendet weiterhin ausschließlich
-        # Auswertung(*).txt und darf keine zusätzliche Trading-Radar-Drive-Suche auslösen.
-        gefunden[_TRADING_RADAR_VORBERICHT_KEY] = None
+    # Einheitlicher Vorgaengervertrag fuer Radar- und Legacy-Modus:
+    # ausschliesslich der letzte inhaltlich gueltige Trading_Radar-Bericht.
+    # Auswertung(*).txt wird niemals als Vorgaenger gesucht oder verwendet.
+    trading_radar_vorgaenger = lade_letzten_trading_radar_von_drive()
+    gefunden[_TRADING_RADAR_VORBERICHT_KEY] = trading_radar_vorgaenger
+    # Interner Kompatibilitaetsalias fuer bestehende Reparatur-/Handoff-
+    # Funktionen. Der Wert ist nun ebenfalls ausschliesslich Trading_Radar.
+    gefunden["Letzte_Auswertung(...).txt"] = trading_radar_vorgaenger
 
     # Zusaetzlich zum unmittelbaren Vorgaenger immer die persistente Langzeit-
     # Historie laden. Sie ist besonders am Montag/Feiertag wichtig, weil dort
@@ -6446,11 +6371,11 @@ def _erstelle_gemini_final_autoritative_fakten(eingabedateien, sechs_fuenf_autor
             with open(vorherige_auswertung_pfad, "r", encoding="utf-8-sig") as f:
                 vorherige_auswertung = f.read().strip()
             if vorherige_auswertung:
-                lines.extend(["", "VORHERIGE AUSWERTUNG – KONTINUITAETS-HANDOFF:", vorherige_auswertung])
+                lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", vorherige_auswertung])
         except Exception as exc:
-            lines.append(f"VORHERIGE AUSWERTUNG NICHT LESBAR: {exc}")
+            lines.append(f"LETZTER TRADING-RADAR-BERICHT NICHT LESBAR: {exc}")
     else:
-        lines.extend(["", "VORHERIGE AUSWERTUNG – KONTINUITAETS-HANDOFF:", "(keine vorherige Auswertung vorhanden)"])
+        lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", "(kein gueltiger Trading_Radar-Vorgaenger verfuegbar; Vergleich NICHT VERIFIZIERBAR)"])
 
     makro_path = eingabedateien.get("Makro_Briefing(...).txt")
     if makro_path and os.path.isfile(makro_path):
@@ -16272,9 +16197,9 @@ def _pruefe_dokumentierte_reparaturen(text, previous_report_path=None):
             candidates = []
             if previous_report_path and os.path.isfile(previous_report_path):
                 candidates.append(previous_report_path)
-            candidates.extend(glob.glob("Auswertung(*).txt"))
+            candidates.extend(glob.glob("Trading_Radar(*).txt"))
             for candidate_path in set(candidates):
-                m = re.search(r"Auswertung\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate_path))
+                m = re.search(r"Trading_Radar\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate_path))
                 if m and datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))) < current:
                     if re.search(r"(?i)(?:Keine Vortagesauswertung in der Historie vorhanden|Es liegen keine abweichenden Vortagesdaten im Dateibestand vor)", text):
                         errors.append("1.1: falsche Behauptung, es gebe keine Vortagesauswertung trotz vorhandenem Vorbericht.")
@@ -17053,9 +16978,9 @@ def _repariere_1_1_rohstoffperioden(text, briefing_text, previous_report_path=No
             candidates = []
             if previous_report_path and os.path.isfile(previous_report_path):
                 candidates.append(previous_report_path)
-            candidates.extend(_glob.glob("Auswertung(*).txt"))
+            candidates.extend(_glob.glob("Trading_Radar(*).txt"))
             for candidate in set(candidates):
-                dm = re.search(r"Auswertung\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate))
+                dm = re.search(r"Trading_Radar\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate))
                 if dm:
                     candidate_date = _date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))
                     if candidate_date < current_date and (prior_report is None or candidate_date > prior_report[0]):

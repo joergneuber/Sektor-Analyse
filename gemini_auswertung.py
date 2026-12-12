@@ -311,8 +311,10 @@ DATEIMUSTER = {
     "Benchmark_Live.txt": ["Benchmark_Live.txt"],
     "Trade_Story_Universum(...).json": ["Trade_Story_Universum(*).json"],
     "Trade_Story_Aktienuniversum(...).csv": ["Trade_Story_Aktienuniversum(*).csv"],
-    # Optional: letzter fertiger Gemini-Report fuer den expliziten Laufvergleich.
-    "Letzte_Auswertung(...).txt": ["Auswertung(*).txt"],
+    # Kompatibilitaetsalias: unmittelbarer Vorgaenger ist ausschliesslich
+    # ein inhaltlich gueltiger Trading_Radar-Bericht.
+    "Letzte_Auswertung(...).txt": ["Trading_Radar(*).txt"],
+    "Letzter_Trading_Radar(...).txt": ["Trading_Radar(*).txt"],
     # Persistenter Langzeit-Kontext fuer Gemini: rollierende Historie der
     # investmentrelevanten Auswertungsteile. Wird nach jedem erfolgreichen
     # Lauf erzeugt und vom Drive-Upload-Skript als TXT-Datei persistiert.
@@ -1438,51 +1440,186 @@ def _download_drive_text_file(service, item, local_name):
     return local_name
 
 
-def lade_letzte_auswertung_von_drive():
-    """Laedt die chronologisch letzte fertige Auswertung vor heute.
 
-    Entscheidend ist das Datum im Dateinamen, nicht ``modifiedTime``. Damit
-    wird z.B. am Montag die Freitag-Auswertung verwendet, auch wenn eine
-    andere alte Datei spaeter geaendert/hochgeladen wurde.
-    """
-    service = get_drive_service()
-    if service is None:
+_TRADING_RADAR_VORBERICHT_STATUS = "NICHT_GEPRUEFT"
+_TRADING_RADAR_VORBERICHT_DETAIL = ""
+_TRADING_RADAR_VORBERICHT_KEY = "Letzter_Trading_Radar(...).txt"
+
+
+def _trading_radar_datum_aus_dateiname(name):
+    """Liefert das ISO-Datum nur für den verbindlichen Trading-Radar-Dateinamen."""
+    match = re.fullmatch(r"Trading_Radar\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(str(name or "")))
+    if not match:
         return None
-    heute = datetime.date.today()
     try:
-        query = (
-            f"name contains 'Auswertung(' and '{DRIVE_FOLDER_ID}' in parents "
-            "and trashed=false"
-        )
-        result = service.files().list(
-            q=query,
-            spaces="drive",
-            fields="files(id,name,modifiedTime)",
-            orderBy="modifiedTime desc",
-            pageSize=100,
-        ).execute()
-        kandidaten = []
-        for item in result.get("files", []):
-            name = str(item.get("name", ""))
-            match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", name)
-            if not match:
-                continue
-            try:
-                datum = datetime.date.fromisoformat(match.group(1))
-            except ValueError:
-                continue
-            if datum < heute:
-                kandidaten.append((datum, item))
-        if not kandidaten:
-            return None
-        _, item = max(kandidaten, key=lambda x: x[0])
-        local_name = item["name"]
-        _download_drive_text_file(service, item, local_name)
-        print(f"INFO: Letzte Auswertung aus Drive geladen: {item['name']}")
-        return local_name
+        return datetime.date.fromisoformat(match.group(1))
+    except ValueError:
+        return None
+
+
+def _trading_radar_vorbericht_text_gueltig(text):
+    """Prüft, ob der Inhalt ein vollständiger Trading-Radar-Bericht ist.
+
+    Der Dateiname allein ist ausdrücklich kein Gültigkeitsnachweis. Die
+    Abschnittsstruktur entspricht dem eigenständigen 8-Abschnitts-Radar.
+    Die Executive-Überschrift und das Delta-Feld müssen vorhanden sein.
+    """
+    inhalt = str(text or "").lstrip("\ufeff\r\n \t")
+    if not inhalt or not re.search(r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$", inhalt):
+        return False
+    if not re.search(r"(?i)EXECUTIVE\s+ENTSCHEIDUNG", inhalt):
+        return False
+    if not re.search(
+        r"(?i)(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:",
+        inhalt,
+    ):
+        return False
+    required = (
+        r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?3[.·]\s*Ereignisradar\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?4[.·]\s*Assetklassenvergleich\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?5[.·]\s*Technische Kandidaten\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?6[.·]\s*Portfolio\s*&\s*Risiko\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?7[.·]\s*MSCI-Vergleich\s*$",
+        r"(?im)^\s*(?:#{1,6}\s*)?8[.·]\s*Daten-/Prüfanhang\s*$",
+    )
+    positions = []
+    for pattern in required:
+        matches = list(re.finditer(pattern, inhalt))
+        if len(matches) != 1:
+            return False
+        positions.append(matches[0].start())
+    return positions == sorted(positions)
+
+
+def _lese_validen_trading_radar_vorbericht(pfad):
+    """Liest einen Vorgänger strikt und lehnt leere/defekte/falsche Reports ab."""
+    try:
+        text = Path(pfad).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    return text if _trading_radar_vorbericht_text_gueltig(text) else None
+
+
+def _trading_radar_vorgaenger_kandidaten_lokal(heute):
+    kandidaten = []
+    for pfad in glob.glob("Trading_Radar(*).txt"):
+        datum = _trading_radar_datum_aus_dateiname(pfad)
+        if datum is None or datum >= heute:
+            continue
+        text = _lese_validen_trading_radar_vorbericht(pfad)
+        if text is not None:
+            kandidaten.append((datum, "local", pfad, None, text))
+    return kandidaten
+
+
+def lade_letzten_trading_radar_von_drive():
+    """Wählt den jüngsten gültigen Trading-Radar-Vorbericht aus Drive.
+
+    Es werden alle Drive-Seiten gelesen. Die Reihenfolge folgt ausschließlich
+    dem Datum im Dateinamen; modifiedTime dient nur als Tie-Breaker bei
+    mehrfach vorhandenen Dateien desselben Tages. Fehler beim Drive-Listing
+    führen fail-closed zu NICHT VERIFIZIERBAR.
+    """
+    global _TRADING_RADAR_VORBERICHT_STATUS, _TRADING_RADAR_VORBERICHT_DETAIL
+    heute = datetime.date.today()
+    lokale = _trading_radar_vorgaenger_kandidaten_lokal(heute)
+    try:
+        service = get_drive_service()
     except Exception as exc:
-        print(f"WARNUNG: Vorherige Auswertung konnte nicht aus Drive geladen werden ({exc}).")
+        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
+        _TRADING_RADAR_VORBERICHT_DETAIL = (
+            f"Drive-Service konnte nicht initialisiert werden: {type(exc).__name__}: {exc}"
+        )
+        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
+        return None
+    if service is None:
+        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_NICHT_VERFUEGBAR"
+        _TRADING_RADAR_VORBERICHT_DETAIL = "Drive konnte nicht abgefragt werden; Aktualität lokaler Dateien ist nicht belegbar."
+        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: Google Drive nicht verfügbar.")
+        return None
+
+    drive_kandidaten = []
+    try:
+        page_token = None
+        bereits_gesehene_tokens = set()
+        while True:
+            kwargs = {
+                "q": f"name contains 'Trading_Radar(' and '{DRIVE_FOLDER_ID}' in parents and trashed=false",
+                "spaces": "drive",
+                "fields": "nextPageToken,files(id,name,modifiedTime,mimeType)",
+                "orderBy": "modifiedTime desc",
+                "pageSize": 100,
+            }
+            if page_token:
+                kwargs["pageToken"] = page_token
+            result = service.files().list(**kwargs).execute()
+            for item in result.get("files", []):
+                name = str(item.get("name", ""))
+                datum = _trading_radar_datum_aus_dateiname(name)
+                if datum is None or datum >= heute or not item.get("id"):
+                    continue
+                drive_kandidaten.append((datum, "drive", name, item, None))
+            next_token = result.get("nextPageToken")
+            if not next_token:
+                break
+            if next_token in bereits_gesehene_tokens:
+                raise RuntimeError("Google Drive lieferte einen wiederholten nextPageToken.")
+            bereits_gesehene_tokens.add(next_token)
+            page_token = next_token
+    except Exception as exc:
+        _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_LIST_FEHLER"
+        _TRADING_RADAR_VORBERICHT_DETAIL = f"Drive-Vorberichtssuche fehlgeschlagen: {type(exc).__name__}: {exc}"
+        print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
+        return None
+
+    # Drive-Versionen haben bei gleichem Berichtsdatum Vorrang; lokale Kopien
+    # bleiben Fallback, falls die Drive-Datei inhaltlich beschädigt ist.
+    kandidaten = drive_kandidaten + lokale
+    kandidaten.sort(
+        key=lambda item: (
+            item[0],
+            str((item[3] or {}).get("modifiedTime", "")),
+            1 if item[1] == "drive" else 0,
+        ),
+        reverse=True,
+    )
+    for _datum, quelle, pfad_oder_name, item, lokaler_text in kandidaten:
+        if quelle == "local":
+            _TRADING_RADAR_VORBERICHT_STATUS = "VERIFIZIERT"
+            _TRADING_RADAR_VORBERICHT_DETAIL = f"Lokaler gültiger Vorgänger: {os.path.basename(pfad_oder_name)}"
+            print("INFO: Letzter gültiger Trading-Radar-Vorbericht lokal gefunden: " + os.path.basename(pfad_oder_name))
+            return pfad_oder_name
+        try:
+            local_name = str(item["name"])
+            _download_drive_text_file(service, item, local_name)
+            if _lese_validen_trading_radar_vorbericht(local_name) is None:
+                print(f"WARNUNG: Ungültiger Trading-Radar-Inhalt in Drive-Datei verworfen: {local_name}")
+                continue
+            _TRADING_RADAR_VORBERICHT_STATUS = "VERIFIZIERT"
+            _TRADING_RADAR_VORBERICHT_DETAIL = f"Drive-Vorgänger: {local_name}"
+            print(f"INFO: Letzter gültiger Trading-Radar-Vorbericht aus Drive geladen: {local_name}")
+            return local_name
+        except Exception as exc:
+            _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_DRIVE_DOWNLOAD_FEHLER"
+            _TRADING_RADAR_VORBERICHT_DETAIL = (
+                f"Jüngster Drive-Kandidat {pfad_oder_name} konnte nicht gelesen werden: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
+            return None
+
+    _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
+    _TRADING_RADAR_VORBERICHT_DETAIL = "Kein gültiger Trading_Radar-Bericht vor dem heutigen Datum gefunden."
+    print("WARNUNG: Trading-Radar-Vorbericht NICHT VERIFIZIERBAR: " + _TRADING_RADAR_VORBERICHT_DETAIL)
     return None
+
+
+
+def lade_letzte_auswertung_von_drive():
+    """Kompatibilitaetswrapper: niemals Auswertung(*).txt als Vorgaenger laden."""
+    return lade_letzten_trading_radar_von_drive()
 
 
 def lade_gemini_historie_von_drive():
@@ -1595,31 +1732,13 @@ def sammle_eingabedateien():
     if "Einzel-Check-Beobachtungsliste" not in gefunden:
         gefunden["Einzel-Check-Beobachtungsliste"] = None
 
-    # Letzte Auswertung: lokaler Treffer hat Vorrang, aber die heutige
-    # Ausgabedatei darf niemals als "vorheriger Lauf" verwendet werden.
-    heute_auswertung = f"Auswertung({datetime.date.today().isoformat()}).txt"
-    lokale_auswertungen = [
-        p for p in sorted(glob.glob("Auswertung(*).txt"))
-        if os.path.basename(p) != heute_auswertung
-    ]
-    if lokale_auswertungen:
-        # Das Datum im Dateinamen ist autoritativ fuer die Reihenfolge; so wird
-        # auch am Montag die Freitag-Auswertung als direkter Vorgaenger erkannt.
-        datierte = []
-        for pfad in lokale_auswertungen:
-            match = re.fullmatch(r"Auswertung\((\d{4}-\d{2}-\d{2})\)\.txt", os.path.basename(pfad))
-            if match:
-                try:
-                    datierte.append((datetime.date.fromisoformat(match.group(1)), pfad))
-                except ValueError:
-                    pass
-        if datierte:
-            passende = [d for d in datierte if d[0] < datetime.date.today()]
-            gefunden["Letzte_Auswertung(...).txt"] = max(passende, key=lambda x: x[0])[1] if passende else None
-        else:
-            gefunden["Letzte_Auswertung(...).txt"] = None
-    if gefunden.get("Letzte_Auswertung(...).txt") is None:
-        gefunden["Letzte_Auswertung(...).txt"] = lade_letzte_auswertung_von_drive()
+    # Einheitlicher Vorgaengervertrag: ausschliesslich gueltige Trading_Radar-
+    # Berichte. Kein lokaler oder Drive-Fallback auf Auswertung(*).txt.
+    trading_radar_vorgaenger = lade_letzten_trading_radar_von_drive()
+    gefunden[_TRADING_RADAR_VORBERICHT_KEY] = trading_radar_vorgaenger
+    # Bestehende interne Handoff-Aufrufer lesen diesen Alias; er zeigt bewusst
+    # auf denselben Trading_Radar-Bericht und niemals auf Auswertung(*).txt.
+    gefunden["Letzte_Auswertung(...).txt"] = trading_radar_vorgaenger
 
     # Zusaetzlich zum unmittelbaren Vorgaenger immer die persistente Langzeit-
     # Historie laden. Sie ist besonders am Montag/Feiertag wichtig, weil dort
@@ -3957,11 +4076,11 @@ def _erstelle_gemini_final_autoritative_fakten(eingabedateien, sechs_fuenf_autor
             with open(vorherige_auswertung_pfad, "r", encoding="utf-8-sig") as f:
                 vorherige_auswertung = f.read().strip()
             if vorherige_auswertung:
-                lines.extend(["", "VORHERIGE AUSWERTUNG – KONTINUITAETS-HANDOFF:", vorherige_auswertung])
+                lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", vorherige_auswertung])
         except Exception as exc:
-            lines.append(f"VORHERIGE AUSWERTUNG NICHT LESBAR: {exc}")
+            lines.append(f"LETZTER TRADING-RADAR-BERICHT NICHT LESBAR: {exc}")
     else:
-        lines.extend(["", "VORHERIGE AUSWERTUNG – KONTINUITAETS-HANDOFF:", "(keine vorherige Auswertung vorhanden)"])
+        lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", "(kein gueltiger Trading_Radar-Vorgaenger verfuegbar; Vergleich NICHT VERIFIZIERBAR)"])
 
     makro_path = eingabedateien.get("Makro_Briefing(...).txt")
     if makro_path and os.path.isfile(makro_path):
@@ -12521,9 +12640,9 @@ def _pruefe_dokumentierte_reparaturen(text, previous_report_path=None):
             candidates = []
             if previous_report_path and os.path.isfile(previous_report_path):
                 candidates.append(previous_report_path)
-            candidates.extend(glob.glob("Auswertung(*).txt"))
+            candidates.extend(glob.glob("Trading_Radar(*).txt"))
             for candidate_path in set(candidates):
-                m = re.search(r"Auswertung\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate_path))
+                m = re.search(r"Trading_Radar\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate_path))
                 if m and datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3))) < current:
                     if re.search(r"(?i)(?:Keine Vortagesauswertung in der Historie vorhanden|Es liegen keine abweichenden Vortagesdaten im Dateibestand vor)", text):
                         errors.append("1.1: falsche Behauptung, es gebe keine Vortagesauswertung trotz vorhandenem Vorbericht.")
@@ -13302,9 +13421,9 @@ def _repariere_1_1_rohstoffperioden(text, briefing_text, previous_report_path=No
             candidates = []
             if previous_report_path and os.path.isfile(previous_report_path):
                 candidates.append(previous_report_path)
-            candidates.extend(_glob.glob("Auswertung(*).txt"))
+            candidates.extend(_glob.glob("Trading_Radar(*).txt"))
             for candidate in set(candidates):
-                dm = re.search(r"Auswertung\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate))
+                dm = re.search(r"Trading_Radar\((\d{4})-(\d{2})-(\d{2})\)\.txt$", os.path.basename(candidate))
                 if dm:
                     candidate_date = _date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3)))
                     if candidate_date < current_date and (prior_report is None or candidate_date > prior_report[0]):
