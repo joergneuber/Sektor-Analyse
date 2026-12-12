@@ -1370,18 +1370,6 @@ jobs:
           TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
         run: python trading_radar_run_evidence.py validate-final
 
-      - name: Trading-Radar Laufnachweis als Artifact sichern
-        if: ${{ always() && hashFiles('trading_radar_run_evidence_start.json') != '' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: trading-radar-run-evidence-${{ github.run_id }}
-          path: |
-            trading_radar_run_evidence_start.json
-            trading_radar_run_evidence_end.json
-            trading_radar_run_evidence.json
-          if-no-files-found: warn
-          retention-days: 90
-
       # Unveraenderliche Laufhistorie: jeden erzeugten Bericht mit Run-ID sichern,
       # auch wenn das Report-Gate ihn wegen NICHT_FINAL oder Strukturfehlern sperrt.
       # Das Artifact ist ein Auditbeleg, keine Freigabe zur Drive-/E-Mail-Publikation.
@@ -1522,6 +1510,29 @@ jobs:
               smtp.send_message(msg)
           print(f"Technische Gemini-Fallback-Mail versendet: {status_file.name}")
           PY
+
+      # Nach allen produktiven und Publikationsschritten den tatsächlichen
+      # GitHub-Step-Verlauf read-only an die Run-Evidence anhängen.
+      # Die Telemetrie ist ausdrücklich nicht freigabewirksam.
+      - name: Trading-Radar Execution-Trace abschließen
+        if: ${{ always() && hashFiles('trading_radar_run_evidence_end.json') != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python trading_radar_run_evidence.py trace-finalize
+
+      - name: Trading-Radar Laufnachweis als Artifact sichern
+        if: ${{ always() && hashFiles('trading_radar_run_evidence_start.json') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-run-evidence-${{ github.run_id }}
+          path: |
+            trading_radar_run_evidence_start.json
+            trading_radar_run_evidence_end.json
+            trading_radar_run_evidence.json
+          if-no-files-found: warn
+          retention-days: 90
+
 
       # Positions-Rollback-Snapshots bleiben ausschließlich auf dem Runner.
       # Keine Übertragung als GitHub-Artifact: Das Repository ist öffentlich
