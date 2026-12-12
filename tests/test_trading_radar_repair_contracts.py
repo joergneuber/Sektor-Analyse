@@ -228,18 +228,35 @@ def test_report_gate_accepts_proven_empty_active_thesis_register():
     assert not any("M-05:" in error for error in errors)
 
 
-def test_report_gate_requires_all_three_scenario_triggers():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("scenario_fixture_mod", ROOT / "tests/test_trading_radar_report_gate.py")
+def test_report_gate_requires_canonical_five_phase_block_not_legacy_scenario_triggers():
+    spec = importlib.util.spec_from_file_location(
+        "phase_fixture_mod", ROOT / "tests/test_trading_radar_report_gate.py"
+    )
     fixture_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture_module)
     gate = load_gate()
-    report = fixture_module.report_fixture().replace(
-        "Invalidierungstrigger: Bruch 200-Tage-Linie.",
-        "Invalidierungshinweis: Bruch 200-Tage-Linie.",
+    report = fixture_module.report_fixture()
+
+    # The canonical five-phase block is the active report contract.
+    assert not any("MAKROPHASE:" in error for error in gate.validate_report(report))
+
+    # Legacy scenario-trigger prose is not a substitute for the canonical block.
+    without_phase_block = report.replace(
+        "MAKROPHASE\n"
+        "Status: EINDEUTIG\n"
+        "Phase: Mittlerer Zyklus\n"
+        "Übergang nach: \n"
+        "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
+        "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"
+        "Gegenbelege: VIX 18,00 und widersprüchliche Renditesignale sind als Gegenbelege zu berücksichtigen.\n"
+        "Datenlücken und Revisionen: Keine bekannten Datenlücken in dieser Testfixture.\n"
+        "Makro-Gate: FREIGEGEBEN",
+        "Basisszenario: Narrative. Eintrittsbedingung: Marktbreite mindestens 7/11. "
+        "Status: ERFÜLLT. Invalidierungstrigger: Bruch 200-Tage-Linie.",
+        1,
     )
-    errors = gate.validate_report(report)
-    assert any("M-09-SZENARIO: Basisszenario" in error for error in errors)
+    errors = gate.validate_report(without_phase_block)
+    assert any("MAKROPHASE: kanonischer Block fehlt" in error for error in errors), errors
 
 
 def test_thesis_register_evidence_is_inserted_inside_section_two(tmp_path):
