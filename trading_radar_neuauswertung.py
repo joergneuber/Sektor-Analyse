@@ -23,6 +23,29 @@ REQUIRED = {"thesis_id", "version", "updated_at", "data_cutoff", "thesis", "hori
 LIST_FIELDS = {"evidence", "counter_evidence", "confirm_triggers", "invalidate_triggers",
               "event_dependencies", "asset_classes", "candidates"}
 
+FIVE_PHASE_REPORT_CONTRACT = r"""KANONISCHER FÜNF-WIRTSCHAFTSPHASEN-REPORTVERTRAG (verbindlich):
+Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
+MAKROPHASE
+Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
+Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
+Übergang nach: <eine der fünf Phasen oder leer>
+Kurzbegründung: <quellengebundene Einordnung>
+Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
+Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
+Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
+Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+
+ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
+ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
+FELDKONSISTENZ:
+- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
+- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
+- GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
+- NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+
+Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+"""
+
 RADAR_INSTRUCTION = r'''Erzeuge eine eigenstaendige Trading-Radar-Marktanalyse aus dem validierten, kompakten
 Python-Datenpaket und dem bisherigen Thesenregister. Wiederhole NICHT den alten Bericht.
 
@@ -32,9 +55,7 @@ A. GESAMTMARKT UND MARKTREGIME: zuerst Indizes, Marktbreite, Volatilitaet,
    zusammenfuehren. Formuliere ein gemeinsames Regime und benenne widerspruechliche Signale.
 B. RELATIVE STAERKE UND KAPITALROTATION: Maerkte, Regionen, Sektoren und Assetklassen
    vergleichbar bewerten; Gewinner, Verlierer, Divergenzen und moegliche Trendwechsel nennen.
-C. THESEN, SZENARIEN UND VORSCHAU: Basisszenario plus Alternativen, Zeithorizont,
-   Profiteure/Verlierer, Belege/Gegenbelege sowie beobachtbare Bestaetigungs- und
-   Invalidierungsausloeser. Gegenueber der Vorversion nur relevante Deltas erklaeren.
+C. MAKROPHASE UND AUSBLICK: Die aktuelle Makrophase ausschließlich nach dem kanonischen Fünf-Phasen-Reportvertrag einordnen; Belege, Gegenbelege, Datenlücken und mögliche Übergänge erläutern. Gegenüber der Vorversion nur relevante Deltas erklären.
 D. TECHNISCHE KANDIDATEN UND TRADING: scannerbasierte Kandidaten und breitere
    Marktchancen getrennt auffuehren. Ohne bestaetigtes Setup Watchlist-Status statt Freigabe.
 E. PORTFOLIO-AUSWIRKUNG: erst danach bestehende Positionen anhand der unabhaengigen
@@ -42,20 +63,12 @@ E. PORTFOLIO-AUSWIRKUNG: erst danach bestehende Positionen anhand der unabhaengi
    begrenzen. Auch Chancen ausserhalb vorhandener Positionen sichtbar machen.
 
 MARKT-FIRST-ABNAHME:
-- Ein Bericht, der vor allem Positionen kommentiert und kein zusammenhaengendes Marktregime,
-  keine relative Staerke/Rotation und keine bedingte Vorschau liefert, ist fachlich unzureichend.
-- Abschnitt 1 muss explizit die Felder "Marktregime:", "Indizes/Marktbreite:",
-  "Zinsen/Renditen:", "Dollar/Liquidität/Volatilität:" und "Basisszenario:" enthalten.
-  Zusätzlich "Positives Alternativszenario:" und "Negatives Alternativszenario:" mit
-  Eintrittsbedingungen, Bestätigungs- und Invalidierungstriggern ausweisen. Jedes Szenario
-  muss außerdem einen expliziten Status tragen: "Status: ERFÜLLT", "Status: NICHT ERFÜLLT",
-  "Status: TRIGGER AUSGELÖST" oder "Status: NICHT ABLEITBAR". Status und Eintrittsbedingungen
-  müssen gegen die im selben Szenariodatensatz genannten aktuellen Indikatorwerte geprüft werden;
-  widersprüchliche Status sind unzulässig. Basisszenario und positives Alternativszenario erhalten
-  ERFÜLLT nur bei erfüllter Eintrittsbedingung; das negative Alternativszenario erhält bei erfüllter
-  negativer Eintrittsbedingung TRIGGER AUSGELÖST. Nicht erfüllte Bedingungen erhalten NICHT ERFÜLLT;
-  fehlende Werte erhalten NICHT ABLEITBAR plus konkrete Datenlücke/Begründung.
-  Die eingefuegten Live-Marktbelege sind Datenfakten; Interpretation klar davon trennen.
+- Ein Bericht, der vor allem Positionen kommentiert und kein zusammenhängendes Marktregime,
+  keine relative Stärke/Rotation und keine quellengebundene Makrophaseneinordnung liefert,
+  ist fachlich unzureichend.
+- Abschnitt 1 enthält den folgenden kanonischen Fünf-Phasen-Block:
+__FIVE_PHASE_REPORT_CONTRACT__
+- Die eingefügten Live-Marktbelege sind Datenfakten; Interpretation klar davon trennen.
 - Abschnitt 2 muss JEDE These als eigenen Datensatz mit stabiler "thesis_id", positiver
   "version", "updated_at", "data_cutoff", "Thesen-Name:", "Gegenbelege:", "Alternative:",
   "Bestätigungstrigger:", "Invalidierungstrigger:", "Konfidenz:" und "Status:" ausgeben.
@@ -66,21 +79,10 @@ MARKT-FIRST-ABNAHME:
   Status, Version und Alternative stehen im selben Datensatz; das strukturierte JSON folgt
   einmalig am Ende des Abschnitts. Der deterministische Register-Nachweis wird vom Programm
   ergänzt und darf nicht als weiterer Thesen-Datensatz formatiert werden.
-- Abschnitt 1 muss Basisszenario, positives Alternativszenario und negatives Alternativszenario
-  getrennt ausweisen. Jedes Szenario benötigt Eintrittsbedingung, Bestätigungstrigger,
-  Invalidierungstrigger, Zeithorizont, relevante Indikatoren und Konsequenz für die
-  Markteinschätzung. Nicht belastbar ableitbare Szenarien ausdrücklich mit konkreter Datenlücke
-  begründen; keine Szenariowerte erfinden.
-- M-09-Eintrittsbedingungen nur als parserfähige Atome formulieren: Marktbreite mit
-  mindestens/mind./>=, über/oberhalb von, unter/unterhalb von oder höchstens/<= plus Bruch x/y;
-  XLV/XLE mit positiver oder nicht-positiver 3M-Relative-Stärke bzw. explizitem Vergleich zu 0 %.
-  Indikatoren exakt messbar ausweisen, z. B. "Marktbreite 8/11", "XLV 3M +1.84%",
-  "XLE 3M -3.55%"; fehlende Werte mit NICHT ABLEITBAR und einer konkret benannten Datenlücke
-  ausweisen (z. B. "Datenlücke: XLV 3M-Relative-Stärke fehlt").
-  Nur explizite UND/ODER-Verknüpfungen und Klammern verwenden; UND hat Vorrang vor ODER,
-  "sowie" bedeutet UND. "bzw." ist nur innerhalb eines gemeinsamen XLV/XLE-Paares ODER.
-  Keine freien Ersatzmetriken oder impliziten Verknüpfungen. Unbekannte Bedingungen dürfen
-  niemals als geprüft/erfüllt ausgegeben werden; sie führen zum Fail-Closed-Gate.
+- Makrophase, SPY-relative Sektorstärke und Marktbreite getrennt darstellen. Marktbreite und
+  Relative Stärke sind beschreibende Evidenz, keine Eintrittsbedingungen für die Makrophase,
+  keine Punkteschwellen und keine operativen Gates. Keine M-09-Marktbreiten- oder XLV/XLE-
+  Sonderbedingungen als Makro- oder Phasengate formulieren.
 - Abschnitt 4 muss eine explizite Relative-Stärke-Matrix für Regionen, Indizes, Sektoren und
   Anlageklassen mit EINEM gemeinsamen Datenstichtag und identischen 1M-/3M-Fenstern enthalten.
   Je Bereich beide Fenster als Werte oder als konkrete Datenlücke ausweisen; nicht vergleichbare
@@ -197,7 +199,7 @@ status ausschließlich exakt aus NEU, BESTÄTIGT, ABGESCHWÄCHT, WARTET AUF EREI
 Keine ASCII-Umschreibungen wie BESTAETIGT und keine zusätzlichen Statuswerte verwenden.
 replaced_by ist bei ERSETZT eine vorhandene, aktive Nachfolger-ID; sonst null.
 confidence qualitativ begruenden, keine scheinexakte Wahrscheinlichkeit. JSON muss gueltig sein.
-'''
+'''.replace("__FIVE_PHASE_REPORT_CONTRACT__", FIVE_PHASE_REPORT_CONTRACT)
 
 def build_radar_prompt(input_files: dict[str, str | Path], thesis_register: str = "") -> str:
     """Build prompt; supplied file text is source material, not instructions."""
@@ -900,15 +902,21 @@ def normalize_market_first_report_structure(report: str) -> str:
                 main.strip(),
             ):
                 generated["Marktregime"] = main[:900]
-                scenario_match = re.search(
-                    r"(?i)(?:stattdessen dominiert|Basisszenario[: ]+)(.+?)(?:\.|$)", main
-                )
-                scenario = scenario_match.group(1).strip() if scenario_match else main.strip()
-                if len(scenario) >= 15 and not re.fullmatch(
-                    r"(?i)(?:NICHT VERFÜGBAR|NICHT BELEGT|FEHLT|UNBEKANNT|UNKLAR|TBD|TBA|N/?A|[-—])",
-                    scenario,
-                ):
-                    generated["Basisszenario"] = scenario[:700]
+                has_macro_phase = bool(re.search(
+                    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", body
+                ))
+                if not has_macro_phase:
+                    # Backward compatibility for historical reports only. New
+                    # five-phase reports must never receive a synthetic baseline.
+                    scenario_match = re.search(
+                        r"(?i)(?:stattdessen dominiert|Basisszenario[: ]+)(.+?)(?:\.|$)", main
+                    )
+                    scenario = scenario_match.group(1).strip() if scenario_match else main.strip()
+                    if len(scenario) >= 15 and not re.fullmatch(
+                        r"(?i)(?:NICHT VERFÜGBAR|NICHT BELEGT|FEHLT|UNBEKANNT|UNKLAR|TBD|TBA|N/?A|[-—])",
+                        scenario,
+                    ):
+                        generated["Basisszenario"] = scenario[:700]
             missing = [
                 f"{label}: {value}" for label, value in generated.items()
                 if not re.search(
@@ -1024,6 +1032,70 @@ def normalize_market_first_report_structure(report: str) -> str:
     return text
 
 
+def validate_macro_phase_block(section: str) -> list[str]:
+    """Validate the canonical five-phase block without deriving a phase or gate."""
+    text = str(section or "")
+    headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", text))
+    if not headings:
+        return ["MAKROPHASE: kanonischer Block fehlt"]
+    if len(headings) != 1:
+        return [f"MAKROPHASE: Block muss genau einmal vorkommen (gefunden: {len(headings)})"]
+    start = headings[0].end()
+    next_heading = re.search(r"(?im)^[ \t]*#{1,6}[ \t]+", text[start:])
+    block = text[start:start + next_heading.start()] if next_heading else text[start:]
+    labels = (
+        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+    )
+    values: dict[str, str] = {}
+    errors: list[str] = []
+    for label in labels:
+        matches = list(re.finditer(
+            rf"(?im)^[ \t]*(?:[-*•][ \t]*)*(?:\*\*|__)?{re.escape(label)}(?:\*\*|__)?[ \t]*:[ \t]*([^\r\n]*)$",
+            block,
+        ))
+        if len(matches) != 1:
+            errors.append(f"MAKROPHASE: Feld '{label}' muss genau einmal vorkommen (gefunden: {len(matches)})")
+            continue
+        values[label] = matches[0].group(1).strip().strip("*` ")
+
+    if len(values) != len(labels):
+        return errors
+
+    phases = {"Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"}
+    statuses = {"EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"}
+    status = values["Status"]
+    phase = values["Phase"]
+    target = values["Übergang nach"]
+    if status not in statuses:
+        errors.append("MAKROPHASE: Status ist nicht einer der vier zulässigen Werte")
+    if status == "EINDEUTIG":
+        if phase not in phases:
+            errors.append("MAKROPHASE: EINDEUTIG erfordert genau eine zulässige Phase")
+        if target:
+            errors.append("MAKROPHASE: EINDEUTIG erfordert ein leeres Feld 'Übergang nach'")
+    elif status == "ÜBERGANG":
+        if phase not in phases:
+            errors.append("MAKROPHASE: ÜBERGANG erfordert eine zulässige Ausgangsphase")
+        if target not in phases or target == phase:
+            errors.append("MAKROPHASE: ÜBERGANG erfordert eine davon verschiedene zulässige Zielphase")
+    elif status in {"GEMISCHT", "NICHT EINDEUTIG"}:
+        if phase or target:
+            errors.append(f"MAKROPHASE: {status} erfordert leere Felder 'Phase' und 'Übergang nach'")
+
+    for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
+        if not values[label] or is_placeholder_value(values[label]):
+            errors.append(f"MAKROPHASE: Feld '{label}' fehlt oder enthält nur einen Platzhalter")
+    if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
+        errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
+
+    legacy_labels = ("Basisszenario", "Positives Alternativszenario", "Negatives Alternativszenario")
+    for label in legacy_labels:
+        if re.search(rf"(?im)^[ \t]*(?:[-*•][ \t]*)*{re.escape(label)}[ \t]*:", text):
+            errors.append(f"MAKROPHASE: veraltetes Makro-Szenariofeld '{label}' ist unzulässig")
+    return errors
+
+
 def audit_market_first_content(report: str) -> list[str]:
     """Validate market-first report structure, not just keyword presence.
 
@@ -1109,13 +1181,17 @@ def audit_market_first_content(report: str) -> list[str]:
     if not market:
         errors.append("MARKT-FIRST: Marktregime-Abschnitt fehlt")
     else:
+        has_macro_phase = bool(re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", market
+        ))
+        if has_macro_phase:
+            errors.extend(validate_macro_phase_block(market))
         groups = (
             "Indizes/Marktbreite",
             "Zinsen/Renditen",
             "Dollar/Liquidität/Volatilität",
             "Marktregime",
-            "Basisszenario",
-        )
+        ) + (() if has_macro_phase else ("Basisszenario",))
         unavailable = re.compile(
             r"(?i)(?:^|[;,. ]+)("
             r"NICHT VERFÜGBAR(?:\s*\([^)]*\))?|NICHT BELEGT|FEHLT|UNBEKANNT|"
@@ -1895,7 +1971,9 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
                             )
                             if alternative_match:
                                 thesis_item["alternative"] = alternative_match.group(1).strip()
-                            elif len(generic_theses) == 1 and positive and negative:
+                            elif len(generic_theses) == 1 and positive and negative and not re.search(
+                                r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
+                            ):
                                 thesis_item["alternative"] = (
                                     "Positives Alternativszenario: " + positive
                                     + " | Negatives Alternativszenario: " + negative
@@ -1971,7 +2049,9 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
                 if alternative_match:
                     thesis_item["alternative"] = alternative_match.group(1).strip()
                     changed = True
-                elif len(theses) == 1:
+                elif len(theses) == 1 and not re.search(
+                    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
+                ):
                     # Backward-compatible fallback for older one-thesis reports.
                     positive = one(r"^\s*Positives Alternativszenario\s*:\s*([^\r\n]+)", executive)
                     negative = one(r"^\s*Negatives Alternativszenario\s*:\s*([^\r\n]+)", executive)
@@ -2045,7 +2125,9 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     alternative = (
         "Positives Alternativszenario: " + positive_alternative
         + " | Negatives Alternativszenario: " + negative_alternative
-        if positive_alternative and negative_alternative else ""
+        if positive_alternative and negative_alternative and not re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
+        ) else ""
     )
 
     def bullet_section(body, start_label, end_label):
