@@ -311,9 +311,6 @@ DATEIMUSTER = {
     "Benchmark_Live.txt": ["Benchmark_Live.txt"],
     "Trade_Story_Universum(...).json": ["Trade_Story_Universum(*).json"],
     "Trade_Story_Aktienuniversum(...).csv": ["Trade_Story_Aktienuniversum(*).csv"],
-    # Kompatibilitaetsalias: unmittelbarer Vorgaenger ist ausschliesslich
-    # ein inhaltlich gueltiger Trading_Radar-Bericht.
-    "Letzte_Auswertung(...).txt": ["Trading_Radar(*).txt"],
     "Letzter_Trading_Radar(...).txt": ["Trading_Radar(*).txt"],
     # Persistenter Langzeit-Kontext fuer Gemini: rollierende Historie der
     # investmentrelevanten Auswertungsteile. Wird nach jedem erfolgreichen
@@ -1736,9 +1733,6 @@ def sammle_eingabedateien():
     # Berichte. Kein lokaler oder Drive-Fallback auf Auswertung(*).txt.
     trading_radar_vorgaenger = lade_letzten_trading_radar_von_drive()
     gefunden[_TRADING_RADAR_VORBERICHT_KEY] = trading_radar_vorgaenger
-    # Bestehende interne Handoff-Aufrufer lesen diesen Alias; er zeigt bewusst
-    # auf denselben Trading_Radar-Bericht und niemals auf Auswertung(*).txt.
-    gefunden["Letzte_Auswertung(...).txt"] = trading_radar_vorgaenger
 
     # Zusaetzlich zum unmittelbaren Vorgaenger immer die persistente Langzeit-
     # Historie laden. Sie ist besonders am Montag/Feiertag wichtig, weil dort
@@ -4070,13 +4064,13 @@ def _erstelle_gemini_final_autoritative_fakten(eingabedateien, sechs_fuenf_autor
         "autoritative Tab-2-Faktenbasis maßgeblich.",
     ]
 
-    vorherige_auswertung_pfad = eingabedateien.get("Letzte_Auswertung(...).txt")
-    if vorherige_auswertung_pfad and os.path.isfile(vorherige_auswertung_pfad):
+    trading_radar_vorbericht_pfad = eingabedateien.get("Letzter_Trading_Radar(...).txt")
+    if trading_radar_vorbericht_pfad and os.path.isfile(trading_radar_vorbericht_pfad):
         try:
-            with open(vorherige_auswertung_pfad, "r", encoding="utf-8-sig") as f:
-                vorherige_auswertung = f.read().strip()
-            if vorherige_auswertung:
-                lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", vorherige_auswertung])
+            with open(trading_radar_vorbericht_pfad, "r", encoding="utf-8-sig") as f:
+                trading_radar_vorbericht = f.read().strip()
+            if trading_radar_vorbericht:
+                lines.extend(["", "LETZTER TRADING-RADAR-BERICHT – KONTINUITAETS-HANDOFF:", trading_radar_vorbericht])
         except Exception as exc:
             lines.append(f"LETZTER TRADING-RADAR-BERICHT NICHT LESBAR: {exc}")
     else:
@@ -4575,7 +4569,7 @@ def _gemini_mehrstufige_gesamtanalyse(client, modell, hochgeladene_teile, anweis
         "Edelmetalle_Briefing(...).txt",
         "Offene Positionen+Check.csv",
         "Offene_Positionen.csv",
-        "Letzte_Auswertung(...).txt",
+        "Letzter_Trading_Radar(...).txt",
         "Gemini_Auswertung_Historie.txt",
         "Finale-Autoritative-Fakten",
     }
@@ -4606,7 +4600,7 @@ def _gemini_mehrstufige_gesamtanalyse(client, modell, hochgeladene_teile, anweis
     # der aktuelle Tagesreport selbst darf nicht als Rohquelle wieder eingespeist
     # werden (sonst entstuende ein zirkulaerer Final-Input).
     final_exclude_from_full_handoff = {
-        "Letzte_Auswertung(...).txt",
+        "Letzter_Trading_Radar(...).txt",
         "Gemini_Auswertung_Historie.txt",
         "Einzel-Check-Technikhistorie",
         "Finale-Autoritative-Fakten",
@@ -5183,7 +5177,7 @@ def gemini_auswertung_starten():
                     "Verarbeite die bereitgestellten Dateien wie in der Anleitung beschrieben. Die Dateien Bitcoin_Trading_DE_Briefing.txt, Gold_Trading_DE_Briefing.txt und Silber_Trading_DE_Briefing.txt sind ausschließlich qualitative externe YouTube-Quellen. Nutze sie nur als Kontext/Abgleich; sie dürfen niemals objektive Kursdaten, technische Check-Felder, CRV, Setup-Scores, Filter, Setup-Qualität oder Handelsentscheidungen verändern. Wenn eine solche Datei fehlt, ist das kein Fehler und es darf nichts daraus erfunden werden. "
                     "KEINE EIGENE SEKTION 'EXTERNE MARKTQUELLEN' ERZEUGEN. Die bereitgestellten externen Bitcoin-/Gold-/Silber-YouTube-Briefings sind ausschließlich qualitative Quellen. Integriere relevante Erkenntnisse ausschließlich in die fachlich passenden Abschnitte der verbindlichen 1–11-Struktur; Quellen-/Datenqualität ist in 11.4 externe Quellen zu dokumentieren. Für jeden Markt nenne die Anzahl der tatsächlich in der jeweiligen bereitgestellten Briefing-Datei enthaltenen relevanten Videos. WICHTIG: Zähle und verarbeite jedes vorhandene Video einzeln anhand jedes einzelnen 'Titel:'-Blocks bzw. Video-Blocks. Wenn die Briefing-Datei beispielsweise 3 relevante Videos enthält, müssen in der fertigen Auswertung genau diese 3 Videos einzeln erscheinen. Kein Video darf wegen Kürze, Ähnlichkeit, Redundanz oder eigener Auswahl des Modells weggelassen, zusammengefasst oder durch ein anderes ersetzt werden. Führe für JEDES vorhandene relevante Video separat Titel und eine kurze Kernaussage auf und ordne JEDE einzelne Aussage ausschließlich im Verhältnis zur bestehenden Systemanalyse als 'BESTÄTIGT', 'WIDERSPRICHT' oder 'NEUTRAL' ein. Die Anzahl muss mit der Zahl der tatsächlich einzeln aufgeführten Videos übereinstimmen. Ergänze bei jedem Markt ausdrücklich 'Technische Auswirkung: KEINE'. Wenn für einen Markt keine relevanten Videos in der bereitgestellten Briefing-Datei vorhanden sind oder die Datei fehlt, schreibe ausdrücklich 'Keine neuen relevanten Videos verarbeitet'. Verwende für Titel und Kernaussagen ausschließlich die Inhalte der bereitgestellten YouTube-Briefing-Dateien; ergänze nichts aus allgemeinem Modellwissen und erfinde nichts. Die Einordnung darf keine technische Berechnung oder Entscheidung verändern. Die externe Quelle ist ausschließlich qualitativer Kontext. Eine Übereinstimmung mit der externen Quelle ist keine technische Bestätigung; eine Abweichung ist kein technischer Ausschluss. Eine Aussage wie '1 Video' ist nur zulässig, wenn tatsächlich genau 1 relevanter Video-Block in der betreffenden Briefing-Datei vorhanden ist. "
                     "Verarbeite die bereitgestellten Dateien wie in der Anleitung beschrieben. "
-                    "Falls die Datei 'Letzte_Auswertung(...).txt' bereitgestellt wurde, nutze sie ausschließlich als Vergleichsbasis für Abschnitt 1.1. Aktuelle Zahlen und aktuelle technische Werte stammen ausschließlich aus den aktuellen Tagesdateien; die vorherige Auswertung darf keine aktuellen Werte überschreiben. "
+                    "Falls die Datei 'Letzter_Trading_Radar(...).txt' bereitgestellt wurde, nutze sie ausschließlich als Vergleichsbasis für Abschnitt 1.1. Aktuelle Zahlen und aktuelle technische Werte stammen ausschließlich aus den aktuellen Tagesdateien; der Vorgängerbericht darf keine aktuellen Werte überschreiben. "
                     "PERSISTENTER LANGZEIT-KONTEXT: Falls die Datei 'Gemini_Auswertung_Historie.txt' bereitgestellt wurde, nutze sie zusaetzlich als vollständige persistente Historie ueber mehrere Laeufe. Sie dient dazu, Entwicklungen von Investmentthesen, Fruehsignalen, handelbaren Chancen, Widerspruechen und Edelmetallideen ueber mehrere Tage zu erkennen. Verwende sie NICHT als Quelle fuer aktuelle numerische Werte, aktuelle Kurse, aktuelle Stops/TPs, aktuelle Makrodaten oder aktuelle technische Kennzahlen. Diese stammen ausschliesslich aus den aktuellen Tagesdateien. Wenn eine These in der Historie mehrfach auftaucht, beschreibe die Entwicklung nur, wenn sie durch die Historie und/oder aktuelle Daten belegbar ist. Am Montag oder nach einem Lauf-Ausfall darf die Historie ausdruecklich mehrere vorherige Laeufe miteinander verbinden; 1.1 vergleicht dennoch den aktuellen Lauf primaer mit dem unmittelbar vorherigen verfuegbaren Lauf. "
                     "PRIORITAET FRUEHE ENTDECKUNG: Arbeite zwingend in drei getrennten Schritten: (1) zuerst ein kandidatenunabhaengiger Gesamtscan ueber den gesamten bereitgestellten Research A+B+C+D, insbesondere Makro, Geopolitik, Oel/Rohstoffe, Inflation, Zentralbanken, Zinsen, Liquiditaet, Waehrungen, Sektoren und Marktstruktur; (2) erst danach fuer jede relevante These Veraenderung -> Treiber -> Belege -> Kausalzusammenhang -> moeglicher Kapitalfluss -> naechster bestaetigter Kalenderkatalysator pruefen; (3) erst danach vorhandene Setups, Watchlists und offene Positionen gegen die These abgleichen. Ein grosses Discovery-Thema darf ausdruecklich ohne bestehenden Kandidaten ausgegeben werden. Oel/Rohstoffe sind dabei ausdruecklich als Bruecke zwischen Geopolitik, Inflation, Zentralbanken, Zinsen, Transport, Chemie, Industrie und Energieaktien zu pruefen. Ein vorhandener Kandidat darf die Discovery-These weder erzeugen noch in ein Setup umwandeln. Der bestehende Sektor-Rotations-Score darf als objektiver Beleg aus den bereitgestellten Daten verwendet werden; Gemini darf daraus keinen eigenen Discovery-Score erzeugen und darf ihn niemals als alleinigen Grund fuer eine These oder ein Setup verwenden. "
                     "und erstelle die vollstaendige Daten-Uebersicht. "
@@ -14742,7 +14736,7 @@ def _repariere_auswertung_final(text, eingabedateien=None, closed_history=""):
     macro = source_text("Makro_Briefing(...).txt", "Makro_Briefing(...).txt")
     edelmetall = source_text("Edelmetalle_Briefing(...).txt", "Edelmetalle_Briefing(...).txt")
     text = _repariere_1_1_rohstoffperioden(
-        text, briefing, inputs.get("Letzte_Auswertung(...).txt"), edelmetall
+        text, briefing, inputs.get("Letzter_Trading_Radar(...).txt"), edelmetall
     )
     text = _repariere_1_4_kapitalflussbehauptung(text)
     text = _repariere_3_2_rohstoffinterpretation(text, macro, briefing, edelmetall)
@@ -16312,7 +16306,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Futures-Basis-Duplikate muessen bereits hier aus 8.1–8.4 entfernt sein,
         # sonst bricht der Lauf ab, bevor der spaetere Abschluss-Sanitizer erreicht wird.
         final_text = _entferne_futures_basis_duplikate_aus_abschnitt8(final_text)
-        _pruefe_dokumentierte_reparaturen(final_text, (eingabedateien or {}).get("Letzte_Auswertung(...).txt"))
+        _pruefe_dokumentierte_reparaturen(final_text, (eingabedateien or {}).get("Letzter_Trading_Radar(...).txt"))
 
         # WICHTIG: Der finale Reparaturpass oben kann 6.1–6.6-Platzhalter
         # entfernen, wenn er einen nachgelagerten doppelten Platzhalterblock
@@ -16486,7 +16480,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         _pruefe_name_ticker_gate(final_text)
         _pruefe_neue_ausgabestruktur(final_text)
         _pruefe_dokumentierte_reparaturen(
-            final_text, (eingabedateien or {}).get("Letzte_Auswertung(...).txt")
+            final_text, (eingabedateien or {}).get("Letzter_Trading_Radar(...).txt")
         )
         final_text = _repariere_doppelte_pflichtunterabschnitte(final_text)
         _pruefe_finale_struktur_und_konsistenz(final_text)
