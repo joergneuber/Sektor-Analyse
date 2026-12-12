@@ -1391,6 +1391,25 @@ def _completed_nyse_session_cutoff(clock_utc):
     return eligible.index[-1].date()
 
 
+def _xnys_reference_session_dates(current_session, lookbacks=(5, 10)):
+    """Return exact prior XNYS session dates for the supplied completed session."""
+    import pandas as pd
+    import exchange_calendars as xc
+
+    calendar = xc.get_calendar("XNYS")
+    current = pd.Timestamp(current_session).normalize()
+    start = (current - pd.Timedelta(days=45)).date().isoformat()
+    end = current.date().isoformat()
+    schedule = calendar.schedule.loc[start:end]
+    sessions = [pd.Timestamp(value).date() for value in schedule.index]
+    if not sessions or sessions[-1] != current.date():
+        return {int(n): None for n in lookbacks}
+    return {
+        int(n): (sessions[-1 - int(n)] if len(sessions) > int(n) else None)
+        for n in lookbacks
+    }
+
+
 def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=None) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix."""
     import pandas as pd
@@ -1440,8 +1459,11 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         except ImportError:
             return report_text, ["Markt-Snapshot nicht erstellt: yfinance nicht installiert"]
         def fetcher(symbols):
+            # Request raw and adjusted closes separately. The market contract
+            # below uses Adj Close explicitly; legacy display series prefer
+            # Adj Close to preserve the former auto_adjust=True semantics.
             return yf.download(tickers=symbols, period="6mo", interval="1d",
-                               auto_adjust=True, group_by="ticker", progress=False, threads=True)
+                               auto_adjust=False, group_by="ticker", progress=False, threads=True)
     symbols = [
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -1454,37 +1476,78 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     if data is None or getattr(data, "empty", True):
         return report_text, ["Markt-Snapshot fehlgeschlagen: keine Kursdaten geliefert"]
 
-    def series_for(symbol):
+    def _series_for_fields(symbol, fields):
         try:
+            values = None
             if isinstance(data.columns, pd.MultiIndex):
-                if (symbol, "Close") in data.columns:
-                    values = data[(symbol, "Close")].dropna()
-                elif ("Close", symbol) in data.columns:
-                    values = data[("Close", symbol)].dropna()
-                else:
-                    return None
+                for field in fields:
+                    if (symbol, field) in data.columns:
+                        values = data[(symbol, field)].dropna()
+                        break
+                    if (field, symbol) in data.columns:
+                        values = data[(field, symbol)].dropna()
+                        break
             else:
-                values = data["Close"].dropna() if "Close" in data else None
+                for field in fields:
+                    if field in data:
+                        values = data[field].dropna()
+                        break
             if values is None or len(values) < 2:
                 return None
             values = values.copy()
-            # Yahoo daily bars can carry different timezone offsets/times for
-            # indices and ETFs even when they represent the same exchange date.
-            # Normalize to the provider's displayed daily date before comparing
-            # sessions; UTC-converting midnight timestamps can move a US close
-            # onto the previous calendar day and falsely create a Sunday cutoff.
             parsed_index = pd.to_datetime(values.index, errors="coerce")
             if isinstance(parsed_index, pd.DatetimeIndex) and parsed_index.tz is not None:
                 parsed_index = parsed_index.tz_localize(None)
             values.index = pd.DatetimeIndex(parsed_index).normalize()
             values = values[~values.index.isna()].sort_index()
             values = values[~values.index.duplicated(keep="last")]
-            # All symbols use the same immutable NYSE-session cutoff. This also
-            # handles exchange holidays and shortened sessions via XNYS schedule.
             values = values[values.index.date <= session_cutoff]
             return values
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
+
+    def series_for(symbol):
+        # Adj Close first preserves the former auto_adjust=True behavior while
+        # allowing non-equity feeds without an adjusted-close field to retain
+        # their ordinary Close series.
+        return _series_for_fields(symbol, ("Adj Close", "Close"))
+
+    _xnys_session_dates_cache = None
+
+    def adjusted_series_for(symbol):
+        # Strict contract: never substitute raw Close for a missing Adj Close.
+        # Only actual XNYS sessions are eligible for sector RS and breadth.
+        nonlocal _xnys_session_dates_cache
+        values = _series_for_fields(symbol, ("Adj Close",))
+        if values is None:
+            return None
+        numeric = pd.to_numeric(values, errors="coerce")
+        numeric = numeric[numeric.map(
+            lambda value: bool(pd.notna(value)) and float(value) > 0
+        )]
+        if numeric.empty:
+            return None
+        if _xnys_session_dates_cache is None:
+            import exchange_calendars as xc
+            calendar = xc.get_calendar("XNYS")
+            raw_index = pd.DatetimeIndex(pd.to_datetime(data.index, errors="coerce"))
+            if raw_index.tz is not None:
+                raw_index = raw_index.tz_localize(None)
+            first_data_date = raw_index.min()
+            start = (
+                first_data_date.date().isoformat()
+                if not pd.isna(first_data_date)
+                else numeric.index[0].date().isoformat()
+            )
+            end = session_cutoff.isoformat()
+            schedule = calendar.schedule.loc[start:end]
+            _xnys_session_dates_cache = set(
+                pd.Timestamp(value).date() for value in schedule.index
+            )
+        numeric = numeric[
+            [value.date() in _xnys_session_dates_cache for value in numeric.index]
+        ]
+        return numeric if not numeric.empty else None
 
     def latest(symbol, *, require_session=False, cutoff=None):
         values = series_for(symbol)
@@ -1548,141 +1611,158 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         f"- Anleihe-ETF TLT 1M: {fmt(tlt, '%')}.",
     ])
 
-    # Market breadth is descriptive evidence only: no entry/exit gate is changed.
-    # All sector ETFs are evaluated on the same set of completed trading dates.
+    # Market breadth A+C: every sector ETF uses its own 50 valid adjusted
+    # closes. Current coverage is independent per ETF; historical changes use
+    # the exact XNYS reference session and an identical valid cohort at both ends.
     sector_etfs = ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
-    sector_series = {symbol: series_for(symbol) for symbol in sector_etfs}
-    sector_series = {
-        symbol: values for symbol, values in sector_series.items()
-        if values is not None and not values.empty
+    adjusted_sector_series = {
+        symbol: adjusted_series_for(symbol) for symbol in sector_etfs
     }
-    common_sector_dates = None
-    for values in sector_series.values():
-        dates = set(values.index)
-        common_sector_dates = dates if common_sector_dates is None else common_sector_dates.intersection(dates)
-    common_sector_dates = sorted(common_sector_dates or [])
-    # A common intersection can be internally consistent but still stale when
-    # one ETF has stopped publishing observations. Disclose material lag rather
-    # than silently presenting an old date as a current market snapshot.
-    if common_sector_dates:
-        expected_cutoff = session_cutoff
-        common_cutoff_date = common_sector_dates[-1].date()
-        if (expected_cutoff - common_cutoff_date).days > 7:
-            lines.append(
-                f"- WARNUNG Marktbreite: gemeinsamer Datenstichtag {common_cutoff_date.isoformat()} "
-                f"liegt mehr als 7 Kalendertage vor dem erwarteten Stichtag "
-                f"{expected_cutoff.isoformat()}; Marktbreite ist möglicherweise veraltet."
-            )
-    aligned_sector = {
-        symbol: values.reindex(common_sector_dates)
-        for symbol, values in sector_series.items()
-    }
-    # A missing ETF is not forward-filled or silently counted. The denominator
-    # is the number of ETFs with a real observation on the common cutoff.
-    breadth_summary = {}
-    for window in (20, 50, 100):
-        current_flags = {}
-        historical_flags = {lookback: {} for lookback in (5, 10)}
-        if len(common_sector_dates) >= window:
-            for symbol, values in aligned_sector.items():
-                if len(values) < window or values.iloc[-window:].isna().any():
-                    continue
-                current_close = float(values.iloc[-1])
-                current_sma = float(values.iloc[-window:].mean())
-                current_flags[symbol] = current_close > current_sma
-                for lookback in (5, 10):
-                    point = len(values) - 1 - lookback
-                    if point + 1 >= window:
-                        hist_window = values.iloc[point-window+1:point+1]
-                        if len(hist_window) == window and not hist_window.isna().any():
-                            historical_close = float(values.iloc[point])
-                            historical_sma = float(hist_window.mean())
-                            historical_flags[lookback][symbol] = historical_close > historical_sma
-        if current_flags:
-            current_above = sum(current_flags.values())
-            breadth_summary[window] = {
-                "above": current_above, "total": len(current_flags),
-                "universe": len(sector_etfs), "cutoff": common_sector_dates[-1].date().isoformat(),
-            }
-            deltas = {}
-            for lookback in (5, 10):
-                common = set(current_flags).intersection(historical_flags[lookback])
-                if common:
-                    now_count = sum(current_flags[symbol] for symbol in common)
-                    then_count = sum(historical_flags[lookback][symbol] for symbol in common)
-                    deltas[lookback] = {
-                        "count": now_count - then_count,
-                        "total": len(common),
-                        "percentage_points": (now_count - then_count) / len(common) * 100.0,
-                    }
-                else:
-                    deltas[lookback] = None
-            breadth_summary[window]["deltas"] = deltas
-        else:
-            breadth_summary[window] = None
+    reference_dates = _xnys_reference_session_dates(session_cutoff, (5, 10))
+    current_flags = {}
+    historical_flags = {lookback: {} for lookback in (5, 10)}
 
-    breadth_parts = []
-    for window in (20, 50, 100):
-        item = breadth_summary[window]
-        if item is None:
-            breadth_parts.append(f"SMA{window}: NICHT VERFÜGBAR")
-            continue
-        deltas = []
+    def sma50_state(series, endpoint):
+        if series is None or endpoint is None:
+            return None
+        endpoint_mask = series.index.date == endpoint
+        endpoint_rows = series.loc[endpoint_mask]
+        if endpoint_rows.empty:
+            return None
+        history = series.loc[series.index.date <= endpoint]
+        if len(history) < 50:
+            return None
+        close_value = float(endpoint_rows.iloc[-1])
+        last_50 = history.iloc[-50:]
+        if len(last_50) != 50 or not last_50.map(
+            lambda value: pd.notna(value) and float(value) > 0
+        ).all():
+            return None
+        sma_value = float(last_50.mean())
+        if not (pd.notna(close_value) and close_value > 0 and pd.notna(sma_value) and sma_value > 0):
+            return None
+        return close_value > sma_value
+
+    for symbol, values in adjusted_sector_series.items():
+        current_state = sma50_state(values, session_cutoff)
+        if current_state is not None:
+            current_flags[symbol] = current_state
         for lookback in (5, 10):
-            delta = item["deltas"][lookback]
-            deltas.append(
-                f"{lookback}S NICHT VERFÜGBAR" if delta is None else
-                f"{lookback}S {delta['count']:+d}/{delta['total']} ({delta['percentage_points']:+.1f} Prozentpunkte)"
-            )
-        breadth_parts.append(
-            f"SMA{window}: {item['above']}/{item['total']} von {item['universe']} ETFs; "
-            + ", ".join(deltas)
+            historical_state = sma50_state(values, reference_dates.get(lookback))
+            if historical_state is not None:
+                historical_flags[lookback][symbol] = historical_state
+
+    current_valid = len(current_flags)
+    current_above = sum(current_flags.values())
+    breadth_summary = {
+        50: {
+            "above": current_above,
+            "total": current_valid,
+            "universe": len(sector_etfs),
+            "coverage": f"{current_valid}/11",
+            "cutoff": session_cutoff.isoformat(),
+            "deltas": {},
+        }
+    }
+    for lookback in (5, 10):
+        cohort = set(current_flags).intersection(historical_flags[lookback])
+        if cohort:
+            now_count = sum(current_flags[symbol] for symbol in cohort)
+            then_count = sum(historical_flags[lookback][symbol] for symbol in cohort)
+            breadth_summary[50]["deltas"][lookback] = {
+                "current_above": now_count,
+                "reference_above": then_count,
+                "total": len(cohort),
+                "current_percentage": now_count / len(cohort) * 100.0,
+                "reference_percentage": then_count / len(cohort) * 100.0,
+                "count": now_count - then_count,
+                "percentage_points": (now_count - then_count) / len(cohort) * 100.0,
+                "reference_date": (
+                    reference_dates[lookback].isoformat()
+                    if reference_dates.get(lookback) is not None else None
+                ),
+            }
+        else:
+            breadth_summary[50]["deltas"][lookback] = None
+
+    def breadth_delta_text(lookback):
+        delta = breadth_summary[50]["deltas"][lookback]
+        if delta is None:
+            reference = reference_dates.get(lookback)
+            ref_text = reference.isoformat() if reference is not None else "NICHT VERFÜGBAR"
+            return f"{lookback}S NICHT VERFÜGBAR (Referenz {ref_text}; Kohorte 0/11)"
+        return (
+            f"{lookback}S aktuell {delta['current_above']}/{delta['total']} "
+            f"({delta['current_percentage']:.1f}%) vs. Referenz "
+            f"{delta['reference_above']}/{delta['total']} "
+            f"({delta['reference_percentage']:.1f}%); Δ {delta['count']:+d}/"
+            f"{delta['total']} ({delta['percentage_points']:+.1f} Prozentpunkte; "
+            f"Kohorte {delta['total']}/11; XNYS {delta['reference_date']})"
+        )
+
+    current_ratio_text = (
+        f"{current_above}/{current_valid} gültige ETFs "
+        f"({current_above / current_valid * 100.0:.1f}%)"
+        if current_valid else "NICHT VERFÜGBAR (keine gültigen ETFs)"
+    )
+    lines.append(
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: "
+        + current_ratio_text
+        + f"; Coverage {current_valid}/11; "
+        + breadth_delta_text(5) + "; " + breadth_delta_text(10)
+        + f"; SMA50: {current_above}/{current_valid}; gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()} (XNYS)."
+    )
+    if current_valid < len(sector_etfs):
+        lines.append(
+            f"- WARNUNG Marktbreite: Adj-Close-Coverage {current_valid}/11 am aktuellen "
+            "XNYS-Stichtag; ETFs ohne gültigen aktuellen Adj Close bleiben unberücksichtigt."
+        )
+    latest_sector_dates = [
+        values.index[-1].date()
+        for values in adjusted_sector_series.values()
+        if values is not None and not values.empty
+    ]
+    if latest_sector_dates and (session_cutoff - max(latest_sector_dates)).days > 7:
+        lines.append(
+            f"- WARNUNG Marktbreite: letzter gültiger Sektor-Adj-Close "
+            f"{max(latest_sector_dates).isoformat()} liegt mehr als 7 Kalendertage "
+            f"vor dem erwarteten XNYS-Stichtag {session_cutoff.isoformat()}."
         )
     lines.append(
-        "- Marktbreite Sektor-ETFs (über SMA; gemeinsamer abgeschlossener Datenstichtag; "
-        "Veränderung in Anzahl/Prozentpunkten): " + " | ".join(breadth_parts) + "."
-    )
-    legacy_50 = breadth_summary[50]
-    lines.append(
-        f"- Marktbreite-Proxy: {legacy_50['above']}/{legacy_50['total']} Sektor-ETFs über ihrem 50-Tage-Durchschnitt."
-        if legacy_50 else "- Marktbreite-Proxy: NICHT VERFÜGBAR."
+        f"- Marktbreite-Proxy: {current_above}/{current_valid} gültige Sektor-ETFs "
+        f"über eigenem SMA50; Coverage {current_valid}/11."
+        if current_valid else
+        "- Marktbreite-Proxy: NICHT VERFÜGBAR; Coverage 0/11."
     )
 
-    # Compare S&P 500 on the same completed cutoff as the sector breadth data.
+    # S&P 500 comparison remains descriptive. It uses exact XNYS endpoints
+    # and never feeds an operational gate.
     sp_values = series_for("^GSPC")
-    sp_state = []
-    sp_returns = {}
     sp_cutoff_value = None
-    if sp_values is not None and common_sector_dates:
-        common_cutoff = common_sector_dates[-1]
-        sp_at_cutoff = sp_values.loc[sp_values.index <= common_cutoff]
-        if not sp_at_cutoff.empty and sp_at_cutoff.index[-1] == common_cutoff:
-            sp_cutoff_value = sp_at_cutoff
-    if sp_cutoff_value is not None:
-        for window in (20, 50, 100):
-            if len(sp_cutoff_value) >= window:
-                sp_state.append(
-                    f"über SMA{window}" if float(sp_cutoff_value.iloc[-1]) > float(sp_cutoff_value.iloc[-window:].mean())
-                    else f"unter/auf SMA{window}"
-                )
-            else:
-                sp_state.append(f"SMA{window} NICHT VERFÜGBAR")
+    if sp_values is not None:
+        exact_current = sp_values.loc[sp_values.index.date == session_cutoff]
+        if not exact_current.empty:
+            sp_cutoff_value = sp_values.loc[sp_values.index.date <= session_cutoff]
+    if sp_cutoff_value is not None and not sp_cutoff_value.empty:
+        sp_returns = {}
         for lookback in (5, 10):
-            if len(sp_cutoff_value) > lookback and float(sp_cutoff_value.iloc[-1-lookback]) != 0:
-                sp_returns[lookback] = (
-                    float(sp_cutoff_value.iloc[-1]) / float(sp_cutoff_value.iloc[-1-lookback]) - 1
-                ) * 100
+            ref_date = reference_dates.get(lookback)
+            current_row = sp_cutoff_value.loc[sp_cutoff_value.index.date == session_cutoff]
+            ref_row = sp_cutoff_value.loc[sp_cutoff_value.index.date == ref_date] if ref_date else None
+            if current_row is not None and not current_row.empty and ref_row is not None and not ref_row.empty:
+                base = float(ref_row.iloc[-1])
+                current = float(current_row.iloc[-1])
+                sp_returns[lookback] = (current / base - 1) * 100.0 if base > 0 else None
             else:
                 sp_returns[lookback] = None
         lines.append(
-            f"- S&P-500-Trendstruktur (Stichtag {common_sector_dates[-1].date().isoformat()}): "
-            + ", ".join(sp_state) + "; Rendite 5S " + fmt(sp_returns[5], "%")
-            + ", 10S " + fmt(sp_returns[10], "%") + "."
+            f"- S&P-500-Trendstruktur (Stichtag {session_cutoff.isoformat()}): "
+            f"5S {fmt(sp_returns[5], '%')}, 10S {fmt(sp_returns[10], '%')}."
         )
         divergence = []
         directions = {}
         for lookback in (5, 10):
-            delta = breadth_summary[50]["deltas"][lookback] if breadth_summary[50] else None
+            delta = breadth_summary[50]["deltas"][lookback]
             ret = sp_returns[lookback]
             if delta is None or ret is None:
                 divergence.append(f"{lookback}S nicht beurteilbar")
@@ -1710,11 +1790,10 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     else:
         lines.append(
             "- S&P-500-Trendstruktur/Divergenz: NICHT VERFÜGBAR "
-            "(kein S&P-500-Schlusskurs exakt am gemeinsamen Sektor-Datenstichtag)."
+            "(kein S&P-500-Schlusskurs exakt am aktuellen XNYS-Stichtag)."
         )
 
     # Keep the canonical SMA50 fact in the Market-First field for existing validators.
-    # Remove our previous generated suffix first so repeated report enrichment is idempotent.
     report_text = re.sub(
         r";\s*Quantitative Marktbreite: .*?siehe Live-Marktbelege\.",
         "",
@@ -1722,18 +1801,27 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         flags=re.IGNORECASE,
     )
     legacy = breadth_summary[50]
-    if legacy:
-        breadth_fact = (f" Quantitative Marktbreite: {legacy['above']}/{legacy['total']} Sektor-ETFs "
-                        "über ihrem 50-Tage-Durchschnitt (gemeinsamer abgeschlossener Datenstichtag "
-                        f"{legacy['cutoff']}); ergänzend SMA20/SMA100 und 5-/10-Sitzungs-Dynamik "
-                        "siehe Live-Marktbelege.")
+    if legacy["total"]:
+        breadth_fact = (
+            f" Quantitative Marktbreite: {legacy['above']}/{legacy['total']} gültige Sektor-ETFs "
+            f"über ihrem eigenen SMA50; Coverage {legacy['coverage']} "
+            f"(XNYS-Stichtag {legacy['cutoff']}); 5-/10-Sitzungs-Dynamik siehe Live-Marktbelege."
+        )
         report_text = re.sub(
             r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes/Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
             lambda m: m.group(1) + m.group(2).rstrip(". ") + ";" + breadth_fact,
             report_text,
             count=1,
         )
-    lines.append("- Quelle: Yahoo Finance (Ticker in den Zeilen; Tages-Schlusskurse).")
+    else:
+        report_text = re.sub(
+            r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes/Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
+            lambda m: m.group(1) + m.group(2).rstrip(". ")
+            + "; Quantitative Marktbreite: NICHT VERFÜGBAR; Coverage 0/11.",
+            report_text,
+            count=1,
+        )
+    lines.append("- Quelle: Yahoo Finance (Adj Close für SPY-RS und Marktbreite; übrige Kursfelder gemäß Datenreihe).")
 
     # M-07: only the canonical Zinsen/Renditen observation is a market source.
     # Thesis triggers, invalidation levels and other narrative percentages are
@@ -2103,23 +2191,73 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     )
     if re.search(risk_field_pattern, report_text):
         report_text = re.sub(risk_field_pattern, enrich_risk_line, report_text, count=1)
-    matrix_results = {}
-    matrix_lines = ["Relative-Stärke-Matrix (adjusted close; 1M=21 Handelstage, 3M=63 Handelstage):"]
+    sector_rs_results = {}
+    matrix_lines = [
+        "Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; "
+        "1M=21 vorherige gemeinsame Sitzungen, 3M=63):"
+    ]
     matrix_lines.append(
-        f"Gemeinsamer Datenstichtag: {common_cutoff.date().isoformat()}T00:00:00+00:00"
-        if common_cutoff is not None else "Gemeinsamer Datenstichtag: NICHT VERFÜGBAR"
+        f"Gemeinsamer Datenstichtag: {session_cutoff.isoformat()}T00:00:00+00:00 (XNYS)"
     )
+    spy_adjusted = adjusted_series_for("SPY")
+
     for group, rows in groups.items():
         row_text = []
+        if group == "Sektoren":
+            matrix_lines.append("Sektoren (SPY-relative Verhältnis-RS):")
+        else:
+            matrix_lines.append(f"{group} (absolute Adj-Close-Performance):")
         for sym, label in rows:
+            if group == "Sektoren":
+                sector_adjusted = adjusted_series_for(sym)
+                if sector_adjusted is None or spy_adjusted is None:
+                    row_text.append(
+                        f"{label} ({sym}) 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR "
+                        "(Adj Close fehlt)"
+                    )
+                    continue
+                common = sector_adjusted.index.intersection(spy_adjusted.index).sort_values()
+                common = common[common.date <= session_cutoff]
+                if common.empty or common[-1].date() != session_cutoff:
+                    row_text.append(
+                        f"{label} ({sym}) 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR "
+                        "(kein aktueller gemeinsamer Adj-Close-Stichtag)"
+                    )
+                    continue
+                sector_values = sector_adjusted.reindex(common).astype(float)
+                spy_values = spy_adjusted.reindex(common).astype(float)
+                if (sector_values.isna().any() or spy_values.isna().any()
+                        or (sector_values <= 0).any() or (spy_values <= 0).any()):
+                    row_text.append(
+                        f"{label} ({sym}) 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR "
+                        "(ungültige gemeinsame Adj-Close-Werte)"
+                    )
+                    continue
+                rs = sector_values / spy_values
+                current_rs = float(rs.iloc[-1])
+                r1 = (
+                    (current_rs / float(rs.iloc[-22]) - 1.0) * 100.0
+                    if len(rs) > 21 and float(rs.iloc[-22]) > 0 else None
+                )
+                r3 = (
+                    (current_rs / float(rs.iloc[-64]) - 1.0) * 100.0
+                    if len(rs) > 63 and float(rs.iloc[-64]) > 0 else None
+                )
+                if r3 is not None:
+                    sector_rs_results[sym] = (r1, r3)
+                row_text.append(
+                    f"{label} ({sym}) "
+                    + (f"1M-RS {r1:+.2f}%" if r1 is not None else "1M-RS NICHT VERFÜGBAR (weniger als 21 vorherige gemeinsame Sitzungen)")
+                    + "; "
+                    + (f"3M-RS {r3:+.2f}%" if r3 is not None else "3M-RS NICHT VERFÜGBAR (weniger als 63 vorherige gemeinsame Sitzungen)")
+                )
+                continue
+
             ser = all_series.get(sym)
             eligible = (
                 ser.loc[ser.index.date <= common_cutoff.date()]
                 if ser is not None and common_cutoff is not None else None
             )
-            # A common cutoff is comparable only when the series has an actual
-            # observation on that calendar session. Different intraday/timezone
-            # stamps for the same daily bar are equivalent; an older close is not.
             if (eligible is None or eligible.empty or common_cutoff is None
                     or eligible.index[-1].date() != common_cutoff.date() or len(eligible) <= 63):
                 row_text.append(
@@ -2133,25 +2271,28 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
                 row_text.append(f"{label} ({sym}) 1M NICHT VERFÜGBAR (Datenlücke); 3M NICHT VERFÜGBAR (Datenlücke)")
                 continue
             r1, r3 = (last/base1-1)*100, (last/base3-1)*100
-            matrix_results[sym] = (r1, r3)
             row_text.append(f"{label} ({sym}) 1M {r1:+.2f}%; 3M {r3:+.2f}%")
-        matrix_lines.append(f"{group}:")
         matrix_lines.extend(f"- {row}" for row in row_text)
-    if matrix_results:
-        ranked = sorted(matrix_results.items(), key=lambda item: item[1][1])
+
+    if sector_rs_results:
+        ranked = sorted(sector_rs_results.items(), key=lambda item: item[1][1])
         def display_matrix_symbol(symbol):
             label = SECTOR_ETF_LABELS.get(symbol)
             return f"{label} ({symbol})" if label else symbol
         matrix_lines.extend([
-            "Gewinner: " + ", ".join(f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M)" for sym, v in ranked[-3:]),
-            "Verlierer: " + ", ".join(f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M)" for sym, v in ranked[:3]),
-            f"Divergenz: {max(v[1] for v in matrix_results.values())-min(v[1] for v in matrix_results.values()):.2f} Prozentpunkte (3M-Spannweite)",
+            "Sektor-RS-Gewinner: " + ", ".join(
+                f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M-RS)" for sym, v in ranked[-3:]
+            ),
+            "Sektor-RS-Verlierer: " + ", ".join(
+                f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M-RS)" for sym, v in ranked[:3]
+            ),
+            f"Sektor-RS-Divergenz: {max(v[1] for v in sector_rs_results.values())-min(v[1] for v in sector_rs_results.values()):.2f} Prozentpunkte (3M-RS-Spannweite)",
         ])
     else:
         matrix_lines.extend([
-            "Gewinner: NICHT VERFÜGBAR (Datenlücke)",
-            "Verlierer: NICHT VERFÜGBAR (Datenlücke)",
-            "Divergenz: NICHT VERFÜGBAR (Datenlücke)",
+            "Sektor-RS-Gewinner: NICHT VERFÜGBAR (Datenlücke)",
+            "Sektor-RS-Verlierer: NICHT VERFÜGBAR (Datenlücke)",
+            "Sektor-RS-Divergenz: NICHT VERFÜGBAR (Datenlücke)",
         ])
     snapshot_start = "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->"
     snapshot_end = "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"
