@@ -317,10 +317,12 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
     symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY"]
     index = pd.date_range("2026-06-01", periods=80, freq="B")
     columns = pd.MultiIndex.from_product([symbols, ["Close"]])
     data = pd.DataFrame({col: [100 + i * 0.2 for i in range(len(index))] for col in columns}, index=index)
+    for symbol in symbols:
+        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
     report = "### 1. Trading-Radar\nMarktregime konstruktiv.\n\n### 2. Thesen-Update\n"
     result, findings = append_live_market_snapshot(
         report, fetcher=lambda requested: data,
@@ -1246,6 +1248,8 @@ def test_relative_strength_matrix_uses_common_cutoff_and_identical_21_63_day_win
         col: [100.0 + i * (0.1 + j * 0.001) for i in range(len(index))]
         for j, col in enumerate(columns)
     }, index=index)
+    for symbol in symbols:
+        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
     report = (
         "### 1. Trading-Radar\nMarktregime: neutral.\n"
         "### 2. Thesen-Update\nThesenstatus: keine neue These.\n"
@@ -1259,9 +1263,9 @@ def test_relative_strength_matrix_uses_common_cutoff_and_identical_21_63_day_win
     assert findings == []
     assert "Relative-Stärke-Matrix" in result
     assert "Gemeinsamer Datenstichtag: 2026-" in result
-    for group in ("Indizes:", "Regionen:", "Sektoren:", "Anlageklassen:"):
+    for group in ("Indizes (absolute", "Regionen (absolute", "Sektoren (SPY-relative", "Anlageklassen (absolute"):
         assert group in result
-    assert "Gewinner:" in result and "Verlierer:" in result and "Divergenz:" in result
+    assert "Sektor-RS-Gewinner:" in result and "Sektor-RS-Verlierer:" in result and "Sektor-RS-Divergenz:" in result
     matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
     assert "1M " in matrix and "3M " in matrix
     assert "1M NICHT VERFÜGBAR" not in matrix
