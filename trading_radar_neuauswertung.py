@@ -1048,6 +1048,7 @@ def validate_macro_phase_block(section: str) -> list[str]:
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
     )
     values: dict[str, str] = {}
+    field_positions: dict[str, int] = {}
     errors: list[str] = []
     for label in labels:
         matches = list(re.finditer(
@@ -1058,6 +1059,10 @@ def validate_macro_phase_block(section: str) -> list[str]:
             errors.append(f"MAKROPHASE: Feld '{label}' muss genau einmal vorkommen (gefunden: {len(matches)})")
             continue
         values[label] = matches[0].group(1).strip().strip("*` ")
+        field_positions[label] = matches[0].start()
+
+    if len(values) == len(labels) and [field_positions[label] for label in labels] != sorted(field_positions.values()):
+        errors.append("MAKROPHASE: Felder stehen nicht in der kanonischen Reihenfolge")
 
     if len(values) != len(labels):
         return errors

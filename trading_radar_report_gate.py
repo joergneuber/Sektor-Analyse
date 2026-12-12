@@ -12,6 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trading_radar_placeholders import is_placeholder_value
+from trading_radar_neuauswertung import validate_macro_phase_block
 from trading_radar_thesen import (
     CANONICAL_STATUSES,
     TERMINAL_STATUSES,
@@ -1628,10 +1629,6 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
 
 def _validate_m05_m10(text: str, errors: list[str]) -> None:
     """Check concrete M-05..M-10 report evidence; reject blank placeholders."""
-    status_markers = re.findall(
-        r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$", text
-    )
-    report_claims_final = len(status_markers) == 1 and status_markers[0] == "FINAL"
     # M-05: the deterministic Tab-2 source block and row/count comparison are
     # checked in validate_report. Quantity and fees are not contract fields.
 
@@ -3382,58 +3379,8 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                             errors.append(f"M-06: Bestätigtes Setup {index} hat ein ungültiges CRV.")
 
 
-    # M-09: scenario alternatives are an explicit content contract. An
-    # unavailable scenario is acceptable only with a concrete data-gap reason.
-    scenario_section = executive
-    scenario_patterns = (
-        ("Basisszenario", r"(?i)Basisszenario\s*:"),
-        ("positives Alternativszenario", r"(?i)(?:positives|positiv(?:es)?s?)\s+Alternativszenario\s*:"),
-        ("negatives Alternativszenario", r"(?i)(?:negatives|negativ(?:es)?s?)\s+Alternativszenario\s*:"),
-    )
-    scenario_matches = []
-    for label, pattern in scenario_patterns:
-        match = re.search(pattern, scenario_section)
-        if not match:
-            errors.append(f"M-09-SZENARIO: {label} fehlt.")
-        else:
-            scenario_matches.append((label, match))
-    for label, match in scenario_matches:
-        later_starts = [other.start() for _, other in scenario_matches if other.start() > match.start()]
-        block_end = min(later_starts) if later_starts else min(len(scenario_section), match.end() + 1400)
-        tail = scenario_section[match.end():block_end]
-        trigger_patterns = (
-            r"(?i)(?:Eintrittsbedingung|Eintritt)\s*:\s*([^\r\n]+)",
-            r"(?i)Bestätigungstrigger\s*:\s*([^\r\n]+)",
-            r"(?i)Invalidierungstrigger\s*:\s*([^\r\n]+)",
-        )
-        trigger_values = [re.search(pattern, tail) for pattern in trigger_patterns]
-        has_triggers = all(trigger_values) and all(
-            not re.search(
-                r"(?i)^(?:NICHT VERFÜGBAR|NICHT ABLEITBAR|FEHLT|UNBEKANNT|UNKLAR)",
-                match.group(1).strip(),
-            )
-            for match in trigger_values if match
-        )
-        has_context = (
-            re.search(r"(?i)Zeithorizont\s*:", tail)
-            and re.search(r"(?i)(?:Indikatoren|relevante\s+Indikatoren)\s*:", tail)
-            and re.search(r"(?i)(?:Konsequenz|Auswirkung)\s*:", tail)
-        )
-        explicit_gap = bool(re.search(
-            r"(?i)(?:NICHT ABLEITBAR|NICHT VERFÜGBAR)[^\r\n]{0,180}(?:Datenlücke|Daten fehlen|keine belastbare Datenbasis|Begründung)",
-            tail,
-        ))
-        if not ((has_triggers and has_context) or explicit_gap):
-            errors.append(f"M-09-SZENARIO: {label} benötigt Trigger, Zeithorizont, Indikatoren und Konsequenz oder eine begründete Datenlücke.")
-        scenario_declares_unavailable = bool(re.match(
-            r"(?i)\s*(?:NICHT ABLEITBAR|NICHT VERFÜGBAR|FEHLT|UNBEKANNT|UNKLAR)\b",
-            tail,
-        ))
-        if report_claims_final and (scenario_declares_unavailable or (explicit_gap and not (has_triggers and has_context))):
-            errors.append(
-                f"M-09-SZENARIO: {label} ist wegen einer ausgewiesenen Datenlücke nicht ableitbar; "
-                "ein solcher Bericht darf nicht FINAL sein."
-            )
+    # Legacy three-scenario content validation was retired in Phase 4.
+    # The canonical MAKROPHASE block is validated in validate_report().
 
     _validate_live_benchmark_completeness(benchmark, errors)
 
@@ -3800,7 +3747,8 @@ def validate_report(text: str) -> list[str]:
     elif status[0] != "FINAL":
         errors.append("Fachstatus NICHT_FINAL: reguläre Veröffentlichung gesperrt")
 
-    errors.extend(validate_scenario_condition_consistency(text))
+    executive = _section_body(text, 1, SECTION_NAMES[0])
+    errors.extend(validate_macro_phase_block(executive))
     errors.extend(validate_executive_market_metric_consistency(text))
     errors.extend(validate_thesis_version_consistency(text))
 

@@ -90,7 +90,6 @@ from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
 )
 from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, validate_ohlcv_audit, SECTOR_ETF_LABELS
-from trading_radar_szenarien import trading_radar_szenarien_ergänzen as _trading_radar_szenarien_ergänzen
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
     extract_us10y_observations,
@@ -24878,10 +24877,6 @@ def speichere_ergebnis(text, eingabedateien=None):
             text = normalize_market_first_report_structure(text)
             text = _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
             text = _trading_radar_unprovenanzierte_treasury_narrative_sperren(text)
-            text = _trading_radar_szenarien_ergänzen(text)
-            # Scenario text is finalized only after the live snapshot exists.
-            # Bind its breadth to that unique authoritative SMA50 observation.
-            text = _trading_radar_szenario_marktbreite_aus_live_snapshot(text)
         except Exception as snapshot_exc:
             validation_errors.append(
                 f"Markt-Snapshot nicht verfügbar: {type(snapshot_exc).__name__}: {snapshot_exc}"
@@ -25062,19 +25057,11 @@ def speichere_ergebnis(text, eingabedateien=None):
         validation_errors.extend(
             "Ereignisradar: " + finding for finding in final_event_dedupe_findings
         )
-        # Final serialization invariant: scenario text is regenerated only
-        # after every report transformation that can affect the final output.
-        # This prevents an earlier normalization/repair stage from leaving or
-        # reintroducing a stale Gemini scenario block beside the live snapshot.
-        try:
-            text = _trading_radar_szenarien_ergänzen(text)
-        except Exception as final_scenario_exc:
-            validation_errors.append(
-                "Finale Szenario-Synchronisierung nicht ausführbar: "
-                f"{type(final_scenario_exc).__name__}: {final_scenario_exc}"
-            )
-        # Scenario regeneration and event cleanup can rewrite section 1 after
-        # the earlier predecessor pass. Canonicalize the delta list again on the
+        # Final serialization invariant: event cleanup is followed by the
+        # predecessor-delta normalization and the final report gate. No legacy
+        # three-scenario generation or synchronization is part of production.
+        # Event cleanup can rewrite section 1 after the earlier predecessor
+        # pass. Canonicalize the delta list again on the
         # exact final text, then validate it once; stale pre-normalization
         # findings must never survive a later deterministic repair.
         try:
