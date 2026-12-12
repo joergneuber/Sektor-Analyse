@@ -6,6 +6,7 @@ import pytest
 from pathlib import Path
 
 import Trading_Radar_Alleinauswertung as production
+import trading_radar_szenarien as legacy_scenarios
 from trading_radar_report_gate import validate_report
 from trading_radar_neuauswertung import audit_market_first_content, ensure_structured_thesis_block, validate_thesis_register
 
@@ -19,7 +20,7 @@ def test_scenarios_do_not_fabricate_thresholds_when_indicators_are_missing():
         "Basisszenario: Fortsetzung der Seitwärtsbewegung\n"
         "\n2. Thesen-Update\n"
     )
-    result = production._trading_radar_szenarien_ergänzen(report)
+    result = legacy_scenarios.trading_radar_szenarien_ergänzen(report)
     assert result.count("NICHT ABLEITBAR – Datenlücke:") == 3
     assert "0,00%" not in result
     assert "NICHT VERFÜGBAR" not in result
@@ -38,7 +39,7 @@ def test_scenarios_use_measured_market_data_only():
         "Sektoren: XLV (XLV) 1M +11.23%; 3M +14.38% | XLE (XLE) 1M +11.67%; 3M +19.81%\n"
         "\n2. Thesen-Update\n"
     )
-    result = production._trading_radar_szenarien_ergänzen(report)
+    result = legacy_scenarios.trading_radar_szenarien_ergänzen(report)
     assert "Gesundheit-ETF (XLV) 3M +14.38%" in result
     assert "Energie-ETF (XLE) 3M +19.81%" in result
     assert "VIX 19.42" in result
@@ -832,7 +833,7 @@ def test_scenarios_accept_full_iso_timestamp_for_common_matrix_cutoff():
         "\n5. Technische Kandidaten\nKeine Kandidaten.\n"
         "\n2. Thesen-Update\n"
     )
-    result = production._trading_radar_szenarien_ergänzen(report)
+    result = legacy_scenarios.trading_radar_szenarien_ergänzen(report)
     assert "Gemeinsamer Datenstichtag: 2026-10-30." in result
     assert "Basisszenario: Selektives defensives Rotationsregime." in result
     assert "Basisszenario: NICHT ABLEITBAR" not in result

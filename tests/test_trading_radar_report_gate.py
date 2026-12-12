@@ -41,9 +41,15 @@ def report_fixture(*, quantity_line="", tab2_count=2, ohlcv_warning=True):
         "- Volatilität VIX: 18.00 | Quelle: Yahoo Finance (^VIX); Abrufzeit: 2026-10-30T21:20:00Z; Datenstichtag: 2026-10-30; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.\n"
         "- Dollar-Proxy DXY (DX-Y.NYB): 100.00 | Quelle: Yahoo Finance (DX-Y.NYB); Abrufzeit: 2026-10-30T21:20:00Z; Datenstichtag: 2026-10-30; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.\n"
         "Index S&P 500: 1M +1,0%; 3M +2,0%.\nIndex Nasdaq: 1M +0,5%; 3M +1,5%.\n"
-        "Basisszenario: Seitwärts bis aufwärts. Eintrittsbedingung: Marktbreite mindestens 3/11. Bestätigungstrigger: Ausbruch. Status: ERFÜLLT. Invalidierungstrigger: Bruch 200-Tage-Linie. Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. Konsequenz: selektive Longs.\n"
-        "Positives Alternativszenario: Beschleunigter Aufwärtstrend. Eintrittsbedingung: Marktbreite mindestens 9/11. Bestätigungstrigger: neue Hochs. Status: NICHT ERFÜLLT. Invalidierungstrigger: Rückfall unter Ausbruchsniveau. Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. Konsequenz: Risiko erhöhen.\n"
-        "Negatives Alternativszenario: Korrektur. Eintrittsbedingung: Marktbreite unter 3/11. Bestätigungstrigger: Marktbreite bricht. Status: NICHT ERFÜLLT. Invalidierungstrigger: Rückeroberung 50-Tage-Linie. Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. Konsequenz: Risiko reduzieren.",
+        "MAKROPHASE\n"
+        "Status: EINDEUTIG\n"
+        "Phase: Mittlerer Zyklus\n"
+        "Übergang nach: \n"
+        "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
+        "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"
+        "Gegenbelege: VIX 18,00 und widersprüchliche Renditesignale sind als Gegenbelege zu berücksichtigen.\n"
+        "Datenlücken und Revisionen: Keine bekannten Datenlücken in dieser Testfixture.\n"
+        "Makro-Gate: FREIGEGEBEN",
         "2. Thesen-Update\nThesen-ID: T-1 | Version: 2 | Status: BESTÄTIGT | gegenüber Vorversion aktualisiert.\n"
         "THESENREGISTER-VERGLEICH: PASS\nVORHER-SHA256: " + before_hash + "\nNACHHER-SHA256: " + after_hash + "\n"
         "THESENREGISTER-VERGLEICH-ID: " + comparison_id + "\n"
@@ -546,20 +552,23 @@ class ReportGateTests(unittest.TestCase):
         self.assertTrue(any("Kandidat 2" in error and "M-09" in error for error in errors), errors)
 
 
-    def test_m09_scenario_data_gaps_block_final_but_are_preserved_for_non_final(self):
-        report = report_fixture()
-        for label in (
-            "Basisszenario: Seitwärts bis aufwärts.",
-            "Positives Alternativszenario: Beschleunigter Aufwärtstrend.",
-            "Negatives Alternativszenario: Korrektur.",
-        ):
-            report = report.replace(label, label.split(":", 1)[0] + ": NICHT ABLEITBAR – Datenlücke: Zeithorizont.")
-        errors_final = gate.validate_report(report)
-        scenario_errors = [error for error in errors_final if "M-09-SZENARIO" in error and "darf nicht FINAL sein" in error]
-        self.assertEqual(len(scenario_errors), 3, errors_final)
+    def test_phase4_rejects_legacy_scenario_fields_even_in_non_final_reports(self):
+        report = report_fixture().replace(
+            "MAKROPHASE\n",
+            "Basisszenario: veralteter Block\nMAKROPHASE\n",
+            1,
+        )
+        errors = gate.validate_report(report)
+        self.assertTrue(
+            any("veraltetes Makro-Szenariofeld 'Basisszenario'" in error for error in errors),
+            errors,
+        )
         non_final = report.replace("TRADING_RADAR_FACHLICH_FINAL=FINAL", "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL")
         errors_non_final = gate.validate_report(non_final)
-        self.assertFalse(any("darf nicht FINAL sein" in error for error in errors_non_final), errors_non_final)
+        self.assertTrue(
+            any("veraltetes Makro-Szenariofeld 'Basisszenario'" in error for error in errors_non_final),
+            errors_non_final,
+        )
 
     def test_m06_accepts_explicit_zero_confirmed_setups(self):
         report = report_fixture().replace(
@@ -1110,9 +1119,9 @@ def test_m03_generator_and_gate_reject_contradictory_ohlcv_claims():
     production._TRADING_RADAR_OHLCV_AUDIT = audit
     try:
         source_report = report_fixture(ohlcv_warning=True).replace(
-            "Basisszenario: Seitwärts bis aufwärts.",
-            "OHLCV vollständig, keine Datenlücken; Kandidaten nicht eingeschränkt.\\n"
-            "Basisszenario: Seitwärts bis aufwärts.",
+            "MAKROPHASE\n",
+            "OHLCV vollständig, keine Datenlücken; Kandidaten nicht eingeschränkt.\n"
+            "MAKROPHASE\n",
             1,
         )
         assert any(
@@ -1524,73 +1533,6 @@ def test_m05_does_not_accept_archive_only_register_with_inconsistent_change_list
     assert any(error.startswith("M-05:") for error in errors), errors
 
 
-def test_scenario_entry_conditions_are_checked_against_indicator_values():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenarios = (
-        "Basisszenario: Makro bleibt robust. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. "
-        "Status: NICHT ERFÜLLT. Bestätigungstrigger: beide Sektoren positiv. "
-        "Invalidierungstrigger: Marktbreite unter 3/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%; "
-        "Energie-ETF (XLE) 3M -3.55%. Konsequenz: beobachten.\n"
-        "Positives Alternativszenario: Rotation setzt sich fort. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und 3M-Relative-Stärke Gesundheit-ETF (XLV) und Energie-ETF (XLE) jeweils über 0,00%. "
-        "Status: NICHT ERFÜLLT. Bestätigungstrigger: beide Werte positiv. "
-        "Invalidierungstrigger: einer der Werte nicht positiv. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%; "
-        "Energie-ETF (XLE) 3M -3.55%. Konsequenz: abwarten.\n"
-        "Negatives Alternativszenario: Sektorrotation schwächt sich ab. Eintrittsbedingung: Marktbreite fällt unter 3/11 "
-        "oder Gesundheit-ETF (XLV) bzw. Energie-ETF (XLE) weist eine nicht-positive 3M-Relative-Stärke auf. "
-        "Status: TRIGGER AUSGELÖST. Bestätigungstrigger: nächster gemeinsamer Stichtag. "
-        "Invalidierungstrigger: beide Sektoren wieder positiv. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%; "
-        "Energie-ETF (XLE) 3M -3.55%. Konsequenz: Risiko prüfen."
-    )
-    report = report[:start] + scenarios + report[end:]
-    errors = gate.validate_report(report)
-    assert not [item for item in errors if "M-09-SZENARIO" in item], errors
-
-
-def test_scenario_gate_rejects_positive_baseline_when_one_required_sector_is_negative():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenarios = (
-        "Basisszenario: Zyklische Rotation. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. "
-        "Status: ERFÜLLT. Bestätigungstrigger: beide positiv. Invalidierungstrigger: einer negativ. "
-        "Zeithorizont: 1 bis 3 Monate. Indikatoren: Marktbreite 3/11; "
-        "Gesundheit-ETF (XLV) 3M +1.84%; Energie-ETF (XLE) 3M -3.55%. Konsequenz: aktiv.\n"
-        "Positives Alternativszenario: Stärke. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) positiv. Status: NICHT ERFÜLLT. "
-        "Bestätigungstrigger: beide positiv. Invalidierungstrigger: Werte negativ. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%; Energie-ETF (XLE) 3M -3.55%. Konsequenz: warten.\n"
-        "Negatives Alternativszenario: Schwäche. Eintrittsbedingung: Energie-ETF (XLE) weist eine nicht-positive 3M-Relative-Stärke auf. "
-        "Status: TRIGGER AUSGELÖST. Bestätigungstrigger: Wert bleibt negativ. Invalidierungstrigger: Wert positiv. "
-        "Zeithorizont: 1 bis 3 Monate. Indikatoren: Energie-ETF (XLE) 3M -3.55%. Konsequenz: defensiv."
-    )
-    report = report[:start] + scenarios + report[end:]
-    errors = gate.validate_report(report)
-    assert any("Basisszenario widerspricht den Messwerten" in item for item in errors), errors
-
-
-def test_scenario_gate_requires_status_when_entry_condition_is_measurable():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenarios = (
-        "Basisszenario: Zyklische Rotation. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. "
-        "Bestätigungstrigger: beide positiv. Invalidierungstrigger: einer negativ. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%; Energie-ETF (XLE) 3M -3.55%. Konsequenz: aktiv."
-    )
-    report = report[:start] + scenarios + report[end:]
-    errors = gate.validate_report(report)
-    assert any("benötigt einen expliziten Status" in item for item in errors), errors
-
-
 def test_m05_rejects_archiving_active_thesis_without_terminal_status():
     text = (
         "2. Thesen-Update\nThesen-ID: T-1 | Version: 2 | Status: BESTÄTIGT.\n"
@@ -1626,25 +1568,9 @@ def test_m05_rejects_new_id_marked_as_already_confirmed():
     assert any("Neue These T-2 muss mit explizitem Status NEU" in item for item in errors), errors
 
 
-def test_scenario_gate_requires_nicht_ableitbar_when_required_indicator_is_missing():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenario = (
-        "Basisszenario: Zyklische Rotation. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und Gesundheit-ETF (XLV) sowie Energie-ETF (XLE) weisen positive 3M-Relative-Stärke auf. "
-        "Status: ERFÜLLT. Bestätigungstrigger: beide Sektoren positiv. Invalidierungstrigger: einer negativ. "
-        "Zeithorizont: 1 bis 3 Monate. Indikatoren: Marktbreite 3/11; Gesundheit-ETF (XLV) 3M +1.84%. "
-        "Konsequenz: aktiv."
-    )
-    report = report[:start] + scenario + report[end:]
-    errors = gate.validate_report(report)
-    assert any("Indikatorwerte fehlen" in item for item in errors), errors
-
-
 def test_scenario_gate_requires_a_valid_common_cutoff_when_explicitly_declared():
     report = report_fixture()
-    start = report.index("Basisszenario:")
+    start = report.index("MAKROPHASE\n")
     end = report.index("\n\n2. Thesen-Update", start)
     scenarios = (
         "Basisszenario: Zyklische Rotation. Eintrittsbedingung: Marktbreite mindestens 3/11 "
@@ -1677,52 +1603,6 @@ def test_m05_rejects_existing_thesis_marked_neu():
     )
     errors = gate.validate_report(report)
     assert any("Bestehende These T-1 darf nicht erneut Status NEU tragen" in item for item in errors), errors
-
-
-def test_negative_alternative_requires_trigger_ausgeloest_when_condition_is_true():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenarios = (
-        "Basisszenario: Wachstum bleibt robust. Eintrittsbedingung: Marktbreite mindestens 3/11. "
-        "Status: ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt mindestens 3/11. "
-        "Invalidierungstrigger: Marktbreite fällt unter 3/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: beobachten.\n"
-        "Positives Alternativszenario: Rotation setzt sich fort. Eintrittsbedingung: Marktbreite mindestens 3/11. "
-        "Status: ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt mindestens 3/11. "
-        "Invalidierungstrigger: Marktbreite fällt unter 3/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: beobachten.\n"
-        "Negatives Alternativszenario: Breite schwächt sich ab. Eintrittsbedingung: Marktbreite fällt unter 4/11. "
-        "Status: ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt unter 4/11. "
-        "Invalidierungstrigger: Marktbreite erreicht mindestens 4/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: defensiv."
-    )
-    report = report[:start] + scenarios + report[end:]
-    errors = gate.validate_report(report)
-    assert any("erwarteter Status=TRIGGER AUSGELÖST" in item for item in errors), errors
-
-
-def test_breadth_over_threshold_is_strict_not_greater_or_equal():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\n\n2. Thesen-Update", start)
-    scenarios = (
-        "Basisszenario: Marktbreite verbessert sich. Eintrittsbedingung: Marktbreite über 3/11. "
-        "Status: ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt über 3/11. "
-        "Invalidierungstrigger: Marktbreite fällt auf 3/11 oder darunter. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: beobachten.\n"
-        "Positives Alternativszenario: Marktbreite verbessert sich. Eintrittsbedingung: Marktbreite mindestens 3/11. "
-        "Status: ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt mindestens 3/11. "
-        "Invalidierungstrigger: Marktbreite fällt unter 3/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: beobachten.\n"
-        "Negatives Alternativszenario: Marktbreite fällt. Eintrittsbedingung: Marktbreite fällt unter 3/11. "
-        "Status: NICHT ERFÜLLT. Bestätigungstrigger: Marktbreite bleibt unter 3/11. "
-        "Invalidierungstrigger: Marktbreite erreicht mindestens 3/11. Zeithorizont: 1 bis 3 Monate. "
-        "Indikatoren: Marktbreite 3/11. Konsequenz: beobachten."
-    )
-    report = report[:start] + scenarios + report[end:]
-    errors = gate.validate_report(report)
-    assert any("Basisszenario widerspricht den Messwerten" in item for item in errors), errors
 
 
 def test_m05_requires_status_and_successor_evidence_for_every_current_thesis():
@@ -1813,8 +1693,8 @@ def test_scenario_parser_fails_closed_on_unknown_indicator_and_unknown_quantifie
 
 def test_scenario_gate_rejects_unknown_condition_even_when_status_claims_not_ableitbar():
     report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\nPositives Alternativszenario:", start)
+    start = report.index("MAKROPHASE\n")
+    end = report.index("\n\n2. Thesen-Update", start)
     scenario = (
         "Basisszenario: Marktregime. Eintrittsbedingung: Marktbreite zeigt ein "
         "ungewöhnliches Momentum. Bestätigungstrigger: Bestätigung. Status: NICHT ABLEITBAR. "
@@ -1837,21 +1717,13 @@ def test_m05_rejects_reactivation_of_previously_archived_thesis_id():
     assert any("darf nicht reaktiviert werden" in item for item in errors), errors
 
 
-def test_scenario_gate_accepts_not_ableitbar_only_for_a_named_missing_metric():
-    report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\nPositives Alternativszenario:", start)
-    scenario = (
-        "Basisszenario: Marktregime. Eintrittsbedingung: Marktbreite mindestens 3/11 "
-        "und XLV positive 3M-Relative-Stärke. Bestätigungstrigger: Datenwert nachreichen. "
-        "Status: NICHT ABLEITBAR. Invalidierungstrigger: Marktbreite unter 3/11. "
-        "Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. "
-        "Datenlücke: XLV 3M-Relative-Stärke fehlt. Konsequenz: beobachten."
+def test_legacy_scenario_expression_reports_named_missing_metric():
+    result = gate._evaluate_scenario_entry(
+        "Marktbreite mindestens 3/11 und XLV positive 3M-Relative-Stärke",
+        "Marktbreite 8/11",
     )
-    report = report[:start] + scenario + report[end:]
-    errors = gate.validate_scenario_condition_consistency(report)
-    assert not errors, errors
-
+    assert result.value is None
+    assert result.missing_metrics == ("XLV",)
 
 def test_scenario_parser_supports_single_sector_verb_and_article_form():
     result = gate._evaluate_scenario_entry(
@@ -1863,8 +1735,8 @@ def test_scenario_parser_supports_single_sector_verb_and_article_form():
 
 def test_scenario_gate_rejects_duplicate_condition_indicator_or_status_fields():
     report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\nPositives Alternativszenario:", start)
+    start = report.index("MAKROPHASE\n")
+    end = report.index("\n\n2. Thesen-Update", start)
     scenario = (
         "Basisszenario: Marktregime. Eintrittsbedingung: Marktbreite mindestens 3/11. "
         "Eintrittsbedingung: Marktbreite unter 3/11. Bestätigungstrigger: Bestätigung. "
@@ -1968,8 +1840,8 @@ def test_scenario_parser_rejects_impossible_breadth_fractions():
 )
 def test_scenario_gate_rejects_status_with_unknown_suffix(invalid_status):
     report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\nPositives Alternativszenario:", start)
+    start = report.index("MAKROPHASE\n")
+    end = report.index("\n\n2. Thesen-Update", start)
     scenario = (
         "Basisszenario: Wachstum bleibt robust. Eintrittsbedingung: Marktbreite mindestens 3/11. "
         f"Status: {invalid_status}. Bestätigungstrigger: Marktbreite bleibt mindestens 3/11. "
@@ -1991,8 +1863,8 @@ def test_scenario_gate_rejects_status_with_unknown_suffix(invalid_status):
 )
 def test_scenario_gate_accepts_canonical_status_with_explicit_explanation(status_line):
     report = report_fixture()
-    start = report.index("Basisszenario:")
-    end = report.index("\nPositives Alternativszenario:", start)
+    start = report.index("MAKROPHASE\n")
+    end = report.index("\n\n2. Thesen-Update", start)
     scenario = (
         "Basisszenario: Wachstum bleibt robust. Eintrittsbedingung: Marktbreite mindestens 3/11. "
         f"{status_line}. Bestätigungstrigger: Marktbreite bleibt mindestens 3/11. "
@@ -2033,13 +1905,90 @@ def test_scenario_parser_truth_table_confirms_and_has_precedence_over_or():
     assert result.value is True
 
 
-def test_scenario_gate_requires_all_three_scenario_blocks():
-    report = report_fixture()
-    start = report.index("Positives Alternativszenario:")
-    end = report.index("Negatives Alternativszenario:", start)
-    report = report[:start] + report[end:]
+def test_legacy_scenario_helper_detects_missing_positive_block():
+    report = (
+        "1. Trading-Radar\n"
+        "Basisszenario: Marktregime. Eintrittsbedingung: Marktbreite mindestens 3/11. "
+        "Status: ERFÜLLT. Bestätigungstrigger: Bestätigung. Invalidierungstrigger: Invalidierung. "
+        "Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. Konsequenz: beobachten.\n"
+        "Negatives Alternativszenario: Korrektur. Eintrittsbedingung: Marktbreite unter 3/11. "
+        "Status: NICHT ERFÜLLT. Bestätigungstrigger: Bestätigung. Invalidierungstrigger: Invalidierung. "
+        "Zeithorizont: 4 Wochen. Indikatoren: Marktbreite 8/11. Konsequenz: beobachten.\n"
+        "2. Thesen-Update\nKeine These."
+    )
     errors = gate.validate_scenario_condition_consistency(report)
     assert any("Positives Alternativszenario fehlt" in item for item in errors), errors
+
+
+
+
+def test_phase4_gate_accepts_valid_canonical_macro_phase_block():
+    assert gate.validate_report(report_fixture()) == []
+
+
+def test_phase4_gate_requires_canonical_macro_phase_block():
+    report = report_fixture()
+    start = report.index("MAKROPHASE\n")
+    end = report.index("2. Thesen-Update", start)
+    report = report[:start] + report[end:]
+    errors = gate.validate_report(report)
+    assert any("MAKROPHASE: kanonischer Block fehlt" in item for item in errors), errors
+
+
+def test_phase4_gate_rejects_unknown_phase_and_status_values():
+    for old, new in (
+        ("Phase: Mittlerer Zyklus", "Phase: Expansion"),
+        ("Status: EINDEUTIG", "Status: SCHWEBE"),
+    ):
+        errors = gate.validate_report(report_fixture().replace(old, new, 1))
+        assert any("MAKROPHASE:" in item for item in errors), errors
+
+
+def test_phase4_gate_rejects_noncanonical_macro_field_order():
+    report = report_fixture()
+    report = report.replace(
+        "Status: EINDEUTIG\nPhase: Mittlerer Zyklus",
+        "Phase: Mittlerer Zyklus\nStatus: EINDEUTIG",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert any("Felder stehen nicht in der kanonischen Reihenfolge" in item for item in errors), errors
+
+
+def test_phase4_gate_enforces_transition_field_consistency():
+    report = report_fixture().replace("Status: EINDEUTIG", "Status: ÜBERGANG", 1)
+    errors = gate.validate_report(report)
+    assert any("ÜBERGANG erfordert eine davon verschiedene zulässige Zielphase" in item for item in errors), errors
+
+
+def test_phase4_gate_rejects_legacy_scenario_blocks():
+    report = report_fixture().replace(
+        "MAKROPHASE\n",
+        "Basisszenario: veralteter Drei-Szenarien-Block\nMAKROPHASE\n",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert any("veraltetes Makro-Szenariofeld 'Basisszenario'" in item for item in errors), errors
+
+
+def test_phase4_gate_does_not_apply_market_breadth_or_xlv_xle_thresholds():
+    report = report_fixture().replace("Marktbreite 8/11", "Marktbreite 2/11")
+    report = report.replace(
+        "Relative-Stärke-Matrix / Kapitalrotationsvergleich\n",
+        "Relative-Stärke-Matrix / Kapitalrotationsvergleich\n"
+        "Sektoren: XLE (XLE) 1M -1,0%; 3M -3,0% | XLV (XLV) 1M -2,0%; 3M -4,0%.\n",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert not any("M-09-SZENARIO" in item or "7/11" in item or "M-11-SEKTOR-RS" in item for item in errors), errors
+
+
+def test_phase4_unknown_market_breadth_is_not_an_operational_gate_by_itself():
+    report = report_fixture().replace(
+        "Marktbreite 8/11", "Marktbreite NICHT VERFÜGBAR (Datenlücke)", 1
+    )
+    errors = gate.validate_report(report)
+    assert not any("M-11-MARKTBREITE" in item or "7/11" in item for item in errors), errors
 
 
 def test_m05_accepts_explicit_legacy_archiviert_record_without_claiming_invalidation():

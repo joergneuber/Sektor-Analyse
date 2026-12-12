@@ -132,7 +132,7 @@ def test_missing_snapshot_does_not_invent_or_rewrite_values():
     assert synchronize(report) == report
 
 
-def test_pipeline_runs_summary_sync_after_live_snapshot_and_before_scenarios():
+def test_pipeline_runs_summary_sync_after_live_snapshot_without_legacy_scenario_stage():
     tree = ast.parse(_SOURCE.read_text(encoding="utf-8"))
     function = next(
         node for node in tree.body
@@ -148,11 +148,9 @@ def test_pipeline_runs_summary_sync_after_live_snapshot_and_before_scenarios():
                      "append_live_market_snapshot",
                      "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
                      "_trading_radar_unprovenanzierte_treasury_narrative_sperren",
-                     "_trading_radar_szenarien_ergänzen",
                  )}
     assert (
         positions["append_live_market_snapshot"]
         < positions["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
         < positions["_trading_radar_unprovenanzierte_treasury_narrative_sperren"]
-        < positions["_trading_radar_szenarien_ergänzen"]
     )
