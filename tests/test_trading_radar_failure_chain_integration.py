@@ -173,6 +173,8 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                 self.assertIn("CHATGPT_FALLBACK_ANWEISUNG.txt", names)
                 self.assertIn("CHATGPT_FALLBACK_BERICHTSSTRUKTUR.txt", names)
                 report_spec = archive.read("CHATGPT_FALLBACK_BERICHTSSTRUKTUR.txt").decode("utf-8")
+                fallback_instruction = archive.read("CHATGPT_FALLBACK_ANWEISUNG.txt").decode("utf-8")
+                master_instruction = (ROOT / "Sicherung_Gemini_Engine_Trading-Setups_Automatisierung.md").read_text(encoding="utf-8")
                 required_headings = (
                     "DOKUMENTENKOPF",
                     "BLICK AUF WICHTIGE INDIZES",
@@ -181,7 +183,7 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                     "RISIKO-WATCH",
                     "WOCHENAUSBLICK",
                     "1. MARKTUMFELD & GLOBALE RISIKOLAGE",
-                    "2. MAKRO-ZUKUNFTSSZENARIO",
+                    "2. MAKROPHASE UND PHASENENTWICKLUNG",
                     "3. TRENDFOLGE-SETUPS",
                     "4. TRENDWENDE-SETUPS",
                     "5. HEBELTRADER-SETUPS",
@@ -197,6 +199,24 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                                 report_spec.index("BLICK AUF WICHTIGE INDIZES"))
                 self.assertLess(report_spec.index("WOCHENAUSBLICK"),
                                 report_spec.index("1. MARKTUMFELD & GLOBALE RISIKOLAGE"))
+                self.assertIn("MAKROPHASE", report_spec)
+                self.assertIn("Gib in Abschnitt 2", report_spec)
+                self.assertIn("Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>", report_spec)
+                self.assertIn("SPY ist der verbindliche RS-Benchmark.", report_spec)
+                self.assertIn("Gib in Abschnitt 2", fallback_instruction)
+                self.assertIn("Makro-Gate", fallback_instruction)
+                self.assertIn("SPY ist der verbindliche RS-Benchmark.", fallback_instruction)
+                self.assertIn("2. MAKROPHASE UND PHASENENTWICKLUNG", master_instruction)
+                self.assertIn("Gib in Abschnitt 2", master_instruction)
+                self.assertIn("Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>", master_instruction)
+                self.assertIn("11.2 Makro-Szenario-Status", master_instruction)
+                self.assertIn("Parser-Kompatibilität", master_instruction)
+                self.assertIn("SPY ist der verbindliche RS-Benchmark.", master_instruction)
+                self.assertNotIn("2. Makro-Zukunftsszenario", master_instruction)
+                self.assertNotIn("Szenario-Matrix sind ausschließlich", master_instruction)
+                self.assertIn("Coverage stets zusätzlich als gültige ETFs / 11 ausweisen.", report_spec)
+                self.assertNotIn("Erstelle NUR den BASE CASE", report_spec)
+                self.assertNotIn("2. MAKRO-ZUKUNFTSSZENARIO", report_spec)
                 self.assertIn("Bei einem Widerspruch gilt immer die Master-Spezifikation.", report_spec)
                 self.assertIn("Keine Markdown-Syntax", report_spec)
                 self.assertIn("FALLBACK_MANIFEST.txt", report_spec)
