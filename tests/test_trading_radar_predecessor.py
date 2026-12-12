@@ -6,6 +6,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import Trading_Radar_Alleinauswertung as radar
 
 
+def test_predecessor_internal_contract_uses_only_trading_radar_key():
+    import inspect
+    import gemini_auswertung as legacy
+
+    canonical_key = "Letzter_Trading_Radar(...).txt"
+    obsolete_key = "Letzte_Auswertung(...).txt"
+
+    for module in (radar, legacy):
+        assert module.DATEIMUSTER.get(canonical_key) == ["Trading_Radar(*).txt"]
+        assert obsolete_key not in module.DATEIMUSTER
+        assert obsolete_key not in inspect.getsource(module)
+
+
 def report(delta_lines, *, markdown=False, delta_heading="Wichtigste Veränderungen seit dem letzten Bericht:"):
     prefix = "### " if markdown else ""
     bullets = "\n".join(delta_lines)
@@ -461,7 +474,7 @@ def test_legacy_mode_uses_only_trading_radar_predecessor(tmp_path, monkeypatch):
     monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: expected)
     result = radar.sammle_eingabedateien()
     assert result["Letzter_Trading_Radar(...).txt"] == expected
-    assert result["Letzte_Auswertung(...).txt"] == expected
+    assert "Letzte_Auswertung(...).txt" not in result
 
 
 def test_radar_only_mode_uses_trading_radar_selector_not_legacy_selector(tmp_path, monkeypatch):
@@ -483,7 +496,7 @@ def test_radar_only_mode_uses_trading_radar_selector_not_legacy_selector(tmp_pat
     monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: expected)
     result = radar.sammle_eingabedateien()
     assert result["Letzter_Trading_Radar(...).txt"] == expected
-    assert result["Letzte_Auswertung(...).txt"] == expected
+    assert "Letzte_Auswertung(...).txt" not in result
 
 
 def test_output_gate_rejects_semantic_paraphrase_as_new_when_prior_report_already_says_it():
@@ -804,7 +817,7 @@ def test_missing_trading_radar_predecessor_is_fail_closed_without_auswertung_fal
     monkeypatch.setattr(radar, "lade_letzte_auswertung_von_drive", lambda: (_ for _ in ()).throw(AssertionError("forbidden fallback")))
     result = radar.sammle_eingabedateien()
     assert result.get("Letzter_Trading_Radar(...).txt") is None
-    assert result.get("Letzte_Auswertung(...).txt") is None
+    assert "Letzte_Auswertung(...).txt" not in result
     assert radar._TRADING_RADAR_VORBERICHT_STATUS.startswith("NICHT_VERIFIZIERBAR")
 
 
@@ -833,8 +846,7 @@ def test_legacy_gemini_engine_uses_trading_radar_and_never_auswertung(tmp_path, 
     monkeypatch.setattr(legacy, "get_drive_service", lambda: _Drive())
     result = legacy.sammle_eingabedateien()
     assert result["Letzter_Trading_Radar(...).txt"] == "Trading_Radar(2026-12-11).txt"
-    assert result["Letzte_Auswertung(...).txt"] == "Trading_Radar(2026-12-11).txt"
-    assert result["Letzte_Auswertung(...).txt"] != "Auswertung(2026-12-10).txt"
+    assert "Letzte_Auswertung(...).txt" not in result
 
 
 def test_legacy_gemini_engine_does_not_fall_back_to_auswertung_when_radar_missing(tmp_path, monkeypatch):
@@ -860,5 +872,5 @@ def test_legacy_gemini_engine_does_not_fall_back_to_auswertung_when_radar_missin
     monkeypatch.setattr(legacy, "get_drive_service", lambda: _Drive())
     result = legacy.sammle_eingabedateien()
     assert result.get("Letzter_Trading_Radar(...).txt") is None
-    assert result.get("Letzte_Auswertung(...).txt") is None
+    assert "Letzte_Auswertung(...).txt" not in result
     assert legacy._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
