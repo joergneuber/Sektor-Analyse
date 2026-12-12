@@ -197,6 +197,315 @@ class RunEvidenceTests(unittest.TestCase):
 
 
 
+    def test_runtime_environment_records_installed_and_missing_distributions(self):
+        from importlib.metadata import PackageNotFoundError
+
+        def fake_version(name):
+            if name == "exchange-calendars":
+                return "9.8.7"
+            raise PackageNotFoundError(name)
+
+        with patch("importlib.metadata.version", side_effect=fake_version):
+            runtime = evidence._runtime_environment()
+
+        self.assertIn("python_version", runtime)
+        self.assertIn("python_implementation", runtime)
+        self.assertEqual(
+            runtime["distributions"]["exchange-calendars"],
+            {"status": "INSTALLED", "version": "9.8.7"},
+        )
+        self.assertEqual(
+            runtime["distributions"]["pandas"],
+            {"status": "NOT_INSTALLED", "version": None},
+        )
+
+    def test_component_trace_binds_steps_to_run_attempt_and_component_hashes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            component = root / "component.py"
+            component.write_text("print('component')\\n", encoding="utf-8")
+            identity = {
+                "workflow_run_id": "12345",
+                "workflow_run_attempt": "2",
+                "commit_sha": "a" * 40,
+                "source_file_hashes": {".github/workflows/main.yml": "b" * 64},
+            }
+            payload = {
+                "api_filter": "latest",
+                "jobs": [{
+                    "run_id": 12345,
+                    "run_attempt": 2,
+                    "head_sha": "a" * 40,
+                    "name": "run-scripts",
+                    "steps": [
+                        {
+                            "name": "Test component",
+                            "number": 7,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-12T10:00:00Z",
+                            "completed_at": "2026-12-12T10:00:02Z",
+                        },
+                        {
+                            "name": "Skipped component",
+                            "number": 8,
+                            "status": "completed",
+                            "conclusion": "skipped",
+                            "started_at": None,
+                            "completed_at": None,
+                        },
+                        {
+                            "name": "Code auschecken",
+                            "number": 9,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-12T10:00:03Z",
+                            "completed_at": "2026-12-12T10:00:04Z",
+                        },
+                        {
+                            "name": evidence.TRACE_FINALIZER_STEP_NAME,
+                            "number": 10,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "started_at": "2026-12-12T10:00:05Z",
+                            "completed_at": None,
+                        },
+                    ],
+                }],
+            }
+            with patch.object(evidence, "ROOT", root), \
+                 patch.dict(evidence.WORKFLOW_COMPONENT_FILES, {"Test component": ("component.py",)}, clear=True), \
+                 patch.object(evidence, "_git_value", return_value="c" * 40):
+                trace = evidence._build_component_trace(payload, identity)
+
+            self.assertEqual(trace["component_trace_schema_version"], 1)
+            self.assertEqual(trace["status"], "COMPLETE")
+            self.assertEqual(trace["counts"]["steps"], 3)
+            self.assertEqual(trace["counts"]["skipped"], 1)
+            self.assertEqual(trace["source_mapping_status"], "PARTIAL")
+            self.assertEqual(trace["steps"][0]["mapping_status"], "MAPPED")
+            self.assertEqual(trace["steps"][0]["component_files"][0]["sha256"], evidence.sha256(component))
+            self.assertEqual(trace["steps"][0]["component_files"][0]["git_blob_sha"], "c" * 40)
+            self.assertEqual(trace["steps"][0]["duration_seconds"], 2.0)
+            self.assertEqual(trace["steps"][1]["conclusion"], "skipped")
+            self.assertIsNone(trace["steps"][1]["started_at_utc"])
+            self.assertEqual(trace["steps"][2]["action_ref"], "actions/checkout@v5")
+            self.assertEqual(trace["steps"][2]["mapping_status"], "ACTION_REF")
+
+    def test_component_trace_rejects_mismatched_run_commit_or_attempt(self):
+        identity = {
+            "workflow_run_id": "12345",
+            "workflow_run_attempt": "2",
+            "commit_sha": "a" * 40,
+            "source_file_hashes": {},
+        }
+        payload = {
+            "jobs": [{
+                "run_id": 12345,
+                "run_attempt": 1,
+                "head_sha": "a" * 40,
+                "name": "run-scripts",
+                "steps": [],
+            }]
+        }
+        trace = evidence._build_component_trace(payload, identity)
+        self.assertEqual(trace["status"], "IDENTITY_MISMATCH")
+        self.assertIn("ATTEMPT_MISMATCH", trace["reason"])
+
+    def test_workflow_jobs_fetch_is_read_only_and_requires_a_token(self):
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repository",
+            "GITHUB_RUN_ID": "12345",
+        }, clear=True):
+            payload, error = evidence._fetch_workflow_jobs()
+        self.assertEqual(payload, {})
+        self.assertEqual(error, "TOKEN_MISSING")
+
+    def test_trace_finalize_is_non_gating_and_preserves_existing_gate_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            end_file = root / "end.json"
+            summary_file = root / "summary.json"
+            end = {
+                "phase": "end",
+                "run_identity": {
+                    "workflow_run_id": "12345",
+                    "workflow_run_attempt": "1",
+                    "commit_sha": "a" * 40,
+                    "gate_results": {"TRADING_RADAR_REPORT_GATE": "PASS"},
+                },
+                "sources": [],
+            }
+            summary = {
+                "start": {"phase": "start"},
+                "end": end,
+                "run_identity": end["run_identity"],
+            }
+            end_file.write_text(json.dumps(end), encoding="utf-8")
+            summary_file.write_text(json.dumps(summary), encoding="utf-8")
+            with patch.object(evidence, "END_FILE", end_file), \
+                 patch.object(evidence, "SUMMARY_FILE", summary_file), \
+                 patch.object(evidence, "_fetch_workflow_jobs", return_value=({}, "TOKEN_MISSING")):
+                self.assertEqual(evidence.finalize_workflow_trace(), 0)
+
+            finalized_end = json.loads(end_file.read_text(encoding="utf-8"))
+            finalized_summary = json.loads(summary_file.read_text(encoding="utf-8"))
+            self.assertEqual(finalized_end["run_identity"]["gate_results"]["TRADING_RADAR_REPORT_GATE"], "PASS")
+            self.assertEqual(finalized_end["component_trace"]["status"], "UNAVAILABLE")
+            self.assertEqual(finalized_summary["component_trace"]["reason"], "TOKEN_MISSING")
+            self.assertEqual(
+                finalized_summary["end"]["component_trace"]["status"],
+                "UNAVAILABLE",
+            )
+
+
+    def test_run_identity_includes_runtime_environment_inventory(self):
+        with patch.object(evidence, "_runtime_environment", return_value={"python_version": "3.13.test"}):
+            with patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": "owner/repository",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": "a" * 40,
+                "GITHUB_RUN_ID": "12345",
+                "GITHUB_RUN_ATTEMPT": "3",
+            }, clear=False):
+                identity = evidence._run_identity()
+        self.assertEqual(identity["runtime_environment"]["python_version"], "3.13.test")
+        self.assertEqual(identity["workflow_run_attempt"], "3")
+
+    def test_workflow_jobs_fetch_uses_authenticated_get_request(self):
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps({"jobs": [{"run_id": 12345, "steps": []}]}).encode("utf-8")
+
+        def fake_urlopen(request, timeout):
+            captured["method"] = request.get_method()
+            captured["url"] = request.full_url
+            captured["authorization"] = request.get_header("Authorization")
+            captured["api_version"] = request.get_header("X-github-api-version")
+            captured["timeout"] = timeout
+            return FakeResponse()
+
+        with patch.dict(os.environ, {
+            "GH_TOKEN": "test-token-never-logged",
+            "GITHUB_REPOSITORY": "owner/repository",
+            "GITHUB_RUN_ID": "12345",
+        }, clear=True), patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            payload, error = evidence._fetch_workflow_jobs()
+
+        self.assertIsNone(error)
+        self.assertEqual(captured["method"], "GET")
+        self.assertIn("/actions/runs/12345/jobs?filter=latest", captured["url"])
+        self.assertEqual(captured["authorization"], "Bearer test-token-never-logged")
+        self.assertEqual(captured["api_version"], evidence.GITHUB_API_VERSION)
+        self.assertEqual(captured["timeout"], evidence.GITHUB_JOBS_API_TIMEOUT_SECONDS)
+        self.assertEqual(payload["api_filter"], "latest")
+
+    def test_main_workflow_finalizes_trace_before_uploading_evidence_artifact(self):
+        workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "main.yml"
+        workflow = workflow_path.read_text(encoding="utf-8")
+        trace_name = f"- name: {evidence.TRACE_FINALIZER_STEP_NAME}"
+        artifact_name = "- name: Trading-Radar Laufnachweis als Artifact sichern"
+        self.assertIn(trace_name, workflow)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
+        self.assertIn("continue-on-error: true", workflow[workflow.index(trace_name):])
+        self.assertIn("run: python trading_radar_run_evidence.py trace-finalize", workflow)
+        self.assertLess(workflow.index(trace_name), workflow.index(artifact_name))
+        self.assertGreater(workflow.index(artifact_name), workflow.index("Technischen Gemini-Fallback per E-Mail melden"))
+
+
+    def test_trace_finalize_persists_successful_run_step_timeline_without_gate_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            component = root / "component.py"
+            component.write_text("pass\\n", encoding="utf-8")
+            end_file = root / "end.json"
+            summary_file = root / "summary.json"
+            identity = {
+                "workflow_run_id": "12345",
+                "workflow_run_attempt": "1",
+                "commit_sha": "a" * 40,
+                "source_file_hashes": {".github/workflows/main.yml": "b" * 64},
+                "gate_results": {"TRADING_RADAR_REPORT_GATE": "PASS"},
+            }
+            end = {"phase": "end", "run_identity": identity, "sources": []}
+            summary = {"start": {"phase": "start"}, "end": end, "run_identity": identity}
+            end_file.write_text(json.dumps(end), encoding="utf-8")
+            summary_file.write_text(json.dumps(summary), encoding="utf-8")
+            api_payload = {
+                "api_filter": "latest",
+                "jobs": [{
+                    "run_id": 12345,
+                    "run_attempt": 1,
+                    "head_sha": "a" * 40,
+                    "name": "run-scripts",
+                    "steps": [
+                        {
+                            "name": "Test component",
+                            "number": 7,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-12T10:00:00Z",
+                            "completed_at": "2026-12-12T10:00:03Z",
+                        },
+                        {
+                            "name": evidence.TRACE_FINALIZER_STEP_NAME,
+                            "number": 8,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "started_at": "2026-12-12T10:00:04Z",
+                            "completed_at": None,
+                        },
+                        {
+                            "name": evidence.TRACE_ARTIFACT_STEP_NAME,
+                            "number": 9,
+                            "status": "queued",
+                            "conclusion": None,
+                            "started_at": None,
+                            "completed_at": None,
+                        },
+                        {
+                            "name": "Complete job",
+                            "number": 10,
+                            "status": "queued",
+                            "conclusion": None,
+                            "started_at": None,
+                            "completed_at": None,
+                        },
+                    ],
+                }],
+            }
+            with patch.object(evidence, "ROOT", root), \
+                 patch.object(evidence, "END_FILE", end_file), \
+                 patch.object(evidence, "SUMMARY_FILE", summary_file), \
+                 patch.object(evidence, "_fetch_workflow_jobs", return_value=(api_payload, None)), \
+                 patch.object(evidence, "_git_value", return_value="c" * 40), \
+                 patch.dict(evidence.WORKFLOW_COMPONENT_FILES, {"Test component": ("component.py",)}, clear=True):
+                self.assertEqual(evidence.finalize_workflow_trace(), 0)
+
+            finalized_end = json.loads(end_file.read_text(encoding="utf-8"))
+            finalized_summary = json.loads(summary_file.read_text(encoding="utf-8"))
+            trace = finalized_end["component_trace"]
+            self.assertEqual(trace["status"], "COMPLETE")
+            self.assertEqual(trace["counts"]["steps"], 1)
+            self.assertEqual(trace["counts"]["completed"], 1)
+            self.assertEqual(trace["steps"][0]["duration_seconds"], 3.0)
+            self.assertEqual(trace["steps"][0]["component_files"][0]["sha256"], evidence.sha256(component))
+            self.assertEqual(trace["steps"][0]["component_files"][0]["git_commit_blob_sha"], "c" * 40)
+            self.assertEqual(finalized_summary["end"]["component_trace"]["status"], "COMPLETE")
+            self.assertEqual(
+                finalized_end["run_identity"]["gate_results"]["TRADING_RADAR_REPORT_GATE"],
+                "PASS",
+            )
+
+
 
 if __name__ == "__main__":
     unittest.main()
