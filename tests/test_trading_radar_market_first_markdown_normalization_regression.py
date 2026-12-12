@@ -151,7 +151,8 @@ def test_production_prompt_uses_one_canonical_section_four_and_explicit_fields()
     production_source = (Path(__file__).resolve().parents[1] / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     assert "ABSCHNITT 4 – ASSETKLASSENVERGLEICH:" in production_source
     assert "ABSCHNITT 4 – RELATIVE ASSETATTRAKTIVITÄT:" not in production_source
-    assert "Indizes/Marktbreite:" in production_source
+    assert "FIVE_PHASE_REPORT_CONTRACT" in production_source
+    assert "__FIVE_PHASE_REPORT_CONTRACT__" in production_source
     assert "Gegenbelege:" in production_source
     # The shared prompt retains the same canonical report heading.
     assert "4 · Assetklassenvergleich" in RADAR_INSTRUCTION

@@ -17,6 +17,7 @@ def _install_import_stubs():
             "write_trade_story_universe": lambda *args, **kwargs: None,
         },
         "trading_radar_neuauswertung": {
+            "FIVE_PHASE_REPORT_CONTRACT": "test-only five-phase contract stub",
             "audit_market_first_content": lambda *args, **kwargs: None,
             "normalize_market_first_report_structure": lambda *args, **kwargs: None,
         },

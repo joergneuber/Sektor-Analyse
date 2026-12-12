@@ -1,15 +1,17 @@
 from pathlib import Path
 from trading_radar_neuauswertung import (
+    FIVE_PHASE_REPORT_CONTRACT,
     RADAR_INSTRUCTION,
     audit_market_first_content,
+    validate_macro_phase_block,
     validate_thesis_ids_match_report,
 )
 
 
 def test_prompt_declares_market_first_and_portfolio_last():
     assert RADAR_INSTRUCTION.index("GESAMTMARKT UND MARKTREGIME") < RADAR_INSTRUCTION.index("RELATIVE STAERKE")
-    assert RADAR_INSTRUCTION.index("RELATIVE STAERKE") < RADAR_INSTRUCTION.index("THESEN, SZENARIEN")
-    assert RADAR_INSTRUCTION.index("THESEN, SZENARIEN") < RADAR_INSTRUCTION.index("TECHNISCHE KANDIDATEN")
+    assert RADAR_INSTRUCTION.index("RELATIVE STAERKE") < RADAR_INSTRUCTION.index("MAKROPHASE UND AUSBLICK")
+    assert RADAR_INSTRUCTION.index("MAKROPHASE UND AUSBLICK") < RADAR_INSTRUCTION.index("TECHNISCHE KANDIDATEN")
     assert RADAR_INSTRUCTION.index("TECHNISCHE KANDIDATEN") < RADAR_INSTRUCTION.index("PORTFOLIO-AUSWIRKUNG")
 
 
@@ -44,7 +46,15 @@ Indizes/Marktbreite: S&P 500 and Nasdaq breadth weaken.
 Zinsen/Renditen: US 10Y Treasury yield rises to 4.2%.
 Dollar/Liquidität/Volatilität: DXY 102.3 and VIX 18.4 rise; liquidity remains tight.
 Marktregime: risk-off.
-Basisszenario: defensive market conditions.
+### MAKROPHASE
+Status: EINDEUTIG
+Phase: Spätzyklus/Inflation
+Übergang nach:
+Kurzbegründung: Robustes nominales Wachstum bei anhaltendem Preisdruck.
+Stützende Evidenz: ISM und Inflationsdaten aus dem aktuellen Makro-Briefing.
+Gegenbelege: Schwächere Frühindikatoren begrenzen die Sicherheit.
+Datenlücken und Revisionen: Keine bekannten Revisionen; einzelne Zeitreihen sind verzögert.
+Makro-Gate: FREIGEGEBEN
 ### 2. Thesen-Update
 These T1:
 Gegenbelege: Earnings remain resilient despite weak breadth.
@@ -108,16 +118,20 @@ Portfolio bleibt getrennt von der Marktregimebewertung.
     assert "Zinsen/Renditen:" in normalized
     assert "Dollar/Liquidität/Volatilität:" in normalized
     assert "Marktregime:" in normalized
-    assert "Basisszenario:" in normalized
+    assert "Basisszenario:" in normalized  # historical report without MAKROPHASE keeps legacy normalization
     assert normalized.count("JETZT TECHNISCH PRÜFEN: Keine Kandidaten") == 1
     assert audit_market_first_content(normalized) == []
 
 
-def test_reusable_prompt_requires_explicit_scenario_status_and_stable_active_thesis_ids():
-    assert "Status: ERFÜLLT" in RADAR_INSTRUCTION
-    assert "Status: NICHT ERFÜLLT" in RADAR_INSTRUCTION
+def test_reusable_prompt_requires_five_phase_contract_and_stable_active_thesis_ids():
+    for value in ("EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"):
+        assert value in RADAR_INSTRUCTION
+    for phase in ("Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"):
+        assert phase in RADAR_INSTRUCTION
     assert "unter derselben thesis_id" in RADAR_INSTRUCTION
     assert "replaced_by" in RADAR_INSTRUCTION
+    assert "Keine drei Szenarien" in RADAR_INSTRUCTION
+    assert "Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite" in RADAR_INSTRUCTION
 
 
 def test_all_production_and_retry_prompts_share_one_canonical_thesis_status_contract():
@@ -252,22 +266,94 @@ def test_shared_register_validator_migrates_legacy_missing_replaced_by_to_null()
     assert thesis["replaced_by"] is None
 
 
-def test_production_and_normalizer_prompts_describe_the_parser_supported_grammar():
+def test_production_and_normalizer_prompts_share_the_canonical_five_phase_contract():
     from pathlib import Path
-    from trading_radar_neuauswertung import RADAR_INSTRUCTION
 
     root = Path(__file__).resolve().parents[1]
-    main_prompt = (root / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
-    for prompt in (main_prompt, RADAR_INSTRUCTION):
-        assert "Marktbreite" in prompt
-        assert "XLV/XLE" in prompt
-        assert "UND" in prompt and "ODER" in prompt
-        assert "UND hat Vorrang vor ODER" in prompt or "UND bindet stärker als ODER" in prompt
-        assert "Fail-Closed" in prompt or "Fail-Closed-Gate" in prompt
-        assert "Marktbreite 8/11" in prompt
-        assert "XLV 3M +1.84%" in prompt
-        assert "XLE 3M -3.55%" in prompt
-        assert "Datenlücke: XLV 3M-Relative-Stärke fehlt" in prompt
+    main_source = (root / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
+    radar_prompt_source = main_source.split('prompt = """', 1)[1].split('""".replace', 1)[0]
+    for field in (
+        "MAKROPHASE", "Status:", "Phase:", "Übergang nach:", "Kurzbegründung:",
+        "Stützende Evidenz:", "Gegenbelege:", "Datenlücken und Revisionen:", "Makro-Gate:",
+    ):
+        assert field in FIVE_PHASE_REPORT_CONTRACT
+        assert "__FIVE_PHASE_REPORT_CONTRACT__" in radar_prompt_source
+        assert field in RADAR_INSTRUCTION
+    assert "Basisszenario plus Alternativen" not in radar_prompt_source
+    assert "Positives Alternativszenario:" not in radar_prompt_source
+    assert "Negatives Alternativszenario:" not in radar_prompt_source
+    assert "M-09-Eintrittsbedingungen" not in RADAR_INSTRUCTION
+    assert "XLV/XLE" in RADAR_INSTRUCTION  # explicitly excluded as a phase-gate
+    assert "keine operativen Gates" in RADAR_INSTRUCTION
+
+
+def test_macro_phase_block_accepts_all_four_status_field_combinations():
+    cases = (
+        ("EINDEUTIG", "Frühzyklus", "", True),
+        ("ÜBERGANG", "Frühzyklus", "Mittlerer Zyklus", True),
+        ("GEMISCHT", "", "", True),
+        ("NICHT EINDEUTIG", "", "", True),
+    )
+    for status, phase, target, valid in cases:
+        block = f"""### MAKROPHASE
+Status: {status}
+Phase: {phase}
+Übergang nach: {target}
+Kurzbegründung: Begründung aus aktuellen Daten.
+Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
+Gegenbelege: Gegenbeleg D oder keine belastbaren Gegenbelege.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+"""
+        assert (validate_macro_phase_block(block) == []) is valid
+
+
+def test_macro_phase_block_rejects_invalid_status_phase_pair_and_legacy_scenarios():
+    invalid = """### MAKROPHASE
+Status: ÜBERGANG
+Phase: Frühzyklus
+Übergang nach: Frühzyklus
+Kurzbegründung: Begründung aus aktuellen Daten.
+Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
+Gegenbelege: Gegenbeleg D.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+Basisszenario: Wachstum.
+"""
+    errors = validate_macro_phase_block(invalid)
+    assert any("ÜBERGANG" in error for error in errors)
+    assert any("Basisszenario" in error for error in errors)
+    invalid_status = invalid.replace("Status: ÜBERGANG", "Status: SCHWEBE")
+    assert any("Status" in error for error in validate_macro_phase_block(invalid_status))
+
+
+def test_new_macro_phase_report_does_not_receive_a_synthetic_baseline_scenario():
+    from trading_radar_neuauswertung import normalize_market_first_report_structure
+
+    report = """1. Trading-Radar
+Hauptaussage: Der Markt zeigt divergierende Konjunktur- und Inflationssignale.
+### MAKROPHASE
+Status: GEMISCHT
+Phase:
+Übergang nach:
+Kurzbegründung: Wachstum und Inflation liefern widersprüchliche Hinweise.
+Stützende Evidenz: Quelle A mit Messwert B.
+Gegenbelege: Quelle C widerspricht Quelle A.
+Datenlücken und Revisionen: Eine Zeitreihe ist noch vorläufig.
+Makro-Gate: FREIGEGEBEN
+2. Thesen-Update
+Keine neue These; Thesenregister geprüft.
+3. Ereignisradar
+Keine Ereignisse.
+4. Assetklassenvergleich
+Relative Stärke und Rotation divergieren.
+5. Technische Kandidaten
+Keine Kandidaten.
+6. Portfolio & Risiko
+Keine Änderung.
+"""
+    normalized = normalize_market_first_report_structure(report)
+    assert "Basisszenario:" not in normalized
 
 
 def test_shared_register_validator_normalizes_documented_ascii_status_aliases():

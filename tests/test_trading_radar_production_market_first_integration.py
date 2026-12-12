@@ -45,7 +45,7 @@ def test_production_prompt_sets_market_first_order_and_portfolio_is_last():
     source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     market = source.index("1) GESAMTMARKT/MARKTREGIME")
     rotation = source.index("2) RELATIVE STÄRKE/KAPITALROTATION")
-    theses = source.index("3) THESEN/VORSCHAU")
+    theses = source.index("3) MAKROPHASE")
     candidates = source.index("4) TECHNISCHE KANDIDATEN/TRADING")
     portfolio = source.index("5) PORTFOLIO-AUSWIRKUNG")
     assert market < rotation < theses < candidates < portfolio
