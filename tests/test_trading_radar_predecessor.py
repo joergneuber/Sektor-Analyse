@@ -442,24 +442,26 @@ def test_output_gate_rejects_fabricated_before_after_numbers():
     assert any("Vorher-/Nachher-Belege" in error for error in errors)
 
 
-def test_legacy_mode_does_not_query_trading_radar_predecessor(tmp_path, monkeypatch):
+def test_legacy_mode_uses_only_trading_radar_predecessor(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(radar, "DATEIMUSTER", {})
     monkeypatch.setattr(radar, "PFLICHT_DATEIEN", [])
     monkeypatch.setattr(radar, "_GEMINI_TRADING_RADAR_ONLY_MODE", False, raising=False)
     monkeypatch.setattr(radar, "finde_datei", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(radar, "lade_beobachtungsliste_von_drive", lambda: None)
-    monkeypatch.setattr(radar, "lade_letzte_auswertung_von_drive", lambda: None)
+    monkeypatch.setattr(
+        radar, "lade_letzte_auswertung_von_drive",
+        lambda: (_ for _ in ()).throw(AssertionError("Auswertung must never be loaded")),
+    )
     monkeypatch.setattr(radar, "lade_gemini_historie_von_drive", lambda: None)
     monkeypatch.setattr(radar, "lade_short_dateien_von_drive", lambda: {})
     monkeypatch.setattr(radar, "lade_langfrist_dateien_von_drive", lambda: {})
     monkeypatch.setattr(radar, "write_trade_story_universe", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        radar, "lade_letzten_trading_radar_von_drive",
-        lambda: (_ for _ in ()).throw(AssertionError("legacy path must not query Trading_Radar")),
-    )
+    expected = "Trading_Radar(2026-12-01).txt"
+    monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: expected)
     result = radar.sammle_eingabedateien()
-    assert "Letzter_Trading_Radar(...).txt" not in result
+    assert result["Letzter_Trading_Radar(...).txt"] == expected
+    assert result["Letzte_Auswertung(...).txt"] == expected
 
 
 def test_radar_only_mode_uses_trading_radar_selector_not_legacy_selector(tmp_path, monkeypatch):
@@ -481,7 +483,7 @@ def test_radar_only_mode_uses_trading_radar_selector_not_legacy_selector(tmp_pat
     monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: expected)
     result = radar.sammle_eingabedateien()
     assert result["Letzter_Trading_Radar(...).txt"] == expected
-    assert "Letzte_Auswertung(...).txt" not in result
+    assert result["Letzte_Auswertung(...).txt"] == expected
 
 
 def test_output_gate_rejects_semantic_paraphrase_as_new_when_prior_report_already_says_it():
@@ -784,3 +786,79 @@ def test_full_report_threshold_does_not_create_false_ism_change():
     assert result["status"] == "VERIFIZIERT"
     assert result["neu"] == ["ISM Manufacturing PMI bei 55.5."]
     assert result["geaendert"] == []
+
+
+def test_missing_trading_radar_predecessor_is_fail_closed_without_auswertung_fallback(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Auswertung(2026-12-11).txt").write_text("legacy report", encoding="utf-8")
+    monkeypatch.setattr(radar, "DATEIMUSTER", {})
+    monkeypatch.setattr(radar, "PFLICHT_DATEIEN", [])
+    monkeypatch.setattr(radar, "finde_datei", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(radar, "lade_beobachtungsliste_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_gemini_historie_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "lade_short_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "lade_langfrist_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(radar, "write_trade_story_universe", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(radar, "lade_letzten_trading_radar_von_drive", lambda: None)
+    monkeypatch.setattr(radar, "_TRADING_RADAR_VORBERICHT_STATUS", "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT")
+    monkeypatch.setattr(radar, "lade_letzte_auswertung_von_drive", lambda: (_ for _ in ()).throw(AssertionError("forbidden fallback")))
+    result = radar.sammle_eingabedateien()
+    assert result.get("Letzter_Trading_Radar(...).txt") is None
+    assert result.get("Letzte_Auswertung(...).txt") is None
+    assert radar._TRADING_RADAR_VORBERICHT_STATUS.startswith("NICHT_VERIFIZIERBAR")
+
+
+def test_legacy_gemini_engine_uses_trading_radar_and_never_auswertung(tmp_path, monkeypatch):
+    import gemini_auswertung as legacy
+    monkeypatch.chdir(tmp_path)
+    radar_report = report(["1. ISM Manufacturing PMI bei 55.5."])
+    (tmp_path / "Trading_Radar(2026-12-11).txt").write_text(radar_report, encoding="utf-8")
+    (tmp_path / "Auswertung(2026-12-10).txt").write_text("must not be used", encoding="utf-8")
+    monkeypatch.setattr(legacy, "DATEIMUSTER", {})
+    monkeypatch.setattr(legacy, "PFLICHT_DATEIEN", [])
+    monkeypatch.setattr(legacy, "lade_beobachtungsliste_von_drive", lambda: None)
+    monkeypatch.setattr(legacy, "lade_gemini_historie_von_drive", lambda: None)
+    monkeypatch.setattr(legacy, "lade_short_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(legacy, "lade_langfrist_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(legacy, "write_trade_story_universe", lambda *_args, **_kwargs: None)
+    class _Files:
+        def list(self, **_kwargs):
+            class _Request:
+                def execute(self):
+                    return {"files": []}
+            return _Request()
+    class _Drive:
+        def files(self):
+            return _Files()
+    monkeypatch.setattr(legacy, "get_drive_service", lambda: _Drive())
+    result = legacy.sammle_eingabedateien()
+    assert result["Letzter_Trading_Radar(...).txt"] == "Trading_Radar(2026-12-11).txt"
+    assert result["Letzte_Auswertung(...).txt"] == "Trading_Radar(2026-12-11).txt"
+    assert result["Letzte_Auswertung(...).txt"] != "Auswertung(2026-12-10).txt"
+
+
+def test_legacy_gemini_engine_does_not_fall_back_to_auswertung_when_radar_missing(tmp_path, monkeypatch):
+    import gemini_auswertung as legacy
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Auswertung(2026-12-11).txt").write_text("legacy report", encoding="utf-8")
+    monkeypatch.setattr(legacy, "DATEIMUSTER", {})
+    monkeypatch.setattr(legacy, "PFLICHT_DATEIEN", [])
+    monkeypatch.setattr(legacy, "lade_beobachtungsliste_von_drive", lambda: None)
+    monkeypatch.setattr(legacy, "lade_gemini_historie_von_drive", lambda: None)
+    monkeypatch.setattr(legacy, "lade_short_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(legacy, "lade_langfrist_dateien_von_drive", lambda: {})
+    monkeypatch.setattr(legacy, "write_trade_story_universe", lambda *_args, **_kwargs: None)
+    class _Files:
+        def list(self, **_kwargs):
+            class _Request:
+                def execute(self):
+                    return {"files": []}
+            return _Request()
+    class _Drive:
+        def files(self):
+            return _Files()
+    monkeypatch.setattr(legacy, "get_drive_service", lambda: _Drive())
+    result = legacy.sammle_eingabedateien()
+    assert result.get("Letzter_Trading_Radar(...).txt") is None
+    assert result.get("Letzte_Auswertung(...).txt") is None
+    assert legacy._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
