@@ -1220,10 +1220,9 @@ jobs:
             fallback_needed=true
           fi
 
-          # Ein technischer Gemini-Fallback beendet gemini_auswertung.py
-          # bewusst mit Exit 0. Deshalb darf ausschliesslich der Prozess-
-          # Exitcode den Fallback NICHT entscheiden. Die Statusdatei ist
-          # eine zusätzliche Quelle zur Erkennung des technischen Fallbacks.
+          # Der Gemini-Lauf wird durch Trading_Radar_Alleinauswertung.py
+          # ausgeführt. Ein technischer Fallback wird über die Statusdatei
+          # erkannt; der Prozess-Exitcode allein entscheidet dies nicht.
           if [ "${{ steps.trading-radar.outcome }}" != "success" ]; then
             fallback_needed=true
           fi

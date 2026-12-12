@@ -7,8 +7,9 @@ on:
     # 00:53 UTC entspricht 02:53 Uhr MESZ (Sommerzeit) - nicht exakt 04:00
     # Uhr (bewusst keine volle Stunde, siehe main.yml für dieselbe
     # Begründung), aber nah genug am gewünschten ~4-Uhr-Fenster. Läuft
-    # deutlich vor main.yml (04:17 MESZ), damit gemini_auswertung.py dort
-    # die Short-Dateien schon fertig aus Drive nachladen kann.
+    # deutlich vor main.yml (04:17 MESZ), damit
+    # Trading_Radar_Alleinauswertung.py dort die Short-Dateien bereits aus
+    # Drive nachladen kann.
     - cron: '53 0 * * 1-5'
 
 jobs:
