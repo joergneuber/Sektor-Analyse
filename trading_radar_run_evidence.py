@@ -39,6 +39,511 @@ EVENT_PATHS = (
 SUPPORTED = {".csv", ".tsv", ".json", ".xlsx", ".xls", ".txt", ".md", ".sqlite", ".db"}
 
 
+# Runtime inventory is descriptive audit data. Missing distributions never alter
+# the report gate or the business status.
+RUNTIME_DISTRIBUTIONS = (
+    "exchange-calendars",
+    "pandas",
+    "numpy",
+    "yfinance",
+    "google-genai",
+    "google-api-python-client",
+    "google-auth",
+    "google-auth-oauthlib",
+    "google-auth-httplib2",
+    "requests",
+    "openpyxl",
+    "lxml",
+    "xlrd",
+    "cme-fedwatch",
+    "alpaca-py",
+    "groq",
+    "scipy",
+    "scikit-learn",
+)
+
+# Exact workflow step names are the stable join key returned by the GitHub Jobs
+# API. The workflow file itself is SHA-256 fingerprinted in run_identity, so an
+# unmapped step is still tied to an immutable workflow definition.
+WORKFLOW_COMPONENT_FILES = {
+    "Trading-Radar-Thesenregister bei Bedarf aus Artifact wiederherstellen": ("trading_radar_thesen_persistence.py",),
+    "Erfolgreichen Tageslauf prüfen": (".github/workflows/main.yml",),
+    "Abhängigkeiten installieren": (".github/workflows/main.yml",),
+    "Alpaca-Split-Adjustment-Vertrag pruefen": ("tests/test_alpaca_split_adjustment_contract.py",),
+    "Trading-Radar Datenvertrag Regressionstest": ("tests/test_trading_radar_data_contract.py",),
+    "Trading-Radar Markt-First-Qualitätsregression": (
+        "tests/test_trading_radar_market_first.py",
+        "tests/test_trading_radar_market_first_prompt.py",
+        "tests/test_trading_radar_production_market_first_integration.py",
+    ),
+    "Trading-Radar technische Fehlerkette – Pflicht-Integrationstest": (
+        "tests/test_trading_radar_failure_chain_integration.py",
+        "tests/test_trading_radar_release_contract.py",
+    ),
+    "Historische OHLCV-Datenbank und dynamisches Universum aus Dauerarchiv wiederherstellen": (
+        "ohlcv_release_bundle.py",
+        "scripts/restore_ohlcv_release_bundle.sh",
+        ".github/workflows/main.yml",
+    ),
+    "OHLCV Pending-Queues aus Einzel-Checks importieren": ("historical_ohlcv_pending_queue.py",),
+    "Historische OHLCV-Datenbank aktualisieren": ("historical_ohlcv.py",),
+    "Historische OHLCV Coverage prüfen": ("historical_ohlcv.py",),
+    "Gemeinsamen Marktdaten-Cache initialisieren": (".github/workflows/main.yml",),
+    "Historische OHLCV Regressionstests": (
+        "tests/test_historical_ohlcv.py",
+        "tests/test_historical_ohlcv_pending_queue.py",
+        "tests/test_offene_positionen_check_history_source.py",
+        "tests/test_ohlcv_release_bundle.py",
+        "tests/test_ohlcv_release_consumers.py",
+        "tests/test_workflow_dynamic_universe.py",
+    ),
+    "GDELT GKG Runner-Test": ("tests/test_gdelt_gkg_runner.py",),
+    "LME Quellen Runner-Test": ("tests/test_lme_sources_runner.py",),
+    "Makro-Architektur Regressionstest": ("tests/test_macro_architecture.py",),
+    "ForexFactory Produktions-Normalizer Regressionstest": ("tests/test_forexfactory_production.py",),
+    "Trading-Radar Snapshot-/Risiko-Regressionstest": (
+        "tests/test_trading_radar_run_evidence.py",
+        "tests/test_trading_radar_report_gate.py",
+    ),
+    "Altes Makro-Briefing vor Tageslauf entfernen": (".github/workflows/main.yml",),
+    "Gemeinsamen Marktdaten-Cache diagnostizieren": (".github/workflows/main.yml",),
+    "Cache-Diagnose": (".github/workflows/main.yml",),
+    "Altes Struktur-Trend-Briefing entfernen": (".github/workflows/main.yml",),
+    "Struktur-Trends Cache speichern": (".github/workflows/main.yml",),
+    "Struktur-Trend-Briefing bei C-Fehler entfernen": (".github/workflows/main.yml",),
+    "YouTube-Briefings bei Vorbereitungsfehler entfernen": (".github/workflows/main.yml",),
+    "Trading-Radar-Laufmarker setzen": (".github/workflows/main.yml",),
+    "Warnung bei nicht gespeichertem Gemini Resume": (".github/workflows/main.yml",),
+    "YouTube-Marktquellen State bestätigen": ("youtube_market_sources.py",),
+    "Trading-Radar Portfolio-/Risiko-Snapshot Start": ("trading_radar_run_evidence.py",),
+    "Offene Positionen aktualisieren": ("positionen_tracker.py",),
+    "Offene Positionen ins historische OHLCV-Universum übernehmen": ("historical_ohlcv.py",),
+    "Offene Positionen + Check erstellen und in Drive aktualisieren": ("offene_positionen_check.py",),
+    "Offene OHLCV-Historien abschliessend qualitaetspruefen": ("historical_ohlcv.py",),
+    "Live-Benchmark gegen MSCI World aktualisieren": ("performance_benchmark.py",),
+    "Einzel-Check-Beobachtungsliste aus Drive laden": ("beobachtungsliste_sync.py",),
+    "Beobachtungsliste täglich erneut prüfen": ("einzel_check.py",),
+    "Letzten HEBELTRADER-Einzelcheck aus Drive laden": ("hebeltrader_sync.py",),
+    "Analyse ausführen": ("analyse.py",),
+    "Trendwende-Scan ausführen": ("trendwende_scanner.py",),
+    "Edelmetalle-Scan ausführen": ("edelmetalle_scanner.py",),
+    "Short-Scan nachholen falls heute nicht gelaufen": ("short_scan_catchup.py",),
+    "Langfrist-Scan nachholen falls diese Woche nicht gelaufen": ("langfrist_scan_catchup.py",),
+    "Makro-Datenpaket erstellen": ("makro_szenario.py",),
+    "Struktur-Trends aktualisieren": ("struktur_trends.py",),
+    "Externe YouTube-Marktquellen vorbereiten": ("youtube_market_sources.py",),
+    "Gemini Chunking/Resume Regressionstest": ("tests/test_gemini_chunking_reparatur.py",),
+    "Gemini Status-/Versand-Regressionstest": ("tests/test_gemini_status_delivery.py",),
+    "OHLCV Pending-Queues nach Scannerläufen erneut importieren": ("historical_ohlcv_pending_queue.py",),
+    "Finale OHLCV-Synchronisierung, Coverage und Positionsprüfung": ("historical_ohlcv.py",),
+    "Finale OHLCV-Datenbank und Universum atomar im Dauerarchiv sichern und verifizieren": ("ohlcv_release_bundle.py", "scripts/get_gh_release_assets.sh", "scripts/restore_ohlcv_release_bundle.sh"),
+    "Trading-Radar erstellen": ("Trading_Radar_Alleinauswertung.py",),
+    "ChatGPT-Fallback-Paket erzeugen": ("chatgpt_fallback_paket.py",),
+    "Trading-Radar-Thesenregister-Snapshot und Integritaetsmanifest pruefen": ("trading_radar_thesen_persistence.py",),
+    "Trading-Radar Portfolio-/Risiko-Snapshot Ende": ("trading_radar_run_evidence.py",),
+    "Neue Trading-Radar technisch gültig und frisch verifizieren": ("trading_radar_report_gate.py",),
+    "Trading-Radar Evidence nach Report-Gate finalisieren": ("trading_radar_run_evidence.py",),
+    "Trading-Radar Evidence final validieren": ("trading_radar_run_evidence.py",),
+    "Daten hochladen": ("upload_to_drive.py",),
+    "Trading-Radar per E-Mail versenden (FINAL oder klar markiertes NICHT_FINAL)": ("send_mail.py",),
+    "Technischen Gemini-Fallback per E-Mail melden": (".github/workflows/main.yml",),
+}
+
+WORKFLOW_ACTION_REFS = {
+    "Code auschecken": "actions/checkout@v5",
+    "Trading-Radar-Thesenregister wiederherstellen (Actions-Cache)": "actions/cache/restore@v5",
+    "Firmennamen-Cache wiederherstellen": "actions/cache/restore@v5",
+    "Python einrichten": "actions/setup-python@v6",
+    "BTC 50W-SMA State wiederherstellen": "actions/cache/restore@v5",
+    "Firmennamen-Cache dauerhaft speichern": "actions/cache/save@v5",
+    "BTC 50W-SMA State speichern": "actions/cache/save@v5",
+    "Persistenten Makro-Cache wiederherstellen": "actions/cache/restore@v5",
+    "Aktuelles Makro-Briefing als Run-Artefakt sichern": "actions/upload-artifact@v6",
+    "Persistenten Makro-Cache explizit speichern": "actions/cache/save@v5",
+    "Bitcoin Trading DE State wiederherstellen": "actions/cache/restore@v5",
+    "Gold/Silber YouTube State wiederherstellen": "actions/cache/restore@v5",
+    "YouTube-Transcript-Cache wiederherstellen": "actions/cache/restore@v5",
+    "YouTube-Discovery-State unabhängig vom Report-Gate sichern": "actions/cache/save@v5",
+    "Gold/Silber-Discovery-State unabhängig vom Report-Gate sichern": "actions/cache/save@v5",
+    "YouTube-Transcript-Cache nach Abruf speichern": "actions/cache/save@v5",
+    "Gemini Split Resume wiederherstellen": "actions/cache/restore@v5",
+    "Trading-Radar-Thesenregister dauerhaft im Actions-Cache sichern": "actions/cache/save@v5",
+    "Trading-Radar-Thesenregister als Run-Artifact archivieren": "actions/upload-artifact@v6",
+    "Gemini Split Resume nach Lauf sichern": "actions/cache/save@v5",
+    "ChatGPT-Fallback-Paket als Artifact sichern": "actions/upload-artifact@v6",
+    "Trading-Radar-Laufbericht als Historien-Artifact sichern": "actions/upload-artifact@v6",
+    "Bitcoin Trading DE State speichern": "actions/cache/save@v5",
+    "Gold/Silber YouTube State speichern": "actions/cache/save@v5",
+}
+
+DIRECT_ENTRYPOINT_STEPS = {
+    "Trading-Radar Portfolio-/Risiko-Snapshot Start",
+    "Offene Positionen aktualisieren",
+    "Offene Positionen ins historische OHLCV-Universum übernehmen",
+    "Offene Positionen + Check erstellen und in Drive aktualisieren",
+    "Live-Benchmark gegen MSCI World aktualisieren",
+    "Einzel-Check-Beobachtungsliste aus Drive laden",
+    "Beobachtungsliste täglich erneut prüfen",
+    "Letzten HEBELTRADER-Einzelcheck aus Drive laden",
+    "Analyse ausführen",
+    "Trendwende-Scan ausführen",
+    "Edelmetalle-Scan ausführen",
+    "Short-Scan nachholen falls heute nicht gelaufen",
+    "Langfrist-Scan nachholen falls diese Woche nicht gelaufen",
+    "Makro-Datenpaket erstellen",
+    "Struktur-Trends aktualisieren",
+    "Externe YouTube-Marktquellen vorbereiten",
+    "Gemini Chunking/Resume Regressionstest",
+    "Gemini Status-/Versand-Regressionstest",
+    "OHLCV Pending-Queues nach Scannerläufen erneut importieren",
+    "Trading-Radar erstellen",
+    "Trading-Radar-Thesenregister-Snapshot und Integritaetsmanifest pruefen",
+    "Trading-Radar Portfolio-/Risiko-Snapshot Ende",
+    "Trading-Radar Evidence nach Report-Gate finalisieren",
+    "Trading-Radar Evidence final validieren",
+    "Daten hochladen",
+    "Trading-Radar per E-Mail versenden (FINAL oder klar markiertes NICHT_FINAL)",
+}
+CONDITIONAL_COMMAND_STEPS = {
+    "ChatGPT-Fallback-Paket erzeugen",
+    "Neue Trading-Radar technisch gültig und frisch verifizieren",
+}
+WORKFLOW_INFRASTRUCTURE_STEPS = {"Set up job", "Complete job"}
+TRACE_FINALIZER_STEP_NAME = "Trading-Radar Execution-Trace abschließen"
+TRACE_ARTIFACT_STEP_NAME = "Trading-Radar Laufnachweis als Artifact sichern"
+GITHUB_JOBS_API_TIMEOUT_SECONDS = 20
+GITHUB_API_VERSION = "2026-03-10"
+
+
+def _runtime_environment() -> dict:
+    """Return selected installed distribution versions without importing them."""
+    import platform
+    import importlib.metadata
+
+    distributions = {}
+    for name in RUNTIME_DISTRIBUTIONS:
+        try:
+            version = importlib.metadata.version(name)
+            distributions[name] = {"status": "INSTALLED", "version": version}
+        except importlib.metadata.PackageNotFoundError:
+            distributions[name] = {"status": "NOT_INSTALLED", "version": None}
+        except Exception as exc:
+            distributions[name] = {
+                "status": "UNREADABLE",
+                "version": None,
+                "error_type": type(exc).__name__,
+            }
+    return {
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "platform": platform.platform(),
+        "distributions": distributions,
+    }
+
+
+def _fetch_workflow_jobs() -> tuple[dict, str | None]:
+    """Read the current run's latest-attempt job/step timeline from GitHub."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if not token:
+        return {}, "TOKEN_MISSING"
+    if not re.fullmatch(r"[^/\s]+/[^/\s]+", repository) or not run_id.isdigit():
+        return {}, "RUN_IDENTITY_MISSING"
+
+    encoded_repository = urllib.parse.quote(repository, safe="/")
+    url = (
+        f"https://api.github.com/repos/{encoded_repository}/actions/runs/"
+        f"{run_id}/jobs?filter=latest&per_page=100&page=1"
+    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+        "User-Agent": "Neuber-Macro-Markets-Run-Evidence",
+    }
+    all_jobs = []
+    page = 1
+    try:
+        while page <= 20:
+            page_url = url.rsplit("page=", 1)[0] + f"page={page}"
+            request = urllib.request.Request(page_url, headers=headers, method="GET")
+            with urllib.request.urlopen(request, timeout=GITHUB_JOBS_API_TIMEOUT_SECONDS) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            jobs = payload.get("jobs") if isinstance(payload, dict) else None
+            if not isinstance(jobs, list):
+                return {}, "API_RESPONSE_INVALID"
+            all_jobs.extend(jobs)
+            if len(jobs) < 100:
+                break
+            page += 1
+        if not all_jobs:
+            return {}, "JOBS_NOT_FOUND"
+        return {"jobs": all_jobs, "api_filter": "latest", "pages_read": page}, None
+    except urllib.error.HTTPError as exc:
+        return {}, f"HTTP_{exc.code}"
+    except urllib.error.URLError as exc:
+        return {}, f"NETWORK_{type(exc.reason).__name__}"
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return {}, f"API_{type(exc).__name__}"
+
+
+def _timestamp_duration(started_at, completed_at):
+    if not started_at or not completed_at:
+        return None
+    try:
+        started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        completed = datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+        return round(max(0.0, (completed - started).total_seconds()), 3)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_component_trace(api_payload: dict, identity: dict) -> dict:
+    """Normalize GitHub job steps into a run/attempt-bound execution trace."""
+    expected_run_id = str(identity.get("workflow_run_id") or "")
+    expected_attempt = str(identity.get("workflow_run_attempt") or "")
+    expected_commit = str(identity.get("commit_sha") or "")
+    jobs = api_payload.get("jobs") if isinstance(api_payload, dict) else None
+    if not isinstance(jobs, list) or not jobs:
+        return {
+            "component_trace_schema_version": 1,
+            "status": "INCOMPLETE",
+            "reason": "JOBS_NOT_FOUND",
+            "steps": [],
+            "counts": {},
+        }
+
+    steps_out = []
+    mismatches = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            mismatches.append("JOB_RECORD_INVALID")
+            continue
+        if str(job.get("run_id") or expected_run_id) != expected_run_id:
+            mismatches.append("RUN_ID_MISMATCH")
+            continue
+        if job.get("head_sha") and str(job.get("head_sha")) != expected_commit:
+            mismatches.append("COMMIT_MISMATCH")
+            continue
+        if job.get("run_attempt") is not None and str(job.get("run_attempt")) != expected_attempt:
+            mismatches.append("ATTEMPT_MISMATCH")
+            continue
+
+        job_name = str(job.get("name") or "UNKNOWN_JOB")
+        job_steps = job.get("steps") or []
+        finalizer_numbers = [
+            step.get("number")
+            for step in job_steps
+            if isinstance(step, dict)
+            and step.get("name") == TRACE_FINALIZER_STEP_NAME
+            and isinstance(step.get("number"), int)
+        ]
+        finalizer_number = min(finalizer_numbers) if finalizer_numbers else None
+        if finalizer_number is None:
+            mismatches.append("TRACE_FINALIZER_STEP_NOT_FOUND")
+        for step in job_steps:
+            if not isinstance(step, dict):
+                mismatches.append("STEP_RECORD_INVALID")
+                continue
+            step_name = str(step.get("name") or "UNKNOWN_STEP")
+            number = step.get("number")
+            # The API can also return queued post-actions and "Complete job".
+            # Use the running finalizer's step number as a hard observation
+            # boundary so future steps cannot make a finished trace look open.
+            if finalizer_number is not None and isinstance(number, int) and number >= finalizer_number:
+                continue
+            if finalizer_number is None and step.get("status") != "completed":
+                continue
+            if step_name in {TRACE_FINALIZER_STEP_NAME, TRACE_ARTIFACT_STEP_NAME}:
+                continue
+            component_paths = WORKFLOW_COMPONENT_FILES.get(step_name, ())
+            action_ref = WORKFLOW_ACTION_REFS.get(step_name)
+            component_files = []
+            missing_files = []
+            for relative in component_paths:
+                path = ROOT / relative
+                if not path.is_file():
+                    missing_files.append(relative)
+                    continue
+                try:
+                    worktree_blob = _git_value("hash-object", relative)
+                    commit_blob = _git_value("rev-parse", f"HEAD:{relative}")
+                    component_files.append({
+                        "path": relative,
+                        "size_bytes": path.stat().st_size,
+                        "sha256": sha256(path),
+                        "git_blob_sha": worktree_blob,
+                        "git_commit_blob_sha": commit_blob,
+                        "matches_commit_blob": (
+                            worktree_blob == commit_blob if worktree_blob and commit_blob else None
+                        ),
+                    })
+                except OSError:
+                    missing_files.append(relative)
+
+            started_at = step.get("started_at")
+            completed_at = step.get("completed_at")
+            steps_out.append({
+                "job_id": job.get("id"),
+                "job_name": job_name,
+                "job_status": job.get("status"),
+                "job_conclusion": job.get("conclusion"),
+                "job_started_at_utc": job.get("started_at"),
+                "job_completed_at_utc": job.get("completed_at"),
+                "step_number": number,
+                "component_id": f"step-{int(number):03d}" if isinstance(number, int) else "step-unknown",
+                "component_name": step_name,
+                "component_files": component_files,
+                "missing_component_files": missing_files,
+                "action_ref": action_ref,
+                "mapping_status": "MAPPED" if component_paths and not missing_files else (
+                    "PARTIAL" if component_paths else "ACTION_REF" if action_ref else
+                    "JOB_INFRASTRUCTURE" if step_name in WORKFLOW_INFRASTRUCTURE_STEPS else
+                    "WORKFLOW_STEP_ONLY"
+                ),
+                "source_mapping_basis": (
+                    "DIRECT_ENTRYPOINT" if step_name in DIRECT_ENTRYPOINT_STEPS else
+                    "CONDITIONAL_COMMAND" if step_name in CONDITIONAL_COMMAND_STEPS else
+                    "WORKFLOW_INLINE_OR_DECLARED" if component_paths else
+                    "ACTION_REF" if action_ref else
+                    "GITHUB_RUNNER_INFRASTRUCTURE" if step_name in WORKFLOW_INFRASTRUCTURE_STEPS else
+                    "WORKFLOW_STEP_IDENTITY_ONLY"
+                ),
+                "status": step.get("status"),
+                "conclusion": step.get("conclusion"),
+                "started_at_utc": started_at,
+                "completed_at_utc": completed_at,
+                "duration_seconds": _timestamp_duration(started_at, completed_at),
+                "run_id": expected_run_id,
+                "run_attempt": expected_attempt,
+                "commit_sha": expected_commit,
+                "workflow_sha256": (identity.get("source_file_hashes") or {}).get(".github/workflows/main.yml"),
+            })
+
+    identity_mismatches = [
+        item for item in mismatches
+        if item in {"RUN_ID_MISMATCH", "COMMIT_MISMATCH", "ATTEMPT_MISMATCH"}
+    ]
+    if identity_mismatches:
+        return {
+            "component_trace_schema_version": 1,
+            "status": "IDENTITY_MISMATCH",
+            "reason": sorted(set(identity_mismatches)),
+            "steps": steps_out,
+            "counts": {"steps": len(steps_out)},
+        }
+
+    completed = sum(1 for item in steps_out if item.get("status") == "completed")
+    skipped = sum(1 for item in steps_out if item.get("conclusion") == "skipped")
+    failed = sum(1 for item in steps_out if item.get("conclusion") in {
+        "failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"
+    })
+    unfinished = len(steps_out) - completed
+    missing_timestamps = sum(
+        1 for item in steps_out
+        if item.get("status") == "completed"
+        and item.get("conclusion") != "skipped"
+        and (not item.get("started_at_utc") or not item.get("completed_at_utc"))
+    )
+    unmapped = sum(1 for item in steps_out if item.get("mapping_status") == "WORKFLOW_STEP_ONLY")
+    partial = sum(1 for item in steps_out if item.get("mapping_status") == "PARTIAL")
+    infrastructure = sum(1 for item in steps_out if item.get("mapping_status") == "JOB_INFRASTRUCTURE")
+    mapped = sum(1 for item in steps_out if item.get("mapping_status") in {"MAPPED", "ACTION_REF", "JOB_INFRASTRUCTURE"})
+    jobs_missing_finalizer = sum(1 for item in mismatches if item == "TRACE_FINALIZER_STEP_NOT_FOUND")
+    record_errors = sum(
+        1 for item in mismatches
+        if item in {"JOB_RECORD_INVALID", "STEP_RECORD_INVALID"}
+    )
+    return {
+        "component_trace_schema_version": 1,
+        "status": "COMPLETE" if steps_out and unfinished == 0 and missing_timestamps == 0 and jobs_missing_finalizer == 0 and record_errors == 0 else "PARTIAL",
+        "execution_outcome": "API_REPORTED_FAILURES" if failed else "NO_API_REPORTED_FAILURES",
+        "conclusion_semantics": "GitHub Jobs API conclusion; continue-on-error kann die Schlussfolgerung beeinflussen.",
+        "source_mapping_status": "COMPLETE" if unmapped == 0 and partial == 0 else "PARTIAL",
+        "granularity": "GITHUB_ACTION_STEP",
+        "scope": "Alle Workflow-Schritte vor dem Trace-Finalizer; keine Python-Funktionsprofilierung.",
+        "excluded_steps": [TRACE_FINALIZER_STEP_NAME, TRACE_ARTIFACT_STEP_NAME],
+        "source": "GitHub Actions Jobs API",
+        "api_filter": api_payload.get("api_filter", "latest"),
+        "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+        "run_id": expected_run_id,
+        "run_attempt": expected_attempt,
+        "commit_sha": expected_commit,
+        "counts": {
+            "steps": len(steps_out),
+            "completed": completed,
+            "skipped": skipped,
+            "failed_or_cancelled": failed,
+            "unfinished": unfinished,
+            "missing_timestamps": missing_timestamps,
+            "jobs_missing_trace_finalizer": jobs_missing_finalizer,
+            "record_errors": record_errors,
+            "mapped_or_action_ref_or_infrastructure": mapped,
+            "job_infrastructure": infrastructure,
+            "workflow_step_only": unmapped,
+            "partially_mapped": partial,
+        },
+        "steps": steps_out,
+    }
+
+
+def finalize_workflow_trace() -> int:
+    """Attach the read-only GitHub step timeline without changing gate outcomes."""
+    try:
+        end = json.loads(END_FILE.read_text(encoding="utf-8"))
+        summary = json.loads(SUMMARY_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"TRADING_RADAR_COMPONENT_TRACE=UNAVAILABLE | {type(exc).__name__}")
+        return 0
+
+    identity = end.get("run_identity") if isinstance(end, dict) else None
+    if not isinstance(identity, dict):
+        print("TRADING_RADAR_COMPONENT_TRACE=UNAVAILABLE | RUN_IDENTITY_MISSING")
+        return 0
+
+    payload, error = _fetch_workflow_jobs()
+    if error:
+        trace = {
+            "component_trace_schema_version": 1,
+            "status": "UNAVAILABLE",
+            "reason": error,
+            "run_id": identity.get("workflow_run_id"),
+            "run_attempt": identity.get("workflow_run_attempt"),
+            "commit_sha": identity.get("commit_sha"),
+            "steps": [],
+            "counts": {},
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        trace = _build_component_trace(payload, identity)
+
+    end["component_trace"] = trace
+    summary["component_trace"] = trace
+    if isinstance(summary.get("end"), dict):
+        summary["end"]["component_trace"] = trace
+    summary["run_identity"] = end.get("run_identity", {})
+    try:
+        END_FILE.write_text(json.dumps(end, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        SUMMARY_FILE.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"TRADING_RADAR_COMPONENT_TRACE=PERSIST_FAILED | {type(exc).__name__}")
+        return 0
+    print(f"TRADING_RADAR_COMPONENT_TRACE={trace.get('status', 'UNKNOWN')}")
+    counts = trace.get("counts") or {}
+    print(
+        "TRADING_RADAR_COMPONENT_TRACE_COUNTS="
+        + json.dumps(counts, ensure_ascii=False, sort_keys=True)
+    )
+    # Telemetry is deliberately non-gating: no report, market or trading status
+    # is changed when the GitHub Jobs API is unavailable or incomplete.
+    return 0
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -222,6 +727,7 @@ def _run_identity() -> dict:
         "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
         "workflow_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "workflow_name": os.environ.get("GITHUB_WORKFLOW"),
+        "runtime_environment": _runtime_environment(),
         "source_file_hashes": {
             name: sha256(ROOT / name)
             for name in (
@@ -232,8 +738,26 @@ def _run_identity() -> dict:
                 "trading_radar_run_evidence.py",
                 "trading_radar_thesen.py",
                 "trading_radar_portfolio_performance.py",
+                "trading_radar_thesen_persistence.py",
+                "trading_radar_placeholders.py",
+                "trade_story_universum.py",
+                "quellenwert_vertrag.py",
                 "makro_szenario.py",
+                "positionen_tracker.py",
                 "offene_positionen_check.py",
+                "performance_benchmark.py",
+                "beobachtungsliste_sync.py",
+                "hebeltrader_sync.py",
+                "analyse.py",
+                "trendwende_scanner.py",
+                "edelmetalle_scanner.py",
+                "short_scan_catchup.py",
+                "langfrist_scan_catchup.py",
+                "struktur_trends.py",
+                "youtube_market_sources.py",
+                "chatgpt_fallback_paket.py",
+                "upload_to_drive.py",
+                "send_mail.py",
                 "historical_ohlcv.py",
                 "historical_ohlcv_pending_queue.py",
                 "einzel_check.py",
@@ -553,11 +1077,13 @@ def run(phase: str) -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "trace-finalize":
+        raise SystemExit(finalize_workflow_trace())
     if len(sys.argv) == 2 and sys.argv[1] == "gate-result":
         raise SystemExit(finalize_gate_result())
     if len(sys.argv) == 2 and sys.argv[1] == "validate-final":
         raise SystemExit(validate_final_evidence())
     if len(sys.argv) != 2 or sys.argv[1] not in {"start", "end"}:
-        print("Usage: python trading_radar_run_evidence.py start|end|gate-result|validate-final", file=sys.stderr)
+        print("Usage: python trading_radar_run_evidence.py start|end|gate-result|validate-final|trace-finalize", file=sys.stderr)
         raise SystemExit(2)
     raise SystemExit(run(sys.argv[1]))
