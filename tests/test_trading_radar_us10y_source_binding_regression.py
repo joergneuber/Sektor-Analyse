@@ -39,11 +39,14 @@ def _market_data():
     return pd.DataFrame(values, index=index, columns=columns)
 
 
-def _append_snapshot(report, macro_text=""):
+def _append_snapshot(
+    report, macro_text="", *, market_data=None,
+    as_of_time="2026-12-06T22:00:00+00:00",
+):
     snapshot, findings = append_live_market_snapshot(
         report,
-        fetcher=lambda _symbols: _market_data(),
-        as_of_time="2026-12-06T22:00:00+00:00",
+        fetcher=lambda _symbols: _market_data() if market_data is None else market_data,
+        as_of_time=as_of_time,
     )
     # Mirror the production order: market snapshot first, then one canonical
     # source-bound US-10Y value in the final report.
@@ -122,9 +125,22 @@ def test_nested_nominal_series_alias_publishes_only_newest_source_bound_observat
         "Fed Funds Effective Rate 3.8900 %; US 2Y Treasury 4.7900 %; "
         "US 30Y Treasury 5.3700 %; Realzins 10Y TIPS 2.9000 %.",
     )
-    snapshot, findings = _append_snapshot(report, _fred_macro_text())
+    # The deterministic snapshot is produced after the report. Keep its
+    # observation date aligned with the report's 2026-12-07 Yahoo observation;
+    # the previous fixture incorrectly supplied a 2026-12-04 snapshot while
+    # expecting a later model-authored value to outrank that authoritative feed.
+    snapshot_data = _market_data()
+    snapshot_data.index = pd.bdate_range(end="2026-12-07", periods=len(snapshot_data), freq="B", tz="UTC")
+    snapshot_data[("^TNX", "Close")] = [50.0] * len(snapshot_data)
+    snapshot, findings = _append_snapshot(
+        report,
+        _fred_macro_text(),
+        market_data=snapshot_data,
+        as_of_time="2026-12-08T22:00:00+00:00",
+    )
     assert findings == []
     rates = _assert_single_canonical(snapshot, "5", "Yahoo Finance (^TNX)")
+    assert "Datenstichtag: 2026-12-07" in rates
     assert "5.0100" not in rates
     assert "FRED DGS10" not in rates
     assert "Fed Funds Effective Rate 3.8900 %" in snapshot
