@@ -402,6 +402,119 @@ def _trading_radar_validate_event_period_provenance(report_text: str) -> list[st
 
 
 
+def _trading_radar_index_snapshot_metrics(snapshot):
+    """Return current close/1M/3M metrics for index rows in the live snapshot."""
+    metrics = {}
+    pattern = re.compile(
+        r"(?im)^\s*-\s*Index\s+(?P<label>[^()\r\n]+?)\s*"
+        r"\((?P<ticker>\^[A-Z0-9]+)\):\s*letzter Schluss\s*"
+        r"(?P<close>[0-9]+(?:[.,][0-9]+)?)\s*;\s*1M\s*"
+        r"(?P<one>[+-]?[0-9]+(?:[.,][0-9]+)?)%\s*;\s*3M\s*"
+        r"(?P<three>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+    )
+    for match in pattern.finditer(snapshot or ""):
+        metrics[match.group("ticker").upper()] = {
+            "label": match.group("label").strip(),
+            "close": float(match.group("close").replace(",", ".")),
+            "one": float(match.group("one").replace(",", ".")),
+            "three": float(match.group("three").replace(",", ".")),
+        }
+    return metrics
+
+
+def _trading_radar_sync_current_index_summary_line(line, metrics):
+    """Synchronize only the current Indizes/Marktbreite summary to live metrics."""
+    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
+        return line
+    tickers = list(metrics)
+    updated = line
+    for ticker, values in metrics.items():
+        match = re.search(re.escape(ticker), updated, re.I)
+        if not match:
+            continue
+        next_positions = [
+            found.start()
+            for other in tickers if other != ticker
+            for found in [re.search(re.escape(other), updated[match.end():], re.I)]
+            if found
+        ]
+        segment_end = match.end() + min(next_positions) if next_positions else len(updated)
+        segment = updated[match.end():segment_end]
+
+        def replace_number(pattern, value, source):
+            return re.sub(
+                pattern,
+                lambda found: (
+                    found.group(1)
+                    + f"{value:.2f}"
+                    + (found.group(3) if found.lastindex and found.lastindex >= 3 else "")
+                ),
+                source,
+                count=1,
+                flags=re.I,
+            )
+
+        segment = replace_number(
+            r"(\bbei\s+)([0-9]+(?:[.,][0-9]+)?)(?=(?:\s+Punkten\b|\s*[,;(]|$))",
+            values["close"], segment,
+        )
+        segment = replace_number(
+            r"(\b1M\s+)([+-]?[0-9]+(?:[.,][0-9]+)?)(\s*%)",
+            values["one"], segment,
+        )
+        three_pattern = (
+            r"((?:Gewinner\s*)?\(\s*3M\s*\)\s*|"
+            r"\b3M(?:[- ]Performance)?(?:\s+von)?\s*)"
+            r"([+-]?[0-9]+(?:[.,][0-9]+)?)(\s*%)"
+        )
+        segment = replace_number(three_pattern, values["three"], segment)
+        updated = updated[:match.end()] + segment + updated[segment_end:]
+    return updated
+
+
+def _trading_radar_validate_current_index_summary_line(line, metrics):
+    """Return mismatches between current index summary values and live snapshot."""
+    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
+        return []
+    errors = []
+    tickers = list(metrics)
+    for ticker, values in metrics.items():
+        match = re.search(re.escape(ticker), line, re.I)
+        if not match:
+            continue
+        next_positions = [
+            found.start()
+            for other in tickers if other != ticker
+            for found in [re.search(re.escape(other), line[match.end():], re.I)]
+            if found
+        ]
+        segment_end = match.end() + min(next_positions) if next_positions else len(line)
+        segment = line[match.end():segment_end]
+        fields = (
+            ("Schlussstand", r"\bbei\s+([0-9]+(?:[.,][0-9]+)?)(?=\s+Punkten\b|\s*[,;(]|$)", "close"),
+            ("1M-Performance", r"\b1M\s+([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "one"),
+            ("3M-Performance", r"(?:Gewinner\s*)?\(\s*3M\s*\)\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%|\b3M(?:[- ]Performance)?(?:\s+von)?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "three"),
+        )
+        for label, pattern, key in fields:
+            value_match = re.search(pattern, segment, re.I)
+            if not value_match:
+                continue
+            group = next((g for g in value_match.groups() if g is not None), None)
+            if group is None:
+                continue
+            actual = float(group.replace(",", "."))
+            expected = values[key]
+            if abs(actual - expected) > 0.005:
+                actual_text = f"{actual:.2f}" if key == "close" else f"{actual:+.2f}%"
+                expected_text = f"{expected:.2f}" if key == "close" else f"{expected:+.2f}%"
+                errors.append(
+                    f"Berichtskonsistenz: {values['label']} ({ticker}) {label} "
+                    f"in Indizes/Marktbreite weicht vom Live-Snapshot ab "
+                    f"({actual_text} statt {expected_text})."
+                )
+    return errors
+
+
 def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     """Check current executive and early section-4 summaries against live evidence."""
     sections = _trading_radar_report_sections(report_text)
@@ -470,6 +583,10 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
                     "Berichtskonsistenz: S&P-500-3M-Performance in der Executive Summary "
                     f"weicht vom Live-Snapshot ab ({performance_match.group(1)} statt {expected_three:+.2f}%)."
                 )
+
+    index_metrics = _trading_radar_index_snapshot_metrics(snapshot)
+    for line in executive_current.splitlines():
+        errors.extend(_trading_radar_validate_current_index_summary_line(line, index_metrics))
 
     sector_rows = {}
     row_pattern = re.compile(
@@ -585,9 +702,9 @@ def _trading_radar_unprovenanzierte_treasury_narrative_sperren(text):
         updated.append(content + ending)
     text = text[:section.end()] + "".join(updated) + text[end:]
 
-    # The change log and appendix may repeat the same unresolved US10Y values
-    # without carrying observation-level provenance. Preserve the open conflict,
-    # but do not publish those bare numbers as current measurements.
+    # The change log and appendix may repeat US10Y values without carrying
+    # observation-level provenance. Mark the attribution as unresolved, but do
+    # not misdescribe this as a conflict between the distinct DGS10 and ^TNX series.
     rewritten = []
     for line in text.splitlines(keepends=True):
         ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
@@ -604,14 +721,14 @@ def _trading_radar_unprovenanzierte_treasury_narrative_sperren(text):
             if prefix:
                 content = (
                     prefix.group(1)
-                    + ": offener Quellenkonflikt; keine numerische Änderung ohne "
+                    + ": Quellenprovenienz nicht eindeutig; keine numerische Änderung ohne "
                     "eindeutige Einzelprovenienz freigegeben."
                 )
         content = re.sub(
             r"(?i)US10Y Treasury\s+[+-]?[0-9]+(?:[.,][0-9]+)?\s*%"
             r".*?\bvia FRED\s+vs\.\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*%"
             r"\s+via Yahoo Live",
-            "US10Y Treasury: offener Quellenkonflikt; Einzelwerte nicht eindeutig quellengebunden",
+            "US10Y Treasury: Quellenprovenienz nicht eindeutig; Einzelwerte nicht eindeutig quellengebunden",
             content,
         )
         rewritten.append(content + ending)
@@ -20808,6 +20925,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     if not snapshot_match:
         return text
     snapshot = snapshot_match.group(1)
+    index_metrics = _trading_radar_index_snapshot_metrics(snapshot)
 
     index_match = re.search(
         r"(?im)^\s*-\s*Index S&P 500 \(\^GSPC\):\s*letzter Schluss\s*"
@@ -20848,27 +20966,33 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         if match:
             canonical_summaries[key] = f"{key}: {match.group(1).strip()}"
 
-    # Bind every current S&P 500 close/performance claim (including the
-    # current "NEU" delta row) to the exact Yahoo observation in the snapshot.
-    if index_match:
+    # Synchronize only current executive claims after the historical
+    # predecessor-delta block. The delta list is evidence of what changed
+    # between reports and must remain byte-for-byte untouched.
+    if index_match or index_metrics:
         updated = []
+        in_current_summary = False
         for original in executive.splitlines(keepends=True):
             content = original.rstrip("\r\n")
             ending = original[len(content):]
-            if re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", content):
-                content = re.sub(
-                    r"(?i)(S&P 500 Index\s*\(\^GSPC\)[^\r\n]*?\bbei\s+)"
-                    r"[0-9]+(?:[.,][0-9]+)?",
-                    lambda m: m.group(1) + index_match.group("close"),
-                    content,
-                    count=1,
-                )
-                content = re.sub(
-                    r"(?i)(3M[- ]Performance(?:\s+von)?\s*)"
-                    r"[+-]?[0-9]+(?:[.,][0-9]+)?\s*%",
-                    lambda m: m.group(1) + index_match.group("three"),
-                    content,
-                )
+            if re.match(r"(?i)^\s*Stärkste Belege\s*:", content):
+                in_current_summary = True
+            if in_current_summary:
+                content = _trading_radar_sync_current_index_summary_line(content, index_metrics)
+                if index_match and re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", content):
+                    content = re.sub(
+                        r"(?i)(S&P 500 Index\s*\(\^GSPC\)[^\r\n]*?\bbei\s+)"
+                        r"[0-9]+(?:[.,][0-9]+)?",
+                        lambda m: m.group(1) + index_match.group("close"),
+                        content,
+                        count=1,
+                    )
+                    content = re.sub(
+                        r"(?i)(3M[- ]Performance(?:\s+von)?\s*)"
+                        r"[+-]?[0-9]+(?:[.,][0-9]+)?\s*%",
+                        lambda m: m.group(1) + index_match.group("three"),
+                        content,
+                    )
             updated.append(content + ending)
         executive = "".join(updated)
 
@@ -24583,6 +24707,47 @@ def _trading_radar_makrophase_us10y_narrative_sperren(text):
         return text
     macro_end = macro.end() + gate.end()
     macro_block = section_text[macro.end():macro_end]
+    # A ticker-normalization pass can leave an unresolved pseudo-name and an
+    # unfinished source-conflict clause inside the macro rationale. The two
+    # series are not interchangeable: DGS10 is the macro reference (FRED,
+    # with the official U.S. Treasury CMT feed as fallback), while Yahoo ^TNX
+    # is a separate Cboe yield-index observation. Explain that distinction;
+    # never merge their values or provenance.
+    conflict_fragment = re.compile(
+        r"Name\s+nicht\s+aufgelöst\s*\(\s*US10Y(?:_NOMINAL)?\s*:\s*"
+        r"offener\s+Quellenkonflikt\s*;\s*keine\s+numerische\s+Änderung\s+"
+        r"ohne\s+eindeutige\s+Einzelprovenienz\s+freigegeben\.?",
+        re.I,
+    )
+    macro_lines = []
+    for line in macro_block.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        content = line[:-len(ending)] if ending else line
+        conflict = conflict_fragment.search(content)
+        if conflict and re.search(r"(?i)Kurzbegründung\s*:", content):
+            prefix = content[:conflict.start()]
+            conjunction = re.search(r"(?i),?\s+während\s+[^,;]*$", prefix)
+            if conjunction:
+                prefix = prefix[:conjunction.start()]
+            prefix = prefix.rstrip()
+            label_only = bool(re.fullmatch(r"(?i)Kurzbegründung\s*:\s*", prefix))
+            if not label_only:
+                prefix = prefix.rstrip(" ,;:")
+            explanation = (
+                "Für die Makro-Bewertung gilt die quellengebundene DGS10-"
+                "Constant-Maturity-Reihe (primär FRED, offizieller U.S.-Treasury-"
+                "Fallback). Yahoo/Cboe ^TNX ist ein separater Marktindikator; "
+                "wegen abweichender Referenzmethodik und Beobachtungszeit sind "
+                "beide Werte nicht 1:1 vergleichbar."
+            )
+            if label_only:
+                content = prefix + " " + explanation
+            else:
+                content = prefix + "; " + explanation
+        macro_lines.append(content + ending)
+    original_macro_block = macro_block
+    macro_block = "".join(macro_lines)
+
     us10y_numeric = re.compile(
         r"(?i)\b(?:US10Y(?:_NOMINAL)?|10Y\s+Nominalrendite|"
         r"US[- ]?10J[- ]?Rendite|10Y\s+Treasury(?:\s+yield)?)\b"
@@ -24592,7 +24757,7 @@ def _trading_radar_makrophase_us10y_narrative_sperren(text):
         r"[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)(?!\w)"
     )
     cleaned = us10y_numeric.sub("erhöhte Nominalrendite", macro_block)
-    if cleaned == macro_block:
+    if cleaned == macro_block and macro_block == original_macro_block:
         return text
     updated_section = section_text[:macro.end()] + cleaned + section_text[macro_end:]
     return text[:section.start()] + updated_section + text[section_end:]
