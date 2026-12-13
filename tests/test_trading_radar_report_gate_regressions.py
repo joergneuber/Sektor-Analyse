@@ -265,3 +265,49 @@ TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL
 """
     errors = validate_report(report)
     assert any("Fachstatus NICHT_FINAL" in item for item in errors)
+
+
+
+def _s_and_p_snapshot_consistency_report(executive):
+    return f"""1. Trading-Radar
+{executive}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): letzter Schluss 7066.17; 1M -7.26%; 3M -7.27%.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Thesen-Update
+Thesenregister geprüft.
+
+3. Ereignisradar
+Keine relevanten Ereignisse.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21, 3M=63):
+- Energie-ETF (XLE) 1M-RS +1.00%; 3M-RS -1.32%.
+
+5. Technische Kandidaten
+Keine Kandidaten.
+"""
+
+
+def test_s_and_p_historical_predecessor_delta_is_not_compared_as_current_metric():
+    import Trading_Radar_Alleinauswertung as production
+
+    report = _s_and_p_snapshot_consistency_report(
+        """Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von 7046.57 bei einer 3M-Performance von -7.97% (Vorher: „S&P 500 Index (^GSPC) 3M-Performance -7.97%.“ → Nachher: „S&P 500 Index (^GSPC) 3M-Performance -7.97%.“).
+Stärkste Belege: ISM Manufacturing PMI bei 55.4.
+"""
+    )
+    assert production._trading_radar_validate_market_summary_snapshot_consistency(report) == []
+
+
+def test_s_and_p_current_executive_performance_mismatch_still_fails():
+    import Trading_Radar_Alleinauswertung as production
+
+    report = _s_and_p_snapshot_consistency_report(
+        "Stärkste Belege: S&P 500 Index (^GSPC) bei 7066.17 Punkten mit einer 3M-Performance von -7.97%."
+    )
+    findings = production._trading_radar_validate_market_summary_snapshot_consistency(report)
+    assert any("S&P-500-3M-Performance" in item for item in findings)

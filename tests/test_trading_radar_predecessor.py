@@ -874,3 +874,58 @@ def test_legacy_gemini_engine_does_not_fall_back_to_auswertung_when_radar_missin
     assert result.get("Letzter_Trading_Radar(...).txt") is None
     assert "Letzte_Auswertung(...).txt" not in result
     assert legacy._TRADING_RADAR_VORBERICHT_STATUS == "NICHT_VERIFIZIERBAR_KEIN_GUELTIGER_VORBERICHT"
+
+
+def test_unanchored_percent_only_delta_is_not_promoted_to_new_claim():
+    previous = report([
+        "1. [UNVERÄNDERT] US10Y_NOMINAL 4.93 %",
+        "2. [UNVERÄNDERT] VIX 26.23.",
+    ]).replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+    current = report([
+        "1. [NEU] . 4.93%",
+        "2. [GEÄNDERT] VIX 23.25 (Vorher: 26.23 → Nachher: 23.25).",
+    ]).replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+    )
+
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert comparison["neu"] == []
+    assert len(comparison["geaendert"]) == 1
+    assert comparison["entfallen"] == ["US10Y_NOMINAL 4.93 %"]
+
+    # The independent gate must reject the malformed source-less line rather
+    # than misreporting a numeric substring as a duplicate narrative claim.
+    findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Klassifikation NEU" in item for item in findings)
+    assert not any("Neuheit ist nicht belegt" in item for item in findings)
+
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    assert ". 4.93%" not in normalized
+    assert "[GEÄNDERT] VIX 23.25" in normalized
+
+
+def test_macro_phase_us10y_echo_is_removed_but_tips_evidence_is_preserved():
+    text = """1. Trading-Radar
+MAKROPHASE
+Kurzbegründung: restriktive Zinsen (Fed Funds Rate 3.89 %, 10Y Nominalrendite bei 4.93 %) stützen das Umfeld.
+Stützende Evidenz: Realzins 10Y TIPS bei 2.90 %.
+Makro-Gate: FREIGEGEBEN
+
+2. Thesen-Update
+Kurzbegründung: 10Y Nominalrendite bei 4.93 % bleibt im Registertext.
+"""
+    cleaned = radar._trading_radar_makrophase_us10y_narrative_sperren(text)
+    macro = cleaned.split("2. Thesen-Update", 1)[0]
+    remainder = cleaned.split("2. Thesen-Update", 1)[1]
+
+    assert "4.93 %" not in macro
+    assert "erhöhte Nominalrendite" in macro
+    assert "Realzins 10Y TIPS bei 2.90 %" in macro
+    assert "10Y Nominalrendite bei 4.93 %" in remainder
