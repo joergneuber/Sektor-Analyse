@@ -3681,3 +3681,24 @@ def test_past_fomc_event_is_not_kept_as_upcoming_when_report_snapshot_is_newer()
     assert "Datum: 2026-12-09" not in normalized
     assert "FOMC-Zinsentscheid" in normalized
     assert not any("zukünftigen FOMC-Termin" in item for item in findings)
+
+
+def test_market_first_normalizer_accepts_production_spelling_haupthese():
+    from trading_radar_neuauswertung import normalize_market_first_report_structure
+
+    report = (
+        "1. Trading-Radar\n"
+        "EXECUTIVE ENTSCHEIDUNG\n"
+        "Haupthese: Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen "
+        "stützen physische Infrastruktur und Grundstoffe bei restriktivem geldpolitischem Umfeld.\n"
+        "Stützende Evidenz: US-10J-Rendite (^TNX) bei 4.93% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-12T18:21:01+00:00; "
+        "Datenstichtag: 2026-12-10; Einheit: %; Verzögerung: 2 Kalendertage).\n"
+        "2. Thesen-Update\n"
+    )
+
+    normalized = normalize_market_first_report_structure(report)
+
+    assert "Marktregime: Anhaltend robuste Energiepreise" in normalized
+    assert "Zinsen/Renditen:" in normalized
+    assert "Indizes/Marktbreite:" in normalized

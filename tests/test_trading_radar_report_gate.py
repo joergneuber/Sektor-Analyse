@@ -2400,3 +2400,19 @@ Keine.
 """
     findings = gate.validate_executive_market_metric_consistency(text)
     assert any("Szenario-Indikatoren" in item for item in findings), findings
+
+
+def test_m04_accepts_production_matrix_headings_with_descriptive_parentheticals():
+    text = report_fixture()
+    replacements = (
+        ("Indizes:", "Indizes (absolute Adj-Close-Performance):"),
+        ("Regionen:", "Regionen (absolute Adj-Close-Performance):"),
+        ("Sektoren:", "Sektoren (SPY-relative Verhältnis-RS):"),
+        ("Anlageklassen:", "Anlageklassen (absolute Adj-Close-Performance):"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new, 1)
+
+    errors = gate.validate_report(text)
+
+    assert not any(item.startswith("M-04:") for item in errors), errors

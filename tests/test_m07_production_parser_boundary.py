@@ -516,3 +516,58 @@ def test_invalid_thesis_register_is_not_exposed_as_trusted_prompt_context(tmp_pa
     assert context["active_theses"] == []
     assert context["terminal_ids"] == []
     assert context["validation_errors"]
+
+
+def test_m07_canonicalizes_one_latest_us10y_value_after_haupthese_normalization():
+    from trading_radar_neuauswertung import normalize_market_first_report_structure
+    from trading_radar_report_gate import (
+        _US10Y_EXPLICIT_LABEL_RE,
+        _treasury_observation_has_complete_provenance,
+    )
+
+    report = (
+        "1. Trading-Radar\n"
+        "EXECUTIVE ENTSCHEIDUNG\n"
+        "Haupthese: Hohe Nominalzinsen belasten zinsabhängige Sektoren und bleiben "
+        "ein zentraler Risikofaktor.\n"
+        "MAKROPHASE\n"
+        "Stützende Evidenz: US-10J-Rendite (^TNX) bei 4.93% "
+        "(Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-12T18:21:01+00:00; "
+        "Datenstichtag: 2026-12-10; Einheit: %; Verzögerung: 2 Kalendertage).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 4.88% (Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-12-12T18:47:53+00:00; Datenstichtag: 2026-12-11; "
+        "Einheit: %; Verzögerung: Tages-Schlusskurs).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\nThese.\n"
+        "3. Ereignisradar\nKeine.\n"
+        "4. Assetklassenvergleich\nRelative-Stärke-Matrix:\n"
+        "- Zinsen / Dollar: Restriktiv. Belege: US-10J-Rendite (^TNX) bei 4.93% "
+        "(Quelle: FRED DGS10 (https://api.stlouisfed.org/fred/series/observations); "
+        "Abrufzeit: 2026-12-12T18:21:01+00:00; Datenstichtag: 2026-12-10; "
+        "Einheit: %; Verzögerung: 2 Kalendertage).\n"
+        "5. Technische Kandidaten\nKeine.\n"
+    )
+    macro = (
+        "US 10Y Treasury: 4.93 | Datenstand=2026-12-10 | STATUS=REAL "
+        "| SOURCE=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations) "
+        "| SERIES_ID=DGS10 | INSTRUMENT=US10Y_NOMINAL "
+        "| RETRIEVED_AT=2026-12-12T18:21:01+00:00 | DELAY_DAYS=2 | UNIT=%"
+    )
+
+    normalized = normalize_market_first_report_structure(report)
+    result = production._trading_radar_treasury_provenienz_ergänzen(
+        normalized, macro
+    )
+
+    observations = [
+        line for line in result.splitlines()
+        if _US10Y_EXPLICIT_LABEL_RE.search(line)
+    ]
+    assert len(observations) == 1, observations
+    assert observations[0].startswith("Zinsen/Renditen:")
+    assert "4.88%" in observations[0]
+    assert "2026-12-11" in observations[0]
+    assert _treasury_observation_has_complete_provenance(observations[0])
+    assert "4.93%" not in result
+    assert "FRED DGS10" not in result
