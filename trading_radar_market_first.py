@@ -2300,8 +2300,8 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     matrix_block = "\n".join(matrix_lines) + "\n"
 
     # Idempotent replacement is bounded to the explicit snapshot markers.
-    # Migrate the legacy unmarked block once, stopping before Basisszenario so
-    # all three scenario blocks remain outside the deletion range.
+    # The historical Basisszenario boundary is recognized only to avoid
+    # consuming adjacent legacy content; it is not copied or used for insertion.
     marked_snapshot_pattern = re.compile(
         r"(?ms)^[ \t]*" + re.escape(snapshot_start)
         + r"\r?\n.*?^[ \t]*" + re.escape(snapshot_end)
@@ -2312,6 +2312,9 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         r"(?ims)\n[ \t]*\*\*Live-Marktbelege "
         r"\(Yahoo Finance; Schlusskurse, keine Prognose\):\*\*"
         r".*?(?=\n[ \t]*(?:[-*•]\s*)?Basisszenario\s*:"
+        r"|\n[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$"
+        r"|\n[ \t]*(?:#{1,6}[ \t]*)?GESAMTMARKT[ \t]*/[ \t]*MARKTREGIME\b[^\r\n]*$"
+        r"|\n[ \t]*(?:[-*•]\s*)?(?:\*\*|__)?(?:Indizes/Marktbreite|Zinsen/Renditen|Dollar/Liquidität/Volatilität|Marktregime|Marktregime-Datenstichtag|Hauptaussage|Hauptthese|Haupthese|Datenstand UTC)(?:\*\*|__)?[ \t]*:"
         r"|\n[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*Thesen-Update\b[^\r\n]*$)"
     )
     report_text = legacy_snapshot_pattern.sub("", report_text, count=1)
@@ -2323,13 +2326,9 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     section_two = re.search(section_two_heading, report_text, re.I | re.M)
     if not section_two:
         return report_text, ["Markt-Snapshot vorhanden, aber Abschnitt 2 für Einfügung nicht auffindbar"]
-    # Keep the snapshot in section 1, immediately before the scenario block
-    # when present; otherwise fall back to the section-2 boundary.
-    scenario_heading = re.search(
-        r"(?im)^[ \t]*(?:[-*•]\s*)?Basisszenario\s*:",
-        report_text[:section_two.start()],
-    )
-    insertion = scenario_heading or section_two
+    # A legacy Basisszenario line may delimit historical input, but it is never
+    # an insertion anchor: new snapshots are attached to the section boundary.
+    insertion = section_two
     report_text = report_text[:insertion.start()] + block + "\n" + report_text[insertion.start():]
     section4 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4[ \t]*[.·][ \t]*Assetklassenvergleich[^\r\n]*$", report_text)
     section5 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten[^\r\n]*$", report_text)

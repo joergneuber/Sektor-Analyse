@@ -1,4 +1,9 @@
-"""Deterministic scenario construction from measured market indicators."""
+"""Legacy-only deterministic three-scenario generator.
+
+Retained for historical fixture and regression compatibility. This module is
+not imported or called by the active Trading Radar production path; current
+reports use the exclusive Five-Phase contract.
+"""
 from __future__ import annotations
 
 import datetime

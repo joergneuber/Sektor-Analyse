@@ -307,7 +307,12 @@ def _evaluate_scenario_entry(entry: str, indicators: str) -> _ScenarioEvaluation
 
 
 def validate_scenario_condition_consistency(text: str) -> list[str]:
-    """Fail closed unless every declared scenario condition is fully understood."""
+    """INACTIVE LEGACY TEST HELPER for archived three-scenario examples only.
+
+    This function is deliberately not called by validate_report() or any active
+    production path. The current report contract is enforced by
+    validate_macro_phase_block(); do not reactivate this M-09 scenario logic.
+    """
     executive = _section_body(text, 1, SECTION_NAMES[0])
     labels = (
         ("Basisszenario", r"Basisszenario"),

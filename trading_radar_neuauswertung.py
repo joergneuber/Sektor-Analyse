@@ -731,12 +731,160 @@ def _collapse_exact_thesis_identity_echoes(report: str) -> str:
     return text[:body_start] + new_body + text[body_end:]
 
 
+_LEGACY_SCENARIO_FIELD_RE = re.compile(
+    r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*|__)?"
+    r"(?:Basisszenario|Positives Alternativszenario|Negatives Alternativszenario)"
+    r"(?:\*\*|__)?[ \t]*:"
+)
+_LEGACY_SCENARIO_DEFINITION_RE = re.compile(
+    r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*|__)?"
+    r"Szenarien-Definition(?:\*\*|__)?[ \t]*:?"
+)
+
+
+def _remove_legacy_scenario_artifacts(section_body: str) -> str:
+    """Remove explicitly structured three-scenario artifacts from a current report.
+
+    Callers must first establish that this is a report containing a MAKROPHASE
+    block. Historical prose and unlabelled narrative mentions are deliberately
+    preserved; only labelled legacy fields and the dedicated definition block
+    are removed.
+    """
+    lines = str(section_body or "").splitlines(keepends=True)
+    kept: list[str] = []
+    mode: str | None = None
+    artifact_indent = 0
+    macro_seen = False
+    pending_field_blanks: list[str] = []
+    keep_labels = {
+        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE", "Status",
+        "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+    }
+    pre_macro_boundary_labels = {
+        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
+        "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+    }
+    definition_boundary_labels = {
+        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
+        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+    }
+    legacy_scenario_subfield_re = re.compile(
+        r"(?i)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?"
+        r"(?:Eintrittsbedingung|Bestätigungstrigger|Invalidierungstrigger|"
+        r"Zeithorizont|Indikatoren|Aktuelle Indikatoren|Datenlücke|Datenluecke|"
+        r"Konsequenz|Gegenbelege)(?:\*\*|__)?[ \t]*:"
+    )
+    legacy_scenario_status_re = re.compile(
+        r"(?i)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?Status(?:\*\*|__)?[ \t]*:\s*"
+        r"(?:ERFÜLLT|NICHT ERFÜLLT|NICHT ABLEITBAR|TRIGGER AUSGELÖST)\b"
+    )
+    keep_label_re = re.compile(
+        r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*|__)?([^:\r\n]{2,80}?)(?:\*\*|__)?[ \t]*:"
+    )
+    section_heading_re = re.compile(r"^[ \t]*(?:#{1,6}[ \t]*)?[2-8][.)·][ \t]+")
+    macro_heading_re = re.compile(r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$")
+    market_regime_heading_re = re.compile(
+        r"(?i)^[ \t]*(?:#{1,6}[ \t]*)?GESAMTMARKT[ \t]*/[ \t]*MARKTREGIME\b[^\r\n]*$"
+    )
+
+    for line in lines:
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" \t"))
+
+        if mode == "field":
+            if not stripped:
+                pending_field_blanks.append(line)
+                continue
+            if _LEGACY_SCENARIO_DEFINITION_RE.match(line):
+                pending_field_blanks.clear()
+                mode = "definition"
+                artifact_indent = indent
+                continue
+            label_match = keep_label_re.match(line)
+            label = label_match.group(1).strip() if label_match else ""
+            boundary_labels = keep_labels if macro_seen else pre_macro_boundary_labels
+            is_legacy_status = bool(legacy_scenario_status_re.match(line))
+            is_boundary = (
+                section_heading_re.match(line)
+                or macro_heading_re.match(line)
+                or (label in boundary_labels and indent <= artifact_indent and not is_legacy_status)
+            )
+            is_legacy_subfield = (
+                legacy_scenario_subfield_re.match(line)
+                or is_legacy_status
+            )
+            if is_boundary:
+                kept.extend(pending_field_blanks)
+                pending_field_blanks.clear()
+                mode = None
+            elif _LEGACY_SCENARIO_FIELD_RE.match(line) or is_legacy_subfield:
+                pending_field_blanks.clear()
+                continue
+            elif pending_field_blanks:
+                # An unlabelled paragraph after a blank separator is narrative,
+                # not part of the labelled legacy field; preserve it verbatim.
+                kept.extend(pending_field_blanks)
+                pending_field_blanks.clear()
+                mode = None
+            else:
+                # Wrapped continuation lines without a paragraph break belong
+                # to the immediately preceding labelled legacy field.
+                continue
+
+        elif mode == "definition":
+            if not stripped:
+                kept.append(line)
+                continue
+            label_match = keep_label_re.match(line)
+            label = label_match.group(1).strip() if label_match else ""
+            is_legacy_status = bool(legacy_scenario_status_re.match(line))
+            is_boundary = (
+                section_heading_re.match(line)
+                or macro_heading_re.match(line)
+                or market_regime_heading_re.match(line)
+                or (label in definition_boundary_labels and indent <= artifact_indent and not is_legacy_status)
+            )
+            if is_boundary:
+                mode = None
+            else:
+                # A dedicated Szenarien-Definition heading owns the entire
+                # following block up to the next canonical report boundary.
+                continue
+
+        if macro_heading_re.match(line):
+            macro_seen = True
+        if _LEGACY_SCENARIO_DEFINITION_RE.match(line):
+            mode = "definition"
+            artifact_indent = indent
+            continue
+        if _LEGACY_SCENARIO_FIELD_RE.match(line):
+            mode = "field"
+            artifact_indent = indent
+            pending_field_blanks.clear()
+            continue
+        kept.append(line)
+
+    if pending_field_blanks:
+        kept.extend(pending_field_blanks)
+    return "".join(kept)
+
+
 def normalize_market_first_report_structure(report: str) -> str:
     """Add explicit labels only when the report already contains the supporting evidence.
 
     This is a deterministic presentation repair, not a source of new market data.
-    It also expands an explicit zero-candidate statement into the required four
-    empty groups; it never reclassifies or discards a candidate record.
+    In a report with MAKROPHASE, explicitly labelled legacy scenario fields and
+    their definition block are removed; historical reports without that block
+    are not rewritten at the scenario-field level. It also expands an explicit
+    zero-candidate statement into the required four empty groups; it never
+    reclassifies or discards a candidate record.
     """
     text = _collapse_exact_thesis_identity_echoes(str(report or ""))
 
@@ -851,6 +999,15 @@ def normalize_market_first_report_structure(report: str) -> str:
     )
     if section1:
         body = section1.group(1)
+        if re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", body):
+            cleaned_body = _remove_legacy_scenario_artifacts(body)
+            if cleaned_body != body:
+                text = text[:section1.start(1)] + cleaned_body + text[section1.end(1):]
+                section1 = re.search(
+                    r"(?ims)^[ \t]*(?:#{1,6}\s*)?1\s*[·.]\s*Trading-Radar[^\r\n]*\r?\n"
+                    r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?2\s*[·.]\s*Thesen-Update\b)", text,
+                )
+                body = section1.group(1) if section1 else cleaned_body
         snapshot_lines = []
         for line in body.splitlines():
             if re.search(r"(?i)Index (?:S&P 500|Nasdaq Composite|Russell 2000)|Volatilität VIX|Dollar-Proxy DXY|US-10J-Rendite|Marktbreite-Proxy|Anleihe-ETF TLT", line):
@@ -902,21 +1059,6 @@ def normalize_market_first_report_structure(report: str) -> str:
                 main.strip(),
             ):
                 generated["Marktregime"] = main[:900]
-                has_macro_phase = bool(re.search(
-                    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", body
-                ))
-                if not has_macro_phase:
-                    # Backward compatibility for historical reports only. New
-                    # five-phase reports must never receive a synthetic baseline.
-                    scenario_match = re.search(
-                        r"(?i)(?:stattdessen dominiert|Basisszenario[: ]+)(.+?)(?:\.|$)", main
-                    )
-                    scenario = scenario_match.group(1).strip() if scenario_match else main.strip()
-                    if len(scenario) >= 15 and not re.fullmatch(
-                        r"(?i)(?:NICHT VERFÜGBAR|NICHT BELEGT|FEHLT|UNBEKANNT|UNKLAR|TBD|TBA|N/?A|[-—])",
-                        scenario,
-                    ):
-                        generated["Basisszenario"] = scenario[:700]
             missing = [
                 f"{label}: {value}" for label, value in generated.items()
                 if not re.search(
@@ -1035,11 +1177,21 @@ def normalize_market_first_report_structure(report: str) -> str:
 def validate_macro_phase_block(section: str) -> list[str]:
     """Validate the canonical five-phase block without deriving a phase or gate."""
     text = str(section or "")
+    errors: list[str] = []
+    legacy_labels = ("Basisszenario", "Positives Alternativszenario", "Negatives Alternativszenario")
+    for label in legacy_labels:
+        if re.search(
+            rf"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)*(?:\*\*|__)?{re.escape(label)}(?:\*\*|__)?[ \t]*:",
+            text,
+        ):
+            errors.append(f"MAKROPHASE: veraltetes Makro-Szenariofeld '{label}' ist unzulässig")
+    if re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*|__)?Szenarien-Definition(?:\*\*|__)?[ \t]*:?[ \t]*[^\r\n]*$", text):
+        errors.append("MAKROPHASE: Legacy-Block 'Szenarien-Definition' ist unzulässig")
     headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", text))
     if not headings:
-        return ["MAKROPHASE: kanonischer Block fehlt"]
+        return errors + ["MAKROPHASE: kanonischer Block fehlt"]
     if len(headings) != 1:
-        return [f"MAKROPHASE: Block muss genau einmal vorkommen (gefunden: {len(headings)})"]
+        return errors + [f"MAKROPHASE: Block muss genau einmal vorkommen (gefunden: {len(headings)})"]
     start = headings[0].end()
     next_heading = re.search(r"(?im)^[ \t]*#{1,6}[ \t]+", text[start:])
     block = text[start:start + next_heading.start()] if next_heading else text[start:]
@@ -1049,7 +1201,6 @@ def validate_macro_phase_block(section: str) -> list[str]:
     )
     values: dict[str, str] = {}
     field_positions: dict[str, int] = {}
-    errors: list[str] = []
     for label in labels:
         matches = list(re.finditer(
             rf"(?im)^[ \t]*(?:[-*•][ \t]*)*(?:\*\*|__)?{re.escape(label)}(?:\*\*|__)?[ \t]*:[ \t]*([^\r\n]*)$",
@@ -1094,10 +1245,6 @@ def validate_macro_phase_block(section: str) -> list[str]:
     if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
 
-    legacy_labels = ("Basisszenario", "Positives Alternativszenario", "Negatives Alternativszenario")
-    for label in legacy_labels:
-        if re.search(rf"(?im)^[ \t]*(?:[-*•][ \t]*)*{re.escape(label)}[ \t]*:", text):
-            errors.append(f"MAKROPHASE: veraltetes Makro-Szenariofeld '{label}' ist unzulässig")
     return errors
 
 
@@ -1186,17 +1333,13 @@ def audit_market_first_content(report: str) -> list[str]:
     if not market:
         errors.append("MARKT-FIRST: Marktregime-Abschnitt fehlt")
     else:
-        has_macro_phase = bool(re.search(
-            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", market
-        ))
-        if has_macro_phase:
-            errors.extend(validate_macro_phase_block(market))
+        errors.extend(validate_macro_phase_block(market))
         groups = (
             "Indizes/Marktbreite",
             "Zinsen/Renditen",
             "Dollar/Liquidität/Volatilität",
             "Marktregime",
-        ) + (() if has_macro_phase else ("Basisszenario",))
+        )
         unavailable = re.compile(
             r"(?i)(?:^|[;,. ]+)("
             r"NICHT VERFÜGBAR(?:\s*\([^)]*\))?|NICHT BELEGT|FEHLT|UNBEKANNT|"
@@ -1244,21 +1387,6 @@ def audit_market_first_content(report: str) -> list[str]:
                 )
                 or bool(generic_only.fullmatch((value or "").strip()))
             )
-            if label == "Basisszenario" and value:
-                narrative = re.split(r"(?i)\bEintrittsbedingung\s*:", value, maxsplit=1)[0].strip()
-                has_scenario_logic = all(re.search(
-                    rf"(?i)\b{field}\s*:", value
-                ) for field in ("Eintrittsbedingung", "Bestätigungstrigger", "Invalidierungstrigger"))
-                substantive_narrative = bool(
-                    len(narrative) >= 15
-                    and not is_placeholder_value(narrative)
-                    and not generic_only.fullmatch(narrative)
-                )
-                if substantive_narrative and has_scenario_logic:
-                    # Missing XLV/XLE or a missing common cutoff may correctly
-                    # leave the scenario NICHT ABLEITBAR. That data gap must not
-                    # erase the existence of an explicit, conditional baseline.
-                    invalid = False
             if label == "Indizes/Marktbreite" and value:
                 invalid = invalid or not re.search(r"[-+]?\d+(?:[.,]\d+)?", value)
             elif label == "Zinsen/Renditen" and value:
@@ -1765,8 +1893,10 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     """Build the required thesis JSON from explicit report fields when Gemini omits it.
 
     No thesis is invented: all mandatory values must be present in the report's
-    executive and thesis-update sections. A missing prior register is handled
-    separately by the persistence layer as BASELINE_MISSING.
+    executive and thesis-update sections. Legacy positive/negative scenario
+    outlooks are never used to synthesize the canonical thesis Alternative.
+    A missing prior register is handled separately by the persistence layer as
+    BASELINE_MISSING.
     """
     import json
     text = str(report or "")
@@ -1939,14 +2069,6 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
                 if isinstance(generic_theses, list) and all(
                     isinstance(item, dict) for item in generic_theses
                 ):
-                    positive = one(
-                        r"^\s*Positives Alternativszenario\s*:\s*([^\r\n]+)",
-                        executive,
-                    )
-                    negative = one(
-                        r"^\s*Negatives Alternativszenario\s*:\s*([^\r\n]+)",
-                        executive,
-                    )
                     thesis_markers = list(re.finditer(
                         r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?Thesen-ID(?:\*\*|__)?\s*:\s*([^\r\n]+)",
                         body,
@@ -1976,13 +2098,6 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
                             )
                             if alternative_match:
                                 thesis_item["alternative"] = alternative_match.group(1).strip()
-                            elif len(generic_theses) == 1 and positive and negative and not re.search(
-                                r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
-                            ):
-                                thesis_item["alternative"] = (
-                                    "Positives Alternativszenario: " + positive
-                                    + " | Negatives Alternativszenario: " + negative
-                                )
                             else:
                                 recovered = False
                                 break
@@ -2054,18 +2169,6 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
                 if alternative_match:
                     thesis_item["alternative"] = alternative_match.group(1).strip()
                     changed = True
-                elif len(theses) == 1 and not re.search(
-                    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
-                ):
-                    # Backward-compatible fallback for older one-thesis reports.
-                    positive = one(r"^\s*Positives Alternativszenario\s*:\s*([^\r\n]+)", executive)
-                    negative = one(r"^\s*Negatives Alternativszenario\s*:\s*([^\r\n]+)", executive)
-                    if positive and negative:
-                        thesis_item["alternative"] = (
-                            "Positives Alternativszenario: " + positive +
-                            " | Negatives Alternativszenario: " + negative
-                        )
-                        changed = True
 
         if changed:
             replacement = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(
@@ -2125,15 +2228,7 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     confirmation = one(r"^\s*Bestätigungstrigger\s*:\s*([^\r\n]+)", thesis_section)
     invalidation = one(r"^\s*Invalidierungstrigger\s*:\s*([^\r\n]+)", thesis_section)
     counter = one(r"^\s*Gegenbelege\s*:\s*([^\r\n]+)", thesis_section)
-    positive_alternative = one(r"^\s*Positives Alternativszenario\s*:\s*([^\r\n]+)", executive)
-    negative_alternative = one(r"^\s*Negatives Alternativszenario\s*:\s*([^\r\n]+)", executive)
-    alternative = (
-        "Positives Alternativszenario: " + positive_alternative
-        + " | Negatives Alternativszenario: " + negative_alternative
-        if positive_alternative and negative_alternative and not re.search(
-            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?\s*$", executive
-        ) else ""
-    )
+    alternative = one(r"^\s*(?:[-*•]\s*)?(?:\*\*|__)?Alternative(?:\*\*|__)?\s*:\s*([^\r\n]+)", thesis_section)
 
     def bullet_section(body, start_label, end_label):
         match = re.search(rf"(?ims)^\s*{start_label}\s*:\s*\n?(.*?)(?=^\s*{end_label}\s*:|\Z)", body)
