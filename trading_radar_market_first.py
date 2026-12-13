@@ -11,6 +11,7 @@ import hashlib
 import html
 from pathlib import Path
 import json
+import math
 from typing import Any
 import re
 import unicodedata
@@ -1522,8 +1523,13 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         if values is None:
             return None
         numeric = pd.to_numeric(values, errors="coerce")
+        # A positive infinity is numeric and > 0, but it is not a valid
+        # market observation. Exclude every non-finite/non-positive value
+        # before either the SPY inner join or the ETF-specific SMA50 cohort.
         numeric = numeric[numeric.map(
-            lambda value: bool(pd.notna(value)) and float(value) > 0
+            lambda value: bool(pd.notna(value))
+            and math.isfinite(float(value))
+            and float(value) > 0
         )]
         if numeric.empty:
             return None
