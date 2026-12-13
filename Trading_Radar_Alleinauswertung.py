@@ -421,7 +421,7 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
         executive,
     )
     matrix_match = re.search(
-        r"(?ims)^Relative-Stärke-Matrix\s*\(adjusted close;.*\Z",
+        r"(?ims)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);.*\Z",
         asset,
     )
     if not snapshot_match or not matrix_match:
@@ -464,8 +464,8 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     sector_rows = {}
     row_pattern = re.compile(
         r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
-        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
-        r";\s*3M\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+        r"\s+1M(?:-RS)?\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+        r";\s*3M(?:-RS)?\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
     )
     for match in row_pattern.finditer(matrix):
         sector_rows[match.group("ticker").upper()] = float(match.group("value").replace(",", "."))
@@ -20792,11 +20792,12 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         snapshot,
     )
     breadth_match = re.search(
-        r"(?i)\bSMA50:\s*(?P<above>\d+)\s*/\s*(?P<valid>\d+)\s+von\s+11\s+ETFs\b",
+        r"(?i)\bSMA50:\s*(?P<above>\d+)\s*/\s*(?P<valid>\d+)"
+        r"(?:\s+von\s+11\s+ETFs)?\b",
         snapshot,
     )
     matrix_match = re.search(
-        r"(?ims)^Relative-Stärke-Matrix\s*\(adjusted close;.*\Z",
+        r"(?ims)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);.*\Z",
         asset,
     )
     if not matrix_match:
@@ -20806,8 +20807,8 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     sector_values = {}
     row_pattern = re.compile(
         r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
-        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
-        r";\s*3M\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+        r"\s+1M(?:-RS)?\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+        r";\s*3M(?:-RS)?\s+(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
     )
     for row in row_pattern.finditer(matrix_block):
         sector_values[row.group("ticker").upper()] = {
@@ -20835,6 +20836,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                     r"[0-9]+(?:[.,][0-9]+)?",
                     lambda m: m.group(1) + index_match.group("close"),
                     content,
+                    count=1,
                 )
                 content = re.sub(
                     r"(?i)(3M[- ]Performance(?:\s+von)?\s*)"
@@ -20924,6 +20926,44 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 updated.append(content + ending)
             executive = "".join(updated)
 
+    # Quantitative Marktbreite is a single current metric. Older/model-authored
+    # executive claims can disagree with the deterministic SMA50 snapshot;
+    # collapse every such claim in section 1 to the same snapshot + matrix date.
+    if breadth_match:
+        cutoff = re.search(
+            r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+            matrix_block,
+        )
+        if cutoff:
+            canonical_breadth = (
+                "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag "
+                f"{cutoff.group(1)}): {breadth_match.group('above')}/"
+                f"{breadth_match.group('valid')} gültige Sektor-ETFs über ihrem eigenen SMA50; "
+                f"Coverage {breadth_match.group('valid')}/11"
+            )
+            breadth_claim = re.compile(
+                r"(?i)Quantitative Marktbreite(?:\s*\([^)]*\))?\s*:\s*[^;\r\n]*"
+                r"(?:;\s*Coverage\s+\d+\s*/\s*\d+(?:\s*\([^)]*\))?)?"
+            )
+            updated = []
+            inserted = False
+            for original in executive.splitlines(keepends=True):
+                content = original.rstrip("\r\n")
+                ending = original[len(content):]
+
+                def replace_breadth(_match):
+                    nonlocal inserted
+                    if inserted:
+                        return ""
+                    inserted = True
+                    return canonical_breadth
+
+                content = breadth_claim.sub(replace_breadth, content)
+                content = re.sub(r";\s*;", ";", content)
+                content = re.sub(r";\s*(?=[.;]|$)", "", content)
+                updated.append(content + ending)
+            executive = "".join(updated)
+
     # Rebuild section 1 into the original report without disturbing other sections.
     section1_match = re.search(
         r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
@@ -20946,7 +20986,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     )
     if section4_match and canonical_summaries:
         body = section4_match.group("body")
-        matrix_start = re.search(r"(?im)^Relative-Stärke-Matrix\s*\(adjusted close;", body)
+        matrix_start = re.search(
+            r"(?im)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);", body
+        )
         if matrix_start:
             prefix = body[:matrix_start.start()]
             suffix = body[matrix_start.start():]
@@ -23598,7 +23640,20 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
     # This includes the live ^TNX close added by the market snapshot and allows
     # a later idempotent pass to retain a previously selected FRED record even
     # when the original macro file is no longer passed to this function.
+    in_live_market_snapshot = False
     for candidate_line in output:
+        if re.search(
+            r"(?i)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->",
+            candidate_line,
+        ):
+            in_live_market_snapshot = True
+            continue
+        if re.search(
+            r"(?i)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+            candidate_line,
+        ):
+            in_live_market_snapshot = False
+            continue
         for match in production_us10y_matches(candidate_line):
             annotation = _local_parenthesized_annotation(candidate_line, match.end())
             if not annotation:
@@ -23608,6 +23663,7 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                 match.group("value").replace(",", "."), metadata
             )
             if candidate:
+                candidate["live_snapshot"] = in_live_market_snapshot
                 canonical_candidates.append(candidate)
 
         # A previous production pass may have put a complete FRED record in a
@@ -23638,6 +23694,27 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                         )
                         if candidate:
                             canonical_candidates.append(candidate)
+
+    # The deterministic Yahoo ^TNX snapshot is the authoritative live close.
+    # Model-authored Yahoo aliases outside that snapshot are not independent
+    # live observations, even if they claim a later data date; they must not
+    # displace the value fetched by the deterministic snapshot producer.
+    live_snapshot_yahoo = [
+        item for item in canonical_candidates
+        if item.get("live_snapshot") and item.get("kind") == "YAHOO"
+    ]
+    if live_snapshot_yahoo:
+        snapshot_authority = max(
+            live_snapshot_yahoo,
+            key=lambda item: (item["date"], str(item["metadata"].get("Abrufzeit") or "")),
+        )
+        canonical_candidates = [
+            item for item in canonical_candidates
+            if (
+                item.get("kind") != "YAHOO"
+                or item.get("live_snapshot")
+            )
+        ]
 
     # Collapse duplicate observations. A lower-precision rendering within
     # half of its displayed unit is treated as the same source observation;
@@ -23783,6 +23860,26 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             r"MEHRERE_WERTE_NICHT_EINDEUTIG_ZUORDENBAR"
         )
         output = [resolved_treasury_marker.sub("", line) for line in output]
+        # Delta/register shorthand is not a second source observation. Once a
+        # canonical measurement is selected, remove any bare numeric
+        # US10Y_NOMINAL echo from the readable report; alternate source values
+        # remain available in the internal macro/run evidence.
+        first_section_end = next(
+            (
+                index for index, line in enumerate(output)
+                if re.match(
+                    r"(?i)^\s*(?:#{1,6}\s*)?2[.)·]\s*Thesen-Update\b",
+                    line,
+                )
+            ),
+            len(output),
+        )
+        for index in range(first_section_end):
+            output[index] = re.sub(
+                r"(?i)\bUS10Y_NOMINAL\s+[+-]?\d+(?:[,.]\d+)?\s*%",
+                "US10Y_NOMINAL: siehe quellengebundene Einzelbeobachtung unter Zinsen/Renditen",
+                output[index],
+            )
 
         rates_index = next(
             (

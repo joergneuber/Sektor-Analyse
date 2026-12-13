@@ -1060,9 +1060,15 @@ def _berechne_risiko_crv1_fail_closed(entry, stop, tp1):
         return None, None
     if not all(np.isfinite(value) for value in (entry_value, stop_value, tp1_value)):
         return None, None
+    # CRV1 must be reproducible from the two-decimal prices that are
+    # published in Setups.csv and the report. Entry is rounded with Python
+    # round() in the exported row; Stop/TP1 use pandas/numpy round(2).
+    entry_value = float(round(entry_value, 2))
+    stop_value = float(np.round(stop_value, 2))
+    tp1_value = float(np.round(tp1_value, 2))
     if entry_value <= 0:
         return None, None
-    risiko = entry_value - stop_value
+    risiko = float(np.round(entry_value - stop_value, 2))
     if not np.isfinite(risiko) or risiko <= 0:
         return None, None
     crv1 = (tp1_value - entry_value) / risiko
@@ -3721,7 +3727,9 @@ def analyze_a_setup(ticker, sektor, spy_close=None, data=None, collect_hebeltrad
         # TREND FOLGE: Nur CRV1 ist ein Entry-Filter.
         # CRV2 wird bewusst NICHT mehr beim Einstieg verlangt: TP2 entsteht
         # später dynamisch aus bestätigter Marktstruktur im Positions-Tracker.
-        chance1_perc = round(((tp1 - entry) / entry) * 100, 2)
+        entry_export = round(entry, 2)
+        tp1_export = float(np.round(tp1, 2))
+        chance1_perc = round(((tp1_export - entry_export) / entry_export) * 100, 2)
         crv2 = None
         chance2_perc = None
         if crv1 < 1.0:
@@ -3729,7 +3737,7 @@ def analyze_a_setup(ticker, sektor, spy_close=None, data=None, collect_hebeltrad
             funnel_zaehle("crv_unter_1")
             funnel_beinahe(ticker, "CRV1-Filter",
                            f"Kurs={entry:.2f} | TP1={tp1:.2f} | Chance1={chance1_perc:.2f}% | "
-                           f"CRV1={crv1} | Stop={stop:.2f} | Risiko={risiko/entry*100:.2f}%",
+                           f"CRV1={crv1} | Stop={stop:.2f} | Risiko={risiko/entry_export*100:.2f}%",
                            crv_sortier=crv1, name=firma_name)
             return None
 
@@ -3739,7 +3747,7 @@ def analyze_a_setup(ticker, sektor, spy_close=None, data=None, collect_hebeltrad
         # statisches Ziel in die neue Trendfolge-Position übernommen werden.
         tp2 = None
         
-        risk_perc = round(((entry - stop) / entry) * 100, 2)
+        risk_perc = round((risiko / round(entry, 2)) * 100, 2)
         last_row = data.iloc[-1]
 
         # Plausibilitäts-Check
@@ -4087,7 +4095,9 @@ def analyze_a_setup_eu(ticker, sektor, eu_bench_close=None, data=None, collect_h
 
         # TREND FOLGE: Nur CRV1 ist ein Entry-Filter.
         # CRV2 entsteht später dynamisch und ist beim Einstieg nicht erforderlich.
-        chance1_perc = round(((tp1 - entry) / entry) * 100, 2)
+        entry_export = round(entry, 2)
+        tp1_export = float(np.round(tp1, 2))
+        chance1_perc = round(((tp1_export - entry_export) / entry_export) * 100, 2)
         crv2 = None
         chance2_perc = None
         if crv1 < 1.0:
@@ -4095,12 +4105,12 @@ def analyze_a_setup_eu(ticker, sektor, eu_bench_close=None, data=None, collect_h
             funnel_zaehle("crv_unter_1")
             funnel_beinahe(ticker, "CRV1-Filter",
                            f"Kurs={entry:.2f} | TP1={tp1:.2f} | Chance1={chance1_perc:.2f}% | "
-                           f"CRV1={crv1} | Stop={stop:.2f} | Risiko={risiko/entry*100:.2f}%",
+                           f"CRV1={crv1} | Stop={stop:.2f} | Risiko={risiko/entry_export*100:.2f}%",
                            crv_sortier=crv1, name=firma_name)
             return None
         tp2 = None
 
-        risk_perc = round(((entry - stop) / entry) * 100, 2)
+        risk_perc = round((risiko / round(entry, 2)) * 100, 2)
         last_row = data.iloc[-1]
 
         if last_row['EMA20'] > (last_row['Close'] * 2):
