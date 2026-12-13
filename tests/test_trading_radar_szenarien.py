@@ -1,3 +1,8 @@
+"""Legacy-only regression tests for the retained, inactive scenario module.
+
+These tests do not define the current production report contract.
+"""
+
 from trading_radar_report_gate import validate_scenario_condition_consistency
 from trading_radar_szenarien import trading_radar_szenarien_ergänzen
 

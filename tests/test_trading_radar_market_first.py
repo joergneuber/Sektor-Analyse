@@ -3,6 +3,19 @@ import json
 import pytest
 from trading_radar_market_first import normalize_event, deduplicate_events, classify_ohlcv_row, summarize_ohlcv_status
 
+def _phase9_macro_block_text():
+    return """### MAKROPHASE
+Status: EINDEUTIG
+Phase: Mittlerer Zyklus
+Übergang nach:
+Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.
+Stützende Evidenz: S&P 500 und Marktbreite am gemeinsamen Datenstichtag.
+Gegenbelege: Erhöhte Realzinsen begrenzen die Sicherheit.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+"""
+
+
 
 def test_event_missing_time_timezone_marked_once_and_not_verified():
     event = normalize_event({"name": "FOMC", "date": "2026-10-28", "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
@@ -333,6 +346,52 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     assert "Marktbreite-Proxy: 11/11" in result
 
 
+
+
+def test_legacy_unmarked_snapshot_without_basisszenario_preserves_following_five_phase_block():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY"]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    data = pd.DataFrame({col: [100 + i * 0.2 for i in range(len(index))] for col in columns}, index=index)
+    for symbol in symbols:
+        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
+
+    report = (
+        "### 1. Trading-Radar\n"
+        "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
+        "- Alter Snapshot-Wert, der ersetzt werden muss.\n"
+        "Indizes/Marktbreite: 8/11.\n"
+        "### MAKROPHASE\n"
+        "Status: GEMISCHT\n"
+        "Phase: \n"
+        "Übergang nach: \n"
+        "Kurzbegründung: widersprüchliche Evidenz.\n"
+        "Stützende Evidenz: Quelle A.\n"
+        "Gegenbelege: Quelle B.\n"
+        "Datenlücken und Revisionen: Keine.\n"
+        "Makro-Gate: GESPERRT\n"
+        "### 2. Thesen-Update\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda requested: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert findings == []
+    assert "Alter Snapshot-Wert" not in result
+    assert "Indizes/Marktbreite: 8/11;" in result
+    assert "### MAKROPHASE" in result
+    assert "Status: GEMISCHT" in result
+    assert "Kurzbegründung: widersprüchliche Evidenz." in result
+    assert "Gegenbelege: Quelle B." in result
+    assert "Makro-Gate: GESPERRT" in result
+    assert result.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert "Basisszenario:" not in result
+
+
 def test_live_market_snapshot_populates_canonical_m02_fields_from_real_snapshot():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
@@ -429,13 +488,12 @@ Daten."""
 def test_market_first_audit_accepts_compact_risk_regime_with_numeric_market_evidence():
     from trading_radar_neuauswertung import audit_market_first_content
 
-    report = """1 · Trading-Radar
+    report = f"""1 · Trading-Radar
 Marktregime: risk-on.
 Indizes/Marktbreite: S&P 500 breadth 7/11 sectors above their 50-day averages.
 Zinsen/Renditen: US 10Y Treasury yield 4.2%.
 Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4.
-Basisszenario: selective risk-on with narrow breadth.
-2 · Thesen-Update
+{_phase9_macro_block_text()}2 · Thesen-Update
 Thesen-Name: T-01
 Gegenbelege: breadth remains narrow across several sectors.
 Alternative: sideways market if yields rise further.
@@ -534,13 +592,12 @@ Daten."""
 
 def test_market_first_audit_accepts_structurally_complete_thesis_and_candidate():
     from trading_radar_neuauswertung import audit_market_first_content
-    report = """1 · Trading-Radar
+    report = f"""1 · Trading-Radar
 Marktregime: risk-on.
 Indizes/Marktbreite: S&P 500 breadth improves.
 Zinsen/Renditen: US 10Y Treasury yield 4.2% remains stable.
 Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4, both below prior readings.
-Basisszenario: selective risk-on.
-2 · Thesen-Update
+{_phase9_macro_block_text()}2 · Thesen-Update
 Thesen-Name: T-01
 Gegenbelege: breadth remains narrow.
 Alternative: sideways market if yields rise.
@@ -571,13 +628,12 @@ Daten."""
 
 def test_market_first_audit_accepts_four_explicitly_empty_candidate_groups():
     from trading_radar_neuauswertung import audit_market_first_content
-    report = """1 · Trading-Radar
+    report = f"""1 · Trading-Radar
 Marktregime: risk-on.
 Indizes/Marktbreite: S&P 500 breadth improves.
 Zinsen/Renditen: US 10Y Treasury yield 4.2% remains stable.
 Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4, both below prior readings.
-Basisszenario: selective risk-on.
-2 · Thesen-Update
+{_phase9_macro_block_text()}2 · Thesen-Update
 Thesen-Name: T-01
 Gegenbelege: breadth remains narrow.
 Alternative: sideways market if yields rise.
@@ -679,13 +735,12 @@ Daten."""
 
 def test_market_first_audit_accepts_markdown_group_headings_with_empty_markers():
     from trading_radar_neuauswertung import audit_market_first_content
-    report = """1 · Trading-Radar
+    report = f"""1 · Trading-Radar
 Marktregime: risk-on.
 Indizes/Marktbreite: S&P 500 breadth improves.
 Zinsen/Renditen: US 10Y Treasury yield 4.2% remains stable.
 Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4, both below prior readings.
-Basisszenario: selective risk-on.
-2 · Thesen-Update
+{_phase9_macro_block_text()}2 · Thesen-Update
 Thesen-Name: T-01
 Gegenbelege: breadth remains narrow.
 Alternative: sideways market if yields rise.
@@ -749,13 +804,12 @@ Daten."""
 
 def test_market_first_audit_handles_optional_rejected_group_consistently():
     from trading_radar_neuauswertung import audit_market_first_content
-    report = """1 · Trading-Radar
+    report = f"""1 · Trading-Radar
 Marktregime: risk-on.
 Indizes/Marktbreite: S&P 500 breadth improves.
 Zinsen/Renditen: US 10Y Treasury yield 4.2% remains stable.
 Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4, both below prior readings.
-Basisszenario: selective risk-on.
-2 · Thesen-Update
+{_phase9_macro_block_text()}2 · Thesen-Update
 Thesen-Name: T-01
 Gegenbelege: breadth remains narrow.
 Alternative: sideways market if yields rise.
@@ -2370,7 +2424,7 @@ def test_live_snapshot_replaces_only_attached_vix_dxy_values_and_preserves_neigh
     assert second_risk_line == risk_line
 
 
-def test_live_snapshot_repetition_preserves_all_scenarios_and_eight_sections():
+def test_live_snapshot_ignores_legacy_insertion_anchor_and_normalizer_removes_old_blocks():
     import pandas as pd
     import re
     from trading_radar_market_first import append_live_market_snapshot
@@ -2397,7 +2451,16 @@ def test_live_snapshot_repetition_preserves_all_scenarios_and_eight_sections():
         "- Altbestand, darf bei der Migration ersetzt werden.\n"
         "Basisszenario: BASISSZENARIO_DAUERHAFT_ERHALTEN.\n"
         "Positives Alternativszenario: POSITIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n"
-        "Negatives Alternativszenario: NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n\n"
+        "Negatives Alternativszenario: NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n"
+        "MAKROPHASE\n"
+        "Status: EINDEUTIG\n"
+        "Phase: Mittlerer Zyklus\n"
+        "Übergang nach: \n"
+        "Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.\n"
+        "Stützende Evidenz: S&P 500 und Marktbreite 8/11.\n"
+        "Gegenbelege: Erhöhte Realzinsen.\n"
+        "Datenlücken und Revisionen: Keine bekannten Revisionen.\n"
+        "Makro-Gate: FREIGEGEBEN\n\n"
         "2. Thesen-Update\nThesen-ID: T-1 | Version: 1 | Status: BESTÄTIGT.\n\n"
         "3. Ereignisradar\nKeine relevanten Ereignisse.\n\n"
         "4. Assetklassenvergleich\nRelative-Stärke-Matrix folgt.\n\n"
@@ -2427,6 +2490,15 @@ def test_live_snapshot_repetition_preserves_all_scenarios_and_eight_sections():
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END") == 1
     assert second.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert second.index("NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN") < second.index(
+        "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START"
+    ) < second.index("2. Thesen-Update")
+    from trading_radar_neuauswertung import normalize_market_first_report_structure
+    normalized = normalize_market_first_report_structure(second)
+    for label in ("Basisszenario:", "Positives Alternativszenario:", "Negatives Alternativszenario:"):
+        assert label not in normalized
+    assert "MAKROPHASE" in normalized
+    assert normalized.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
     for number, title in enumerate(
         (
             "Trading-Radar", "Thesen-Update", "Ereignisradar", "Assetklassenvergleich",

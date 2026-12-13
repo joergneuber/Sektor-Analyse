@@ -118,9 +118,9 @@ Portfolio bleibt getrennt von der Marktregimebewertung.
     assert "Zinsen/Renditen:" in normalized
     assert "Dollar/Liquidität/Volatilität:" in normalized
     assert "Marktregime:" in normalized
-    assert "Basisszenario:" in normalized  # historical report without MAKROPHASE keeps legacy normalization
+    assert "Basisszenario:" not in normalized  # no synthetic legacy field without MAKROPHASE
     assert normalized.count("JETZT TECHNISCH PRÜFEN: Keine Kandidaten") == 1
-    assert audit_market_first_content(normalized) == []
+    assert any("MAKROPHASE: kanonischer Block fehlt" in error for error in audit_market_first_content(normalized))
 
 
 def test_reusable_prompt_requires_five_phase_contract_and_stable_active_thesis_ids():
@@ -489,11 +489,15 @@ def _compact_register_fallback_report(*, comparison_status="PASS", include_count
         "Zinsen/Renditen: US 10Y Treasury Rendite 4.92%; Realzins 2.88%.\n"
         "Dollar/Liquidität/Volatilität: VIX 26.62; Dollarproxy 28.50; Liquidität eng.\n"
         "Marktregime: Restriktives Zinsregime mit selektiver defensiver Rotation.\n"
-        "Basisszenario: Defensive Seitwärtsbewegung mit Abwärtsrisiko bei Tech. "
-        "Eintrittsbedingung: Marktbreite mindestens 5/11. Status: NICHT ABLEITBAR. "
-        "Bestätigungstrigger: Marktbreite und Sektorwerte am gemeinsamen Stichtag messen. "
-        "Invalidierungstrigger: Marktbreite fällt unter 5/11. "
-        "Datenlücke: XLV/XLE 3M-Relative-Stärke fehlt.\n"
+        "MAKROPHASE\n"
+        "Status: EINDEUTIG\n"
+        "Phase: Mittlerer Zyklus\n"
+        "Übergang nach: \n"
+        "Kurzbegründung: Robustes Wachstum bei restriktiven Finanzierungsbedingungen.\n"
+        "Stützende Evidenz: S&P 500 und Marktbreite 5/11 am gemeinsamen Datenstichtag.\n"
+        "Gegenbelege: Schwache Marktbreite begrenzt die Sicherheit.\n"
+        "Datenlücken und Revisionen: Keine bekannten Revisionen.\n"
+        "Makro-Gate: FREIGEGEBEN\n"
         "2. Thesen-Update\n"
         "Thesenregister – kompakte Übersicht:\n"
         "- Thesen-ID: DEF_VERSORGER_2026 | Version 1 | Status NEU | Konfidenz mittel\n"

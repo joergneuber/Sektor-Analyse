@@ -1568,6 +1568,11 @@ def test_m05_rejects_new_id_marked_as_already_confirmed():
     assert any("Neue These T-2 muss mit explizitem Status NEU" in item for item in errors), errors
 
 
+# BEGIN LEGACY-ONLY M-09 TESTS
+# These cases exercise the retained, inactive three-scenario parser/validator
+# for archived examples. They are not the current production report contract.
+# The active Five-Phase contract is covered by the Phase-9 tests below.
+
 def test_scenario_gate_requires_a_valid_common_cutoff_when_explicitly_declared():
     report = report_fixture()
     start = report.index("MAKROPHASE\n")
@@ -1922,6 +1927,9 @@ def test_legacy_scenario_helper_detects_missing_positive_block():
 
 
 
+# END LEGACY-ONLY M-09 TESTS
+
+
 def test_phase4_gate_accepts_valid_canonical_macro_phase_block():
     assert gate.validate_report(report_fixture()) == []
 
@@ -1968,6 +1976,46 @@ def test_phase4_gate_rejects_legacy_scenario_blocks():
         1,
     )
     errors = gate.validate_report(report)
+    assert any("veraltetes Makro-Szenariofeld 'Basisszenario'" in item for item in errors), errors
+
+
+@pytest.mark.parametrize(
+    "legacy_field",
+    ("Basisszenario", "Positives Alternativszenario", "Negatives Alternativszenario"),
+)
+def test_phase9_final_gate_rejects_each_legacy_scenario_field(legacy_field):
+    report = report_fixture().replace(
+        "MAKROPHASE\n",
+        f"{legacy_field}: Legacy-Ausblick\nMAKROPHASE\n",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert any(f"veraltetes Makro-Szenariofeld '{legacy_field}'" in item for item in errors), errors
+
+
+def test_phase9_final_gate_rejects_szenarien_definition_even_with_valid_macro_phase():
+    report = report_fixture().replace(
+        "2. Thesen-Update\n",
+        "Szenarien-Definition:\n"
+        "  - Eintrittsbedingung: Marktbreite >= 7/11.\n"
+        "  - Status: NICHT ERFÜLLT.\n"
+        "2. Thesen-Update\n",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert any("Legacy-Block 'Szenarien-Definition'" in item for item in errors), errors
+
+
+def test_phase9_final_gate_rejects_missing_macro_phase_without_legacy_fallback():
+    report = re.sub(
+        r"(?ms)^MAKROPHASE\n.*?^Makro-Gate: FREIGEGEBEN\n?",
+        "",
+        report_fixture(),
+        count=1,
+    )
+    report = report.replace("2. Thesen-Update\n", "Basisszenario: Legacy-Altbestand.\n2. Thesen-Update\n", 1)
+    errors = gate.validate_report(report)
+    assert any("MAKROPHASE: kanonischer Block fehlt" in item for item in errors), errors
     assert any("veraltetes Makro-Szenariofeld 'Basisszenario'" in item for item in errors), errors
 
 

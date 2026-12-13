@@ -22,6 +22,16 @@ def _production_shaped_report():
 - Anleihe-ETF TLT 1M: +4.55%.
 - Marktbreite-Proxy: 8/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt.
 
+### MAKROPHASE
+Status: EINDEUTIG
+Phase: Mittlerer Zyklus
+Übergang nach:
+Kurzbegründung: Wachstum bleibt robust bei moderatem Preisdruck.
+Stützende Evidenz: S&P 500 und Marktbreite 8/11 am gemeinsamen Stichtag.
+Gegenbelege: Hohe Realzinsen begrenzen die Dynamik.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+
 ### 2. Thesen-Update
 
 *   **Geprüfter Registerstand**: Das vorhandene Register wurde geprüft.
@@ -65,7 +75,6 @@ def test_nested_bold_hauptthese_triggers_deterministic_market_fields():
         "Zinsen/Renditen:",
         "Dollar/Liquidität/Volatilität:",
         "Marktregime:",
-        "Basisszenario:",
     ):
         assert normalized.count(label) == 1
     assert audit_market_first_content(normalized) == []
@@ -77,7 +86,7 @@ def test_market_audit_accepts_same_nested_italic_labels_as_normalizer():
     # must treat this as the same field syntax.
     for label in (
         "Indizes/Marktbreite", "Zinsen/Renditen",
-        "Dollar/Liquidität/Volatilität", "Marktregime", "Basisszenario",
+        "Dollar/Liquidität/Volatilität", "Marktregime",
     ):
         report = report.replace(f"{label}:", f"*   *{label}*:")
     assert audit_market_first_content(report) == []
@@ -137,7 +146,6 @@ def test_market_first_normalization_is_idempotent():
         "Zinsen/Renditen:",
         "Dollar/Liquidität/Volatilität:",
         "Marktregime:",
-        "Basisszenario:",
     ):
         assert twice.count(label) == 1
     assert audit_market_first_content(twice) == []

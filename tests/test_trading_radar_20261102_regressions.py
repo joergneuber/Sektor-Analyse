@@ -126,7 +126,7 @@ Daten geprüft.
     assert not any("Alternative" in item for item in errors), errors
 
 
-def test_existing_thesis_json_gets_alternative_only_from_explicit_report_scenarios():
+def test_existing_thesis_json_never_gets_alternative_from_legacy_report_scenarios():
     payload = {
         "data_cutoff": "2026-11-02T04:25:13+00:00",
         "theses": [{
@@ -150,9 +150,9 @@ Negatives Alternativszenario: Technologie gewinnt Stärke zurück.
     assert changed is True
     block = re.search(r"```TRADING_RADAR_THESEN_JSON\s*(.*?)\s*```", result, re.S)
     parsed = json.loads(block.group(1))
-    alternative = parsed["theses"][0]["alternative"]
-    assert "Energie und Gesundheit halten Stärke" in alternative
-    assert "Technologie gewinnt Stärke zurück" in alternative
+    assert "alternative" not in parsed["theses"][0]
+    from trading_radar_neuauswertung import validate_thesis_register
+    assert any("alternative" in item.casefold() for item in validate_thesis_register(parsed))
 
 
 def test_m01_validates_numeric_live_benchmark_even_when_portfolio_aggregate_is_unavailable():
@@ -347,26 +347,13 @@ Keine relevanten Ereignisse im geprüften Zeitraum.
     return report, payload
 
 
-def test_run1269_unmarked_json_is_recovered_from_explicit_alternative_data_gaps():
+def test_run1269_unmarked_json_is_not_recovered_from_legacy_alternative_fields():
     report, _ = _run1269_unmarked_thesis_report()
     recovered, changed = ensure_structured_thesis_block(report)
-    assert changed is True
-    assert recovered.count("```TRADING_RADAR_THESEN_JSON") == 1
-    assert "```json" not in recovered
-    match = re.search(
-        r"```TRADING_RADAR_THESEN_JSON\s*(.*?)\s*```", recovered, re.S
-    )
-    payload = json.loads(match.group(1))
-    thesis = payload["theses"][0]
-    assert thesis["status"] == "BESTÄTIGT"
-    assert "Positives Alternativszenario: NICHT ABLEITBAR" in thesis["alternative"]
-    assert "Negatives Alternativszenario: NICHT ABLEITBAR" in thesis["alternative"]
-    from trading_radar_neuauswertung import validate_thesis_register
-    assert validate_thesis_register(payload) == []
-    assert not any(
-        "keine einzeln abgrenzbaren Thesen-Datensätze" in finding
-        for finding in audit_market_first_content(recovered)
-    )
+    assert changed is False
+    assert recovered == report
+    assert "```TRADING_RADAR_THESEN_JSON" not in recovered
+    assert "```json" in recovered
 
 
 def test_run1269_recovery_does_not_invent_missing_alternative_scenarios():
@@ -382,23 +369,13 @@ def test_run1269_recovery_does_not_invent_missing_alternative_scenarios():
     assert "```json" in recovered
 
 
-def test_run1269_recovery_creates_first_baseline_without_claiming_comparison_pass(tmp_path):
-    report, payload = _run1269_unmarked_thesis_report()
+def test_run1269_legacy_scenarios_cannot_create_a_structured_thesis_baseline(tmp_path):
+    report, _ = _run1269_unmarked_thesis_report()
     recovered, changed = ensure_structured_thesis_block(report)
-    assert changed is True
-    from trading_radar_thesen import update_register
+    assert changed is False
+    assert recovered == report
     register = tmp_path / ".trading_radar_thesen.json"
-    result = update_register(
-        recovered,
-        str(register),
-        data_cutoff=payload["data_cutoff"],
-    )
-    assert result["updated"] is True
-    assert result["comparison_status"] == "BASELINE_MISSING"
-    assert result["previous_sha256"] is None
-    assert len(result["current_sha256"]) == 64
-    assert register.is_file()
-
+    assert not register.exists()
 
 def test_trading_radar_prompt_and_structural_retry_both_require_alternative():
     source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
@@ -509,19 +486,18 @@ def test_v3_accepts_exact_readable_and_json_thesis_id_match():
     assert validate_thesis_ids_match_report(report, payload) == []
 
 
-def test_v3_first_baseline_still_persists_after_structural_recovery(tmp_path):
-    from trading_radar_thesen import update_register
-    report, payload = _run1269_unmarked_thesis_report()
+def test_v3_first_baseline_keeps_missing_alternative_unresolved_when_only_legacy_scenarios_exist():
+    report, _ = _run1269_unmarked_thesis_report()
     # Exercise the alternate ```json + marker form used by the failed production report.
     report = report.replace("```json\n", "```json\nTRADING_RADAR_THESEN_JSON\n", 1)
     recovered, changed = ensure_structured_thesis_block(report)
-    assert changed is True
+    assert changed is True  # marker/status normalization only
     assert recovered.count("```TRADING_RADAR_THESEN_JSON") == 1
-    register = tmp_path / ".trading_radar_thesen.json"
-    result = update_register(recovered, str(register), data_cutoff=payload["data_cutoff"])
-    assert result["updated"] is True
-    assert result["comparison_status"] == "BASELINE_MISSING"
-    assert register.is_file()
+    block = re.search(r"```TRADING_RADAR_THESEN_JSON\s*(.*?)\s*```", recovered, re.S)
+    payload = json.loads(block.group(1))
+    assert "alternative" not in payload["theses"][0]
+    from trading_radar_neuauswertung import validate_thesis_register
+    assert any("alternative" in item.casefold() for item in validate_thesis_register(payload))
 
 
 def test_v3_compact_readable_thesis_ids_are_compared_even_without_thesen_id_labels():

@@ -747,8 +747,6 @@ def test_structured_thesis_block_is_built_only_from_complete_explicit_fields():
 Hauptanalyse: Defensive Sektorrotation mit selektiver Stärke in Energie und Rohstoffen.
 Zeithorizont: Kurz- bis mittelfristig (4 bis 8 Wochen)
 Konfidenz: Mittel
-Positives Alternativszenario: Energie und Gesundheit halten ihre relative Stärke.
-Negatives Alternativszenario: Technologie gewinnt die relative Stärke zurück.
 Datenstand UTC: 2026-11-01T18:09:41+00:00
 Stärkste Belege:
 - VIX bei 19,42 und DXY bei 101,88.
@@ -762,6 +760,7 @@ Belegte Top-Profiteur-Kandidaten:
 - Version: 1.0
 - Status: BESTÄTIGT
 Gegenbelege: Nasdaq-Schwäche bleibt ein Gegenargument.
+Alternative: Seitwärtsbewegung, falls die Rotation an Breite verliert.
 Bestätigungstrigger: Energie und Qualität schlagen den MSCI World weiter.
 Invalidierungstrigger: Breiter Rückfall unter die 200-Tage-Linien.
 ### 3. Ereignisradar
