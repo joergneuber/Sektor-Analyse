@@ -2464,3 +2464,15 @@ def test_m04_accepts_production_matrix_headings_with_descriptive_parentheticals(
     errors = gate.validate_report(text)
 
     assert not any(item.startswith("M-04:") for item in errors), errors
+
+
+def test_extreme_spy_rs_and_breadth_divergence_do_not_change_operational_gate_result():
+    baseline = report_fixture()
+    divergent = baseline.replace("Marktbreite 8/11", "Marktbreite 0/11", 1).replace(
+        "Relative-Stärke-Matrix / Kapitalrotationsvergleich\n",
+        "Relative-Stärke-Matrix / Kapitalrotationsvergleich\n"
+        "Sektoren: XLE (XLE) 1M-RS +80,0%; 3M-RS +150,0% | "
+        "XLV (XLV) 1M-RS -80,0%; 3M-RS -150,0%.\n",
+        1,
+    )
+    assert gate.validate_report(divergent) == gate.validate_report(baseline)

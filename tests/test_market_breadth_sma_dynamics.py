@@ -754,3 +754,66 @@ def test_nonexistent_or_ambiguous_naive_dst_time_is_not_silently_reinterpreted(
         or isinstance(exc_info.value, ValueError)
     )
     assert naive_time in str(exc_info.value)
+
+
+def test_sector_rs_inner_join_uses_only_identical_valid_timestamps_without_filling():
+    import exchange_calendars as xc
+
+    symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY"]
+    index = pd.DatetimeIndex(
+        xc.get_calendar("XNYS").sessions_in_range("2026-07-01", "2026-12-11")[-100:]
+    )
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    data = pd.DataFrame(100.0, index=index, columns=columns)
+    ratio = pd.Series(1.0, index=index)
+    # Independent gaps create non-identical timestamp sets. A valid inner
+    # join must remove both dates, not forward-fill either instrument.
+    data.loc[index[-30], ("XLB", "Adj Close")] = float("nan")
+    data.loc[index[-40], ("SPY", "Adj Close")] = float("nan")
+    common = index.difference([index[-30], index[-40]])
+    ratio.loc[common[-22]] = 1.0
+    ratio.loc[common[-64]] = 0.9
+    ratio.loc[common[-1]] = 1.1
+    data[("XLB", "Adj Close")] = 100.0 * ratio
+    data.loc[index[-30], ("XLB", "Adj Close")] = float("nan")
+    data.loc[index[-40], ("SPY", "Adj Close")] = float("nan")
+
+    report = (
+        "### 1. Trading-Radar\nIndizes/Marktbreite: vorhanden.\n"
+        "### 2. Thesen-Update\n### 4. Assetklassenvergleich\n### 5. Technische Kandidaten\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _: data,
+        as_of_time=f"{index[-1].date().isoformat()}T23:00:00+00:00",
+    )
+    assert findings == []
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
+    assert "XLB) 1M-RS +10.00%; 3M-RS +22.22%" in matrix
+
+
+def test_positive_infinity_is_excluded_from_rs_and_breadth_valid_cohorts():
+    import exchange_calendars as xc
+
+    symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY"]
+    index = pd.DatetimeIndex(
+        xc.get_calendar("XNYS").sessions_in_range("2026-07-01", "2026-12-11")[-100:]
+    )
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    data = pd.DataFrame(100.0, index=index, columns=columns)
+    data.loc[index[-30], ("XLB", "Adj Close")] = float("inf")
+    data.loc[index[-1], ("XLY", "Adj Close")] = float("inf")
+    report = (
+        "### 1. Trading-Radar\nIndizes/Marktbreite: vorhanden.\n"
+        "### 2. Thesen-Update\n### 4. Assetklassenvergleich\n### 5. Technische Kandidaten\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _: data,
+        as_of_time=f"{index[-1].date().isoformat()}T23:00:00+00:00",
+    )
+    assert findings == []
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
+    assert "XLB) 1M-RS +0.00%; 3M-RS +0.00%" in matrix
+    assert "Coverage 10/11" in result
+    assert "0/10 gültige Sektor-ETFs" in result
