@@ -81,6 +81,53 @@ class TradingRadarDiagnosticsTests(unittest.TestCase):
                 )
             self.assertTrue((root / "keep.txt").exists())
 
+    def test_allows_child_output_directory_without_touching_source_or_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            output = source / "trading_radar_diagnostics"
+            source.mkdir()
+            (source / "keep.txt").write_text("source data", encoding="utf-8")
+            (root / "sibling.txt").write_text("sibling data", encoding="utf-8")
+            output.mkdir()
+            (output / "stale.txt").write_text("old diagnostic output", encoding="utf-8")
+
+            manifest = create_diagnostics(
+                run_date="2026-12-12",
+                run_id="123",
+                commit_sha="abc",
+                source_dir=source,
+                output_dir=output,
+            )
+
+            self.assertTrue((source / "keep.txt").is_file())
+            self.assertEqual((source / "keep.txt").read_text(encoding="utf-8"), "source data")
+            self.assertTrue((root / "sibling.txt").is_file())
+            self.assertEqual((root / "sibling.txt").read_text(encoding="utf-8"), "sibling data")
+            self.assertFalse((output / "stale.txt").exists())
+            self.assertTrue((output / "manifest.json").is_file())
+            self.assertEqual(manifest["run_id"], "123")
+
+    def test_refuses_parent_output_directory_without_deleting_foreign_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            (root / "keep.txt").write_text("parent data", encoding="utf-8")
+            (source / "keep.txt").write_text("source data", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                create_diagnostics(
+                    run_date="2026-12-12",
+                    run_id="123",
+                    commit_sha="abc",
+                    source_dir=source,
+                    output_dir=root,
+                )
+
+            self.assertEqual((root / "keep.txt").read_text(encoding="utf-8"), "parent data")
+            self.assertEqual((source / "keep.txt").read_text(encoding="utf-8"), "source data")
+
     def test_rejects_invalid_date(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
