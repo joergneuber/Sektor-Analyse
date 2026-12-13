@@ -1511,6 +1511,28 @@ jobs:
           print(f"Technische Gemini-Fallback-Mail versendet: {status_file.name}")
           PY
 
+      # Eng begrenzte Diagnosekopien der Strategie-Setup-CSV sichern.
+      # Unabhaengig von FINAL/NICHT_FINAL; keine Positionsdaten oder Secrets.
+      - name: Trading-Radar Diagnosepaket vorbereiten
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          python scripts/create_trading_radar_diagnostics.py \
+            --date "$(date -u +%F)" \
+            --run-id "${{ github.run_id }}" \
+            --commit "${{ github.sha }}" \
+            --source-dir . \
+            --output-dir trading_radar_diagnostics
+
+      - name: Trading-Radar Diagnosepaket als Artifact sichern
+        if: ${{ always() && hashFiles('trading_radar_diagnostics/manifest.json') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-diagnose-${{ github.run_id }}
+          path: trading_radar_diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+
       # Nach allen produktiven und Publikationsschritten den tatsächlichen
       # GitHub-Step-Verlauf read-only an die Run-Evidence anhängen.
       # Die Telemetrie ist ausdrücklich nicht freigabewirksam.
