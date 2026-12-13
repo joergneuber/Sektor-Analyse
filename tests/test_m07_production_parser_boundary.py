@@ -20,6 +20,7 @@ def _install_import_stubs():
             "FIVE_PHASE_REPORT_CONTRACT": "test-only five-phase contract stub",
             "audit_market_first_content": lambda *args, **kwargs: None,
             "normalize_market_first_report_structure": lambda *args, **kwargs: None,
+            "validate_macro_phase_block": lambda *args, **kwargs: [],
         },
         "trading_radar_market_first": {
             # Match the production module's imported public constant.

@@ -334,3 +334,78 @@ def test_plural_treasury_renditen_wording_is_removed_after_fred_canonicalization
     rates_line = _assert_one(normalized, "4.91", "FRED DGS10")
     assert "stabile US 10Y Treasury Renditen von 4.91%" not in normalized
     assert "Abrufzeit: 2026-11-27T11:14:59+00:00" in rates_line
+
+
+def test_live_snapshot_wins_over_conflicting_same_date_yahoo_narrative_echo():
+    report = _run1281_report().replace(
+        "Zinsen/Renditen: Fed Funds Effective Rate 3,88%, 10Y Treasury 4,98%, "
+        "10Y TIPS 2,63% (Realzins).",
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 4.93% "
+        "(Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-12-13T13:36:58+00:00; "
+        "Datenstichtag: 2026-12-11; Einheit: %; Verzögerung: Tages-Schlusskurs).",
+    )
+    report = report.replace(
+        "1. Trading-Radar\n",
+        "1. Trading-Radar\n2. [UNVERÄNDERT] US10Y_NOMINAL 4.93 %\n",
+        1,
+    )
+    marker = "\n\n2. Thesen-Update"
+    live_snapshot = (
+        "\n\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 4.88% "
+        "(Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-12-13T13:50:09+00:00; "
+        "Datenstichtag: 2026-12-11; Einheit: %; Verzögerung: Tages-Schlusskurs)\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+    )
+    assert marker in report
+    report = report.replace(marker, live_snapshot + marker, 1)
+
+    macro = _macro_line(
+        value="4.9300", observed="2026-12-10",
+        retrieved="2026-12-13T13:29:43+00:00",
+    )
+    normalized = _normalize(report, macro)
+    rates_line = _assert_one(normalized, "4.88", "Yahoo Finance (^TNX)")
+
+    assert "Datenstichtag: 2026-12-11" in rates_line
+    assert "4.93%" not in rates_line
+    assert "4.93%" not in normalized
+    assert "4.98%" not in rates_line
+    assert "FRED DGS10" not in rates_line
+    assert "US10Y_NOMINAL: siehe quellengebundene Einzelbeobachtung" in normalized
+
+
+
+def test_live_snapshot_rejects_later_dated_non_snapshot_yahoo_narrative_echo():
+    report = _run1281_report().replace(
+        "Zinsen/Renditen: Fed Funds Effective Rate 3,88%, 10Y Treasury 4,98%, "
+        "10Y TIPS 2,63% (Realzins).",
+        "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.01% "
+        "(Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-12-13T14:05:00+00:00; "
+        "Datenstichtag: 2026-12-12; Einheit: %; Verzögerung: Tages-Schlusskurs).",
+    )
+    marker = "\n\n2. Thesen-Update"
+    live_snapshot = (
+        "\n\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 4.88% "
+        "(Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-12-13T13:50:09+00:00; "
+        "Datenstichtag: 2026-12-11; Einheit: %; Verzögerung: Tages-Schlusskurs)\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+    )
+    assert marker in report
+    report = report.replace(marker, live_snapshot + marker, 1)
+
+    macro = _macro_line(
+        value="4.9300", observed="2026-12-10",
+        retrieved="2026-12-13T13:29:43+00:00",
+    )
+    normalized = _normalize(report, macro)
+    rates_line = _assert_one(normalized, "4.88", "Yahoo Finance (^TNX)")
+
+    assert "Datenstichtag: 2026-12-11" in rates_line
+    assert "5.01%" not in normalized
+    assert "4.93%" not in normalized

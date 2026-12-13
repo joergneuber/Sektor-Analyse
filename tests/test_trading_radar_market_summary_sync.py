@@ -57,7 +57,7 @@ Wichtigste Veränderungen seit dem letzten Bericht:
 1. [NEU] Der S&P 500 Index (^GSPC) schließt bei 7257.08 Punkten mit einer 3M-Performance von -4.97%.
 Stärkste Belege: Gesundheit-ETF (XLV) (Relative-Stärke-Matrix (3M) +11.54%) und Basiskonsum-ETF (XLP) (Relative-Stärke-Matrix (3M) +11.48%).
 Wichtigste Gegenbelege: negative Relative-Stärke-Matrix (3M)-Relative-Stärke beim Energie-ETF (XLE) von -3.49% und beim Technologie-ETF (XLK) von -14.98%.
-Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).
+Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).
 <!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
 - Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.
 - Marktbreite: SMA50: 9/11 von 11 ETFs.
@@ -75,13 +75,13 @@ Relative-Stärke-Matrix (3M):
 Gewinner: Gesundheit-ETF (XLV) (+11.54%), Basiskonsum-ETF (XLP) (+11.48%), US-Dollar (UUP) (+7.04%).
 Verlierer: Technologie-ETF (XLK) (-14.98%), Silber Future (SI=F) (-32.94%).
 Divergenz: 56.26 Prozentpunkte (Relative-Stärke-Matrix (3M)-Spannweite).
-Relative-Stärke-Matrix (adjusted close; 1M=21 Handelstage, 3M=63 Handelstage):
+Relative-Stärke-Matrix (Adj Close; 1M=21 Handelstage, 3M=63 Handelstage):
 Gemeinsamer Datenstichtag: 2026-12-09T00:00:00+00:00
 Sektoren:
-- Energie-ETF (XLE) 1M +1.42%; 3M -2.67%
-- Technologie-ETF (XLK) 1M -5.86%; 3M -13.05%
-- Basiskonsum-ETF (XLP) 1M +0.55%; 3M +10.71%
-- Gesundheit-ETF (XLV) 1M -2.40%; 3M +11.38%
+- Energie-ETF (XLE) 1M-RS +1.42%; 3M-RS -2.67%
+- Technologie-ETF (XLK) 1M-RS -5.86%; 3M-RS -13.05%
+- Basiskonsum-ETF (XLP) 1M-RS +0.55%; 3M-RS +10.71%
+- Gesundheit-ETF (XLV) 1M-RS -2.40%; 3M-RS +11.38%
 Gewinner: UUP (+7.04% 3M), Basiskonsum-ETF (XLP) (+10.71% 3M), Gesundheit-ETF (XLV) (+11.38% 3M)
 Verlierer: SLV (-26.07% 3M), USO (-13.36% 3M), Technologie-ETF (XLK) (-13.05% 3M)
 Divergenz: 37.45 Prozentpunkte (3M-Spannweite)
@@ -103,6 +103,7 @@ def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     assert "3M-Performance von -4.39%" in updated
     assert "Marktbreite-Proxy SMA50 bei 9/11" in updated
     assert "Datenstand 2026-12-09" in updated
+    assert "ISM Manufacturing PMI bei 55.4" in updated
     assert "XLV) (Relative-Stärke-Matrix (3M) +11.38%)" in updated
     assert "XLP) (Relative-Stärke-Matrix (3M) +10.71%)" in updated
     assert "Energie-ETF (XLE) von -2.67%" in updated
@@ -154,3 +155,31 @@ def test_pipeline_runs_summary_sync_after_live_snapshot_without_legacy_scenario_
         < positions["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
         < positions["_trading_radar_unprovenanzierte_treasury_narrative_sperren"]
     )
+
+
+def test_conflicting_quantitative_breadth_claims_collapse_to_live_snapshot_and_matrix_date():
+    report = _report().replace(
+        "- Marktbreite: SMA50: 9/11 von 11 ETFs.",
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 9/11 gültige ETFs; "
+        "Coverage 11/11; SMA50: 9/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-09.",
+    ).replace(
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "ISM Manufacturing PMI bei 55.4; "
+        "Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).",
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-11): "
+        "4/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt; "
+        "Quantitative Marktbreite: 3/11 gültige Sektor-ETFs über ihrem eigenen SMA50; "
+        "Coverage 11/11 (XNYS-Stichtag 2026-12-11); 5-/10-Sitzungs-Dynamik siehe Live-Marktbelege.",
+    )
+    updated = synchronize(report)
+    executive = _NS["_trading_radar_report_sections"](updated)[1]
+
+    assert executive.count("Quantitative Marktbreite") == 1
+    assert (
+        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-09): "
+        "9/11 gültige Sektor-ETFs über ihrem eigenen SMA50; Coverage 11/11"
+    ) in executive
+    assert "4/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt" not in executive
+    assert "3/11 gültige Sektor-ETFs" not in executive
+    assert "5-/10-Sitzungs-Dynamik siehe Live-Marktbelege" in executive

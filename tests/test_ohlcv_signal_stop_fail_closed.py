@@ -150,3 +150,19 @@ def test_gap_inside_200_session_window_marks_wma200_unavailable():
     assert _extract_function("_trend_status_200d")(220.0, wma200, 210.0) == (
         "Daten unvollständig (WMA200/EMA200)"
     )
+
+
+def test_crv1_uses_exported_two_decimal_prices_and_fails_closed_after_rounding():
+    calculate = _extract_function("_berechne_risiko_crv1_fail_closed")
+
+    # KIM run 49113848304: the exported levels imply 1.46 / 0.01 = 146.00,
+    # not the 292.00 calculated from the unrounded internal stop.
+    assert calculate(24.91, 24.90, 26.37) == (0.01, 146.0)
+
+    # A positive raw risk that disappears at export precision is invalid.
+    assert calculate(100.00, 99.996, 105.00) == (None, None)
+
+    # A raw CRV above 1 that falls below 1 after price rounding must not pass.
+    risiko, crv1 = calculate(100.00, 99.49, 100.50)
+    assert risiko == 0.51
+    assert crv1 == 0.98
