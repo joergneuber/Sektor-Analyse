@@ -429,6 +429,16 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     snapshot = snapshot_match.group(1)
     matrix = matrix_match.group(0)
 
+    # The predecessor delta is historical evidence, not a current market
+    # observation. Exclude it from current-value checks just as the dedicated
+    # M-11 executive validator does; retain all live executive claims below.
+    executive_current = re.sub(
+        r"(?ims)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*.*?"
+        r"(?=^[ \t]*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b)",
+        "",
+        executive,
+    )
+
     index_match = re.search(
         r"(?im)^\s*-\s*Index S&P 500 \(\^GSPC\):\s*letzter Schluss\s*"
         r"(?P<close>[0-9]+(?:[.,][0-9]+)?)\s*;\s*1M\s*"
@@ -439,7 +449,7 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     if index_match:
         expected_close = float(index_match.group("close").replace(",", "."))
         expected_three = float(index_match.group("three").replace(",", "."))
-        for line in executive.splitlines():
+        for line in executive_current.splitlines():
             if not re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", line):
                 continue
             close_match = re.search(
@@ -470,9 +480,9 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     for match in row_pattern.finditer(matrix):
         sector_rows[match.group("ticker").upper()] = float(match.group("value").replace(",", "."))
 
-    current_start = re.search(r"(?im)^\s*Stärkste Belege\s*:", executive)
+    current_start = re.search(r"(?im)^\s*Stärkste Belege\s*:", executive_current)
     if current_start:
-        current_text = executive[current_start.start():]
+        current_text = executive_current[current_start.start():]
         summary_lines = [
             line for line in current_text.splitlines()
             if re.match(r"(?i)^\s*(?:Stärkste Belege|Wichtigste Gegenbelege)\s*:", line)
@@ -2976,6 +2986,16 @@ def _trading_radar_delta_aussagen_aufspalten(
             "",
             statement,
         )
+        # A percentage without an instrument/metric label is not a reportable
+        # delta. In particular, M-07 may intentionally suppress an unresolved
+        # US10Y label while leaving the model's numeric tail; never promote that
+        # orphan number to a new factual claim.
+        if re.fullmatch(
+            r"[\s.,;:()\-+]*[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)[\s.,;:()\-+]*",
+            statement,
+            flags=re.IGNORECASE,
+        ):
+            continue
         keys = _trading_radar_delta_metric_keys(statement)
         if not keys:
             expanded.append(statement)
@@ -3622,7 +3642,12 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                 f"Vorberichtvergleich: Klassifikation {category} ist durch den deterministischen "
                 "Vergleich der beiden vollständigen Berichte nicht gedeckt."
             )
-        if category == "NEU" and not recognized_metrics:
+        numeric_only_claim = bool(re.fullmatch(
+            r"[\s.,;:()+-]*[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)[\s.,;:()+-]*",
+            claim_without_evidence,
+            flags=re.IGNORECASE,
+        ))
+        if category == "NEU" and not recognized_metrics and not numeric_only_claim:
             # Structured metric claims are classified by metric key and
             # source-bound value. Broad text similarity must not confuse a
             # different horizon (e.g. XLE 1M) with the exact 3M metric.
@@ -24529,6 +24554,50 @@ def _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text):
     return text[:section.end()] + "".join(updated_lines) + text[end:]
 
 
+def _trading_radar_makrophase_us10y_narrative_sperren(text):
+    """Keep the Makrophase rationale descriptive; US10Y is observed only once in section 1."""
+    if not isinstance(text, str) or not text:
+        return text
+    section = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b",
+        text,
+    )
+    if not section:
+        return text
+    next_section = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\b",
+        text[section.end():],
+    )
+    if not next_section:
+        return text
+    section_end = section.end() + next_section.start()
+    section_text = text[section.start():section_end]
+    macro = re.search(r"(?im)^[ \t]*MAKROPHASE[ \t]*$", section_text)
+    if not macro:
+        return text
+    gate = re.search(
+        r"(?im)^[ \t]*Makro-Gate[ \t]*:",
+        section_text[macro.end():],
+    )
+    if not gate:
+        return text
+    macro_end = macro.end() + gate.end()
+    macro_block = section_text[macro.end():macro_end]
+    us10y_numeric = re.compile(
+        r"(?i)\b(?:US10Y(?:_NOMINAL)?|10Y\s+Nominalrendite|"
+        r"US[- ]?10J[- ]?Rendite|10Y\s+Treasury(?:\s+yield)?)\b"
+        r"(?:\s*\([^)]*\))?"
+        r"\s*(?:(?:liegt|steht|notiert|beträgt|betrug)\s+)?"
+        r"(?:(?:bei|:|=)\s*)?"
+        r"[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)(?!\w)"
+    )
+    cleaned = us10y_numeric.sub("erhöhte Nominalrendite", macro_block)
+    if cleaned == macro_block:
+        return text
+    updated_section = section_text[:macro.end()] + cleaned + section_text[macro_end:]
+    return text[:section.start()] + updated_section + text[section_end:]
+
+
 def speichere_ergebnis(text, eingabedateien=None):
     global _TRADING_RADAR_FINALITY_FINDINGS
     _TRADING_RADAR_FINALITY_FINDINGS = []
@@ -24961,6 +25030,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 text, makro_text, eingabedateien
             )
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
+            text = _trading_radar_makrophase_us10y_narrative_sperren(text)
         except (OSError, ValueError, TypeError) as treasury_exc:
             validation_errors.append(
                 f"Treasury-Provenienz nicht lesbar: {type(treasury_exc).__name__}: {treasury_exc}"
@@ -25101,6 +25171,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 text, makro_text, eingabedateien
             )
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
+            text = _trading_radar_makrophase_us10y_narrative_sperren(text)
             print(
                 "TRADING_RADAR_US10Y_FINAL_RECHECK="
                 + ("REPAIRED" if text != treasury_before_final_pass else "UNCHANGED")
