@@ -929,3 +929,62 @@ Kurzbegründung: 10Y Nominalrendite bei 4.93 % bleibt im Registertext.
     assert "erhöhte Nominalrendite" in macro
     assert "Realzins 10Y TIPS bei 2.90 %" in macro
     assert "10Y Nominalrendite bei 4.93 %" in remainder
+
+
+def test_macro_phase_open_us10y_conflict_is_rendered_as_a_complete_sentence():
+    text = """1. Trading-Radar
+MAKROPHASE
+Status: ÜBERGANG
+Phase: Mittlerer Zyklus
+Kurzbegründung: Der ISM Manufacturing PMI verbleibt mit 55.4 im expansiven Bereich, während nominale und reale Zinsen (Name nicht aufgelöst (US10Y_NOMINAL: offener Quellenkonflikt; keine numerische Änderung ohne eindeutige Einzelprovenienz freigegeben.
+Makro-Gate: FREIGEGEBEN
+
+2. Thesen-Update
+Thesenregister.
+"""
+    cleaned = radar._trading_radar_makrophase_us10y_narrative_sperren(text)
+    macro = cleaned.split("2. Thesen-Update", 1)[0]
+    rationale = next(line for line in macro.splitlines() if line.startswith("Kurzbegründung:"))
+
+    assert rationale == (
+        "Kurzbegründung: Der ISM Manufacturing PMI verbleibt mit 55.4 im expansiven Bereich; "
+        "Für die Makro-Bewertung gilt die quellengebundene DGS10-Constant-Maturity-Reihe "
+        "(primär FRED, offizieller U.S.-Treasury-Fallback). Yahoo/Cboe ^TNX ist ein separater "
+        "Marktindikator; wegen abweichender Referenzmethodik und Beobachtungszeit sind "
+        "beide Werte nicht 1:1 vergleichbar."
+    )
+    assert "Name nicht aufgelöst" not in macro
+    assert "keine numerische Änderung ohne eindeutige Einzelprovenienz freigegeben" not in macro
+    assert "offener Quellenkonflikt" not in macro
+    assert "Yahoo/Cboe ^TNX" in macro
+    assert "DGS10-Constant-Maturity-Reihe" in macro
+    assert "Makro-Gate: FREIGEGEBEN" in macro
+    assert "Thesenregister." in cleaned
+
+
+def test_macro_phase_us10y_conflict_with_empty_rationale_keeps_label_colon():
+    text = """1. Trading-Radar
+MAKROPHASE
+Kurzbegründung: Name nicht aufgelöst (US10Y_NOMINAL: offener Quellenkonflikt; keine numerische Änderung ohne eindeutige Einzelprovenienz freigegeben.
+Makro-Gate: FREIGEGEBEN
+
+2. Thesen-Update
+"""
+    cleaned = radar._trading_radar_makrophase_us10y_narrative_sperren(text)
+    rationale = next(line for line in cleaned.splitlines() if line.startswith("Kurzbegründung:"))
+    assert rationale.startswith("Kurzbegründung: Für die Makro-Bewertung gilt")
+    assert "Kurzbegründung;" not in rationale
+    assert "Kurzbegründung:" in rationale
+
+
+def test_macro_phase_us10y_sanitizer_preserves_complete_macro_gate_line():
+    text = """1. Trading-Radar
+MAKROPHASE
+Kurzbegründung: Name nicht aufgelöst (US10Y_NOMINAL: offener Quellenkonflikt; keine numerische Änderung ohne eindeutige Einzelprovenienz freigegeben.
+Makro-Gate: GESPERRT – US10Y bei 5.00 % wegen fehlender Quellenprovenienz
+
+2. Thesen-Update
+"""
+    cleaned = radar._trading_radar_makrophase_us10y_narrative_sperren(text)
+    gate = next(line for line in cleaned.splitlines() if line.startswith("Makro-Gate:"))
+    assert gate == "Makro-Gate: GESPERRT – US10Y bei 5.00 % wegen fehlender Quellenprovenienz"

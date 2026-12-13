@@ -10,6 +10,9 @@ _NAMES = {
     "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
     "_trading_radar_unprovenanzierte_treasury_narrative_sperren",
     "_trading_radar_validate_market_summary_snapshot_consistency",
+    "_trading_radar_index_snapshot_metrics",
+    "_trading_radar_sync_current_index_summary_line",
+    "_trading_radar_validate_current_index_summary_line",
     "_trading_radar_validate_report_consistency",
     "_trading_radar_validate_precious_metal_futures_consistency",
     "_trading_radar_validate_current_breadth_consistency",
@@ -100,7 +103,7 @@ def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     updated = sanitize_treasury(synchronize(original))
 
     assert "7258.07 Punkten" in updated
-    assert "3M-Performance von -4.39%" in updated
+    assert "3M-Performance von -4.97%" in updated
     assert "Marktbreite-Proxy SMA50 bei 9/11" in updated
     assert "Datenstand 2026-12-09" in updated
     assert "ISM Manufacturing PMI bei 55.4" in updated
@@ -112,7 +115,7 @@ def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     assert "Divergenz: 37.45 Prozentpunkte (3M-Spannweite)" in updated
     assert "10Y Treasury bei 5.0040 %" not in updated
     assert "US10Y Treasury 5.01%" not in updated
-    assert "US10Y Treasury: offener Quellenkonflikt" in updated
+    assert "US10Y Treasury: Quellenprovenienz nicht eindeutig" in updated
     assert validate_market(updated) == []
     assert validate_all(updated) == []
 
@@ -183,3 +186,69 @@ def test_conflicting_quantitative_breadth_claims_collapse_to_live_snapshot_and_m
     assert "4/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt" not in executive
     assert "3/11 gültige Sektor-ETFs" not in executive
     assert "5-/10-Sitzungs-Dynamik siehe Live-Marktbelege" in executive
+
+
+def test_all_current_index_summary_metrics_sync_to_live_snapshot_without_touching_history():
+    report = _report().replace(
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs "
+        "(Datenstand 2026-12-08).",
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7066.17 (1M -6.31%, Gewinner (3M) -7.97%), "
+        "Nasdaq Composite (^IXIC) bei 23334.34 (1M -6.91%, Gewinner (3M) -11.39%), "
+        "Russell 2000 Index (^RUT) bei 2653.03 (1M -5.97%, Gewinner (3M) -8.64%); "
+        "ISM Manufacturing PMI bei 55.4.",
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.",
+        "- Index S&P 500 (^GSPC): letzter Schluss 7066.17; 1M -7.26%; 3M -7.27%.\n"
+        "- Index Nasdaq Composite (^IXIC): letzter Schluss 23587.96; 1M -7.38%; 3M -9.92%.\n"
+        "- Index Russell 2000 (^RUT): letzter Schluss 2646.16; 1M -7.03%; 3M -8.51%.",
+    )
+    updated = synchronize(report)
+    current = next(line for line in updated.splitlines() if line.startswith("Indizes/Marktbreite:"))
+
+    assert "S&P 500 Index (^GSPC) bei 7066.17 (1M -7.26%, Gewinner (3M) -7.27%)" in current
+    assert "Nasdaq Composite (^IXIC) bei 23587.96 (1M -7.38%, Gewinner (3M) -9.92%)" in current
+    assert "Russell 2000 Index (^RUT) bei 2646.16 (1M -7.03%, Gewinner (3M) -8.51%)" in current
+    assert synchronize(updated) == updated
+    # The historical predecessor delta remains exactly as written.
+    assert "3M-Performance von -4.97%" in updated
+
+
+def test_all_current_index_summary_metrics_are_gate_checked():
+    snapshot = (
+        "- Index S&P 500 (^GSPC): letzter Schluss 7066.17; 1M -7.26%; 3M -7.27%.\n"
+        "- Index Nasdaq Composite (^IXIC): letzter Schluss 23587.96; 1M -7.38%; 3M -9.92%.\n"
+        "- Index Russell 2000 (^RUT): letzter Schluss 2646.16; 1M -7.03%; 3M -8.51%."
+    )
+    metrics = _NS["_trading_radar_index_snapshot_metrics"](snapshot)
+    bad = (
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7066.17 (1M -6.31%, Gewinner (3M) -7.97%), "
+        "Nasdaq Composite (^IXIC) bei 23334.34 (1M -6.91%, Gewinner (3M) -11.39%), "
+        "Russell 2000 Index (^RUT) bei 2653.03 (1M -5.97%, Gewinner (3M) -8.64%)."
+    )
+    findings = _NS["_trading_radar_validate_current_index_summary_line"](bad, metrics)
+    assert len(findings) == 8
+    assert any("S&P 500" in item and "1M-Performance" in item for item in findings)
+    assert any("Nasdaq Composite" in item and "3M-Performance" in item for item in findings)
+    assert any("Russell 2000" in item and "Schlussstand" in item for item in findings)
+
+    corrected = _NS["_trading_radar_sync_current_index_summary_line"](bad, metrics)
+    assert _NS["_trading_radar_validate_current_index_summary_line"](corrected, metrics) == []
+
+    # Exercise the production validator wiring with a complete report, not
+    # only the isolated helper.
+    report = _report().replace(
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs "
+        "(Datenstand 2026-12-08).",
+        bad,
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.",
+        snapshot,
+    )
+    integrated_findings = validate_market(report)
+    index_findings = [item for item in integrated_findings if "in Indizes/Marktbreite" in item]
+    assert len(index_findings) == 8
+    assert any("S&P 500" in item and "1M-Performance" in item for item in index_findings)
+    assert any("Nasdaq Composite" in item and "3M-Performance" in item for item in index_findings)
+    assert any("Russell 2000" in item and "Schlussstand" in item for item in index_findings)
