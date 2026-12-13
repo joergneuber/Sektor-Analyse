@@ -866,7 +866,7 @@ def normalize_market_first_report_structure(report: str) -> str:
         # the requirement that the line actually contain a non-empty thesis.
         main_match = re.search(
             r"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
-            r"(?:Hauptaussage|Hauptthese)(?:\*\*|__|\*)?[ \t]*:[ \t]*(.+)$",
+            r"(?:Hauptaussage|Hauptthese|Haupthese)(?:\*\*|__|\*)?[ \t]*:[ \t]*(.+)$",
             body,
         )
         main = main_match.group(1).strip() if main_match else ""
