@@ -47,7 +47,7 @@ def create_diagnostics(
 
     source_resolved = source_dir.resolve()
     output_resolved = output_dir.resolve()
-    if output_resolved == source_resolved or source_resolved in output_resolved.parents:
+    if output_resolved == source_resolved or output_resolved in source_resolved.parents:
         raise ValueError("output_dir must be a dedicated subdirectory, not the source directory or its parent")
 
     if output_dir.exists():
