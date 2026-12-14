@@ -888,6 +888,15 @@ def normalize_market_first_report_structure(report: str) -> str:
     """
     text = _collapse_exact_thesis_identity_echoes(str(report or ""))
 
+    # Gemini sometimes emits the canonical block title as a bold paragraph
+    # (**MAKROPHASE**) instead of a Markdown heading. Canonicalize only this
+    # exact standalone title; do not rewrite prose mentions or field labels.
+    text = re.sub(
+        r"(?im)^[ \t]*(?:\*\*MAKROPHASE\*\*|__MAKROPHASE__)[ \t]*$",
+        "### MAKROPHASE",
+        text,
+    )
+
     # A structured thesis payload is the authoritative source for thesis fields.
     # Gemini can omit a field from the readable primary record while still
     # supplying it correctly in JSON. Resolve records from explicit stable-ID

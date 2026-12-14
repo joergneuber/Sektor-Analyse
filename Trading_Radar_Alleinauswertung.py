@@ -1217,6 +1217,47 @@ def _write_tab2_performance_csv(headers, selected, output_path=None):
     return {"path": target, "count": len(exported_rows), "sha256": digest}
 
 
+def _google_api_http_status(exc):
+    """Return the HTTP status exposed by googleapiclient/transport exceptions."""
+    response = getattr(exc, "resp", None)
+    status = getattr(response, "status", None)
+    if status is not None:
+        try:
+            return int(status)
+        except (TypeError, ValueError):
+            pass
+    match = re.search(r"\bHTTP\s*(\d{3})\b", str(exc), re.I)
+    return int(match.group(1)) if match else None
+
+
+def _execute_google_api_request_with_retry(
+    request, *, context="Google API read", max_attempts=4,
+    backoff_seconds=(5, 15, 30),
+):
+    """Retry transient Google API failures without weakening source verification.
+
+    Retries only rate limiting and transient server errors. A successful response
+    is still subjected to the unchanged Tab-2 header, identity, completeness and
+    fingerprint checks; no cached or stale export is used as a fallback.
+    """
+    transient_statuses = {429, 500, 502, 503, 504}
+    attempts = max(1, int(max_attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            return request.execute()
+        except Exception as exc:
+            status = _google_api_http_status(exc)
+            if status not in transient_statuses or attempt >= attempts:
+                raise
+            delay = float(backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)])
+            print(
+                f"GOOGLE-API-RETRY: {context} -> HTTP {status}, "
+                f"Versuch {attempt}/{attempts}; warte {delay:.0f}s."
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"{context}: unerwarteter Retry-Abbruch.")
+
+
 def lade_offenen_positionen_check_tab2():
     """Liest ausschließlich Tab 2 des Master-Sheets für Punkt 10.5.
 
@@ -1239,13 +1280,16 @@ def lade_offenen_positionen_check_tab2():
 
         sheets = build("sheets", "v4", credentials=creds)
 
-        result = service.files().list(
+        result_request = service.files().list(
             q=f"name='Offene Positionen+Check' and mimeType='application/vnd.google-apps.spreadsheet' and '{DRIVE_FOLDER_ID}' in parents and trashed=false",
             spaces="drive",
             fields="files(id,name,modifiedTime,parents)",
             orderBy="modifiedTime desc",
             pageSize=10,
-        ).execute()
+        )
+        result = _execute_google_api_request_with_retry(
+            result_request, context="Drive-Dateisuche Master-Sheet"
+        )
         files = result.get("files", [])
         if not files:
             raise RuntimeError("10.5: Master-Sheet 'Offene Positionen+Check' im konfigurierten Projektordner nicht gefunden.")
@@ -1262,21 +1306,27 @@ def lade_offenen_positionen_check_tab2():
             f"modified={master.get('modifiedTime')} | folder={DRIVE_FOLDER_ID}"
         )
 
-        metadata = sheets.spreadsheets().get(
+        metadata_request = sheets.spreadsheets().get(
             spreadsheetId=spreadsheet_id,
             fields="sheets.properties(title,index,sheetId)"
-        ).execute()
+        )
+        metadata = _execute_google_api_request_with_retry(
+            metadata_request, context="Sheets-Metadaten Tab 2"
+        )
         sheet_props = [s.get("properties", {}) for s in metadata.get("sheets", [])]
         titles = [str(p.get("title", "")).strip() for p in sheet_props]
         print(f"10.5 MASTER-TABS: {titles}")
         if "Geschlossene Positionen" not in titles:
             raise RuntimeError("10.5: Tab 'Geschlossene Positionen' im Master-Sheet nicht vorhanden.")
 
-        values = sheets.spreadsheets().values().get(
+        values_request = sheets.spreadsheets().values().get(
             spreadsheetId=spreadsheet_id,
             range="'Geschlossene Positionen'!A:AA",
             valueRenderOption="UNFORMATTED_VALUE",
-        ).execute().get("values", [])
+        )
+        values = _execute_google_api_request_with_retry(
+            values_request, context="Sheets-Werte Tab 'Geschlossene Positionen'"
+        ).get("values", [])
 
         if len(values) < 2:
             raise RuntimeError("10.5: Tab 'Geschlossene Positionen' enthält keine Headerzeile.")

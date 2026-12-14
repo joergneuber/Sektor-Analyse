@@ -3795,7 +3795,7 @@ def validate_report(text: str) -> list[str]:
         errors.append("M-02: kanonisches Dollar/Liquidität/Volatilität-Feld muss genau einmal vorkommen.")
     vix_risk_values = re.findall(r"(?i)(?<![A-Z0-9])VIX\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)", risk_line)
     dxy_risk_values = re.findall(
-        r"(?i)(?<![A-Z0-9])(?:DXY|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
+        r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
         risk_line,
     )
     if len(vix_risk_values) != 1:
