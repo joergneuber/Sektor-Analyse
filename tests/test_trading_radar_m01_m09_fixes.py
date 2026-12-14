@@ -1805,7 +1805,7 @@ def test_m05_deterministic_register_changes_override_model_no_change_claim():
     assert "THESEN_AKTUALISIERT: TH-OLD" in result
 
 
-def test_m05_no_change_claim_remains_when_persisted_register_has_no_changes():
+def test_m05_unchanged_persisted_register_uses_canonical_change_summary():
     evidence = [
         "THESENREGISTER-VERGLEICH: PASS",
         "VORHER-SHA256: " + "a" * 64,
@@ -1822,8 +1822,8 @@ def test_m05_no_change_claim_remains_when_persisted_register_has_no_changes():
         "Ereignisse werden separat bewertet.\n"
     )
     result = production._trading_radar_thesenregister_nachweis_text(report, evidence)
-    assert "Keine neue oder aktualisierte These" in result, result
-    assert "Registeränderungen laut Vergleich:" not in result, result
+    assert "Keine neue oder aktualisierte These" not in result, result
+    assert "Registeränderungen laut Vergleich: Keine Änderungen." in result, result
 
 
 

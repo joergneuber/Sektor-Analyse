@@ -1,4 +1,5 @@
 import ast
+import datetime
 import re
 from pathlib import Path
 
@@ -20,6 +21,9 @@ _NAMES = {
     "_trading_radar_delta_metric_display",
     "_trading_radar_delta_evidence_value",
     "_trading_radar_sector_rs_key",
+    "_trading_radar_relative_staerke_matrix_kanonischen_block",
+    "_trading_radar_relative_staerke_matrix_duplikate_bereinigen",
+    "_trading_radar_index_delta_datenstand_synchronisieren",
 }
 _NODES = []
 for node in _TREE.body:
@@ -30,7 +34,7 @@ for node in _TREE.body:
         for target in node.targets
     ):
         _NODES.append(node)
-_NS = {"re": re}
+_NS = {"re": re, "datetime": datetime}
 exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
 
 synchronize = _NS["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
@@ -80,7 +84,7 @@ Verlierer: Technologie-ETF (XLK) (-14.98%), Silber Future (SI=F) (-32.94%).
 Divergenz: 56.26 Prozentpunkte (Relative-Stärke-Matrix (3M)-Spannweite).
 Relative-Stärke-Matrix (Adj Close; 1M=21 Handelstage, 3M=63 Handelstage):
 Gemeinsamer Datenstichtag: 2026-12-09T00:00:00+00:00
-Sektoren:
+Sektoren (SPY-relative Verhältnis-RS):
 - Energie-ETF (XLE) 1M-RS +1.42%; 3M-RS -2.67%
 - Technologie-ETF (XLK) 1M-RS -5.86%; 3M-RS -13.05%
 - Basiskonsum-ETF (XLP) 1M-RS +0.55%; 3M-RS +10.71%

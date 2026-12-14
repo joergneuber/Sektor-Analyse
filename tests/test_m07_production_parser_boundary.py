@@ -133,7 +133,7 @@ def test_m05_deterministic_register_changes_replace_model_no_change_claim():
     assert "Aktualisiert: TH-OLD-02" in result
 
 
-def test_m05_no_change_claim_is_preserved_when_register_is_unchanged():
+def test_m05_unchanged_register_uses_canonical_change_summary():
     report = (
         "1. Trading-Radar\n"
         "2. Thesen-Update\n"
@@ -147,8 +147,8 @@ def test_m05_no_change_claim_is_preserved_when_register_is_unchanged():
         "THESEN_ARCHIVIERT: KEINE",
     ]
     result = production._trading_radar_thesenregister_nachweis_text(report, evidence)
-    assert "Keine neue oder aktualisierte These" in result
-    assert "Registeränderungen laut Vergleich:" not in result
+    assert "Keine neue oder aktualisierte These" not in result
+    assert "Registeränderungen laut Vergleich: Keine Änderungen." in result
 
 
 
