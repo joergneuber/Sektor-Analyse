@@ -1,4 +1,6 @@
 from pathlib import Path
+import json
+import re
 
 from trading_radar_market_first import normalize_event_section
 from trading_radar_neuauswertung import (
@@ -41,6 +43,26 @@ def test_run430071_generic_json_fence_can_be_persisted_and_version_synchronized(
     payload = extract_thesis_payload(report)
     assert payload is not None
     assert payload["theses"][0]["thesis_id"] == "THESIS-01"
+    # The source fixture explicitly contains these two numeric observations.
+    # Add their provenance to the in-memory legacy JSON fence without changing
+    # the fixture or relaxing the production snapshot requirement.
+    cutoff = payload["data_cutoff"]
+    payload["theses"][0]["metric_snapshot"] = {
+        "ism_manufacturing_pmi": {
+            "value": 55.5, "unit": "Indexpunkte",
+            "source": "Testfixture trading_radar_run430071_original.txt, Abschnitt 2",
+            "data_cutoff": cutoff,
+        },
+        "us_10y_treasury_yield": {
+            "value": 4.90, "unit": "%",
+            "source": "Testfixture trading_radar_run430071_original.txt, Abschnitt 2",
+            "data_cutoff": cutoff,
+        },
+    }
+    generic = re.search(r"(?ms)^```json[ \t]*\r?\n(.*?)^```[ \t]*$", report)
+    assert generic is not None
+    replacement = "```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
+    report = report[:generic.start()] + replacement + report[generic.end():]
 
     register_path = tmp_path / "register.json"
     first = update_register(report, str(register_path))

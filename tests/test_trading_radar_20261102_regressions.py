@@ -558,12 +558,25 @@ def test_v4_complete_run1270_baseline_persists_both_readable_theses(tmp_path):
     payload = extract_thesis_json(report)
     first = dict(payload["theses"][0])
     second = dict(first)
+    # The historical source does not expose a separately attributable numeric
+    # metric for these two records. Keep that absence explicit (null), rather
+    # than inventing a value or weakening the production requirement.
+    legacy_metric = {
+        "historical_unquantified_observation": {
+            "value": None,
+            "unit": "nicht verfügbar",
+            "source": "Testfixture trading_radar_run1270_original.txt; keine separat rekonstruierbare Kennzahl",
+            "data_cutoff": payload["data_cutoff"],
+        }
+    }
+    first["metric_snapshot"] = dict(legacy_metric)
     second.update({
         "thesis_id": "METALS_BOTTOM_2026", "version": 1,
         "thesis": "Edelmetall-Bodenbildung",
         "evidence": ["Originalbericht: alle vier Edelmetalle unter EMA200/WMA200"],
         "counter_evidence": ["Originalbericht: keine bestätigte bullische Divergenz"],
         "status": "INVALIDIERT",
+        "metric_snapshot": dict(legacy_metric),
     })
     complete = {"data_cutoff": payload["data_cutoff"], "theses": [first, second]}
     assert validate_thesis_ids_match_report(report, complete) == []

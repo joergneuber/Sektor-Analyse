@@ -266,6 +266,14 @@ def test_thesis_register_baseline_missing_is_explicit_then_next_run_compares(tmp
         "confidence": "mittel", "confirm_triggers": ["Trigger A"],
         "invalidate_triggers": ["Trigger B"], "event_dependencies": [],
         "asset_classes": ["Aktien"], "candidates": [], "status": "BESTÄTIGT",
+        "metric_snapshot": {
+            "fixture_metric_unavailable": {
+                "value": None,
+                "unit": "nicht verfügbar",
+                "source": "synthetischer Testdatensatz; kein realer Marktwert",
+                "data_cutoff": "2026-11-01T12:00:00+00:00",
+            }
+        },
     }
     payload = {"data_cutoff": "2026-11-01T12:00:00+00:00", "theses": [thesis]}
     report = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload) + "\n```"
@@ -940,6 +948,9 @@ def test_m05_standalone_radar_prompt_requires_structured_block_after_section2():
     assert "TRADING_RADAR_THESEN_JSON" in source
     assert "Trading-Radar-Thesenregister-Struktur-Retry" in source
     assert "thesis_id" in source and "confirm_triggers" in source
+    assert "metric_snapshot" in source
+    assert "Jede neue thesis_id benötigt mindestens eine Kennzahl" in source
+    assert "metric_snapshot NICHT neu ausgeben oder aktualisieren" in source
 
 
 def test_m01_benchmark_section_does_not_call_msc_world_msc_inc():
@@ -991,6 +1002,18 @@ def test_m05_missing_thesis_json_uses_one_bounded_structured_retry(monkeypatch, 
             "event_dependencies": [],
             "asset_classes": ["Aktien", "Energie"],
             "candidates": [],
+            "metric_snapshot": {
+                "XLE_3M_relative_strength": {
+                    "value": 19.81, "unit": "%",
+                    "source": "bereitgestellte Test-Berichtsfakten: XLE 3M",
+                    "data_cutoff": "2026-11-01T19:30:53+00:00",
+                },
+                "XLP_3M_relative_strength": {
+                    "value": 6.07, "unit": "%",
+                    "source": "bereitgestellte Test-Berichtsfakten: XLP 3M",
+                    "data_cutoff": "2026-11-01T19:30:53+00:00",
+                },
+            },
             "status": "NEU",
         }],
     }
