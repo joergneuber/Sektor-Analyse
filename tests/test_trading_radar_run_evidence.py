@@ -421,6 +421,26 @@ class RunEvidenceTests(unittest.TestCase):
         self.assertGreater(workflow.index(artifact_name), workflow.index("Technischen Gemini-Fallback per E-Mail melden"))
 
 
+    def test_main_workflow_steps_before_trace_finalizer_have_source_mapping(self):
+        import yaml
+
+        workflow_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "main.yml"
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["run-scripts"]["steps"]
+        names = [step.get("name") for step in steps if step.get("name")]
+        finalizer_index = names.index(evidence.TRACE_FINALIZER_STEP_NAME)
+        observed = names[:finalizer_index]
+        known = (
+            set(evidence.WORKFLOW_COMPONENT_FILES)
+            | set(evidence.WORKFLOW_ACTION_REFS)
+            | set(evidence.WORKFLOW_INFRASTRUCTURE_STEPS)
+            | set(evidence.DIRECT_ENTRYPOINT_STEPS)
+            | set(evidence.CONDITIONAL_COMMAND_STEPS)
+        )
+        unmapped = [name for name in observed if name not in known]
+        self.assertEqual(unmapped, [], f"Unmapped workflow steps: {unmapped}")
+
+
     def test_trace_finalize_persists_successful_run_step_timeline_without_gate_changes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

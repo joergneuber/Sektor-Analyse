@@ -270,6 +270,8 @@ def test_register_update_produces_deterministic_before_after_hashes_and_id_versi
             "candidates": [],
             "status": "NEU",
             "replaced_by": None,
+            "metric_snapshot": {"ISM": {"value": 50, "unit": "Indexpunkte",
+                "source": "TEST_FIXTURE", "data_cutoff": cutoff}},
         }],
     }
 
@@ -383,6 +385,8 @@ def test_generated_register_evidence_passes_the_authoritative_m05_gate(tmp_path)
                 "invalidate_triggers": ["ISM fällt unter 50"], "event_dependencies": [],
                 "asset_classes": ["Aktien"], "candidates": [], "status": status,
                 "replaced_by": None,
+                "metric_snapshot": {"ISM": {"value": 50, "unit": "Indexpunkte",
+                    "source": "TEST_FIXTURE", "data_cutoff": cutoff}},
             }],
         }
         return (

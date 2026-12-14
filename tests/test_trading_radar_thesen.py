@@ -14,6 +14,7 @@ def payload(status="BESTÄTIGT"):
         "confidence": "mittel", "confirm_triggers": ["DXY bestaetigt"],
         "invalidate_triggers": ["DXY bricht"], "event_dependencies": [],
         "asset_classes": ["Gold"], "candidates": [], "status": status, "replaced_by": None,
+        "metric_snapshot": {"DXY": {"value": None, "unit": "Indexpunkte", "source": "FRED:DXY", "data_cutoff": "2026-10-21T18:00:00+02:00"}},
     }]}
 
 
@@ -875,3 +876,65 @@ def test_carried_forward_thesis_without_prior_cutoff_is_not_given_current_cutoff
     assert "Datenstichtag: 2026-12-08T19:00:00+00:00" not in synchronized.split(
         "- Thesen-ID: macro-usd-001", 1
     )[1].split("3. Ereignisradar", 1)[0]
+
+
+def test_new_thesis_requires_nonempty_metric_snapshot(tmp_path):
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"] = {}
+    with pytest.raises(ValueError, match="mindestens eine Kennzahl"):
+        update_register(report(data), str(tmp_path / "register.json"))
+
+
+def test_new_thesis_requires_source_unit_and_timezone_even_when_value_unknown(tmp_path):
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"]["DXY"]["source"] = ""
+    with pytest.raises(ValueError, match="source"):
+        update_register(report(data), str(tmp_path / "register.json"))
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"]["DXY"]["data_cutoff"] = "2026-10-21T18:00:00"
+    with pytest.raises(ValueError, match="Zeitzone"):
+        update_register(report(data), str(tmp_path / "register.json"))
+
+
+def test_existing_thesis_retains_snapshot_when_model_omits_it(tmp_path):
+    path = tmp_path / "register.json"
+    update_register(report(payload("NEU")), str(path))
+    before = json.loads(path.read_text())["theses"][0]["metric_snapshot"]
+    data = payload("BESTÄTIGT")
+    data["theses"][0].pop("metric_snapshot")
+    update_register(report(data), str(path))
+    after = json.loads(path.read_text())["theses"][0]["metric_snapshot"]
+    assert after == before
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf"), True, "", "NaN"])
+def test_new_thesis_rejects_non_finite_boolean_or_empty_metric_values(tmp_path, bad_value):
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"]["DXY"]["value"] = bad_value
+    with pytest.raises(ValueError, match="ungültigen Wert"):
+        update_register(report(data), str(tmp_path / "register.json"))
+
+
+def test_new_thesis_rejects_duplicate_metric_names_after_normalization(tmp_path):
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"][" DXY "] = dict(
+        data["theses"][0]["metric_snapshot"]["DXY"]
+    )
+    with pytest.raises(ValueError, match="doppelte Kennzahl"):
+        update_register(report(data), str(tmp_path / "register.json"))
+
+
+def test_new_thesis_requires_metric_snapshot_object(tmp_path):
+    data = payload("NEU")
+    data["theses"][0]["metric_snapshot"] = None
+    with pytest.raises(ValueError, match="metric_snapshot muss ein Objekt"):
+        update_register(report(data), str(tmp_path / "register.json"))
+
+
+def test_production_prompt_requires_source_bound_snapshot_for_new_theses():
+    source = (Path(__file__).resolve().parents[1] / "Trading_Radar_Alleinauswertung.py").read_text(
+        encoding="utf-8"
+    )
+    assert r'\"metric_snapshot\"' in source
+    assert "Jede NEU-These benötigt zwingend ein nichtleeres metric_snapshot" in source
+    assert "data_cutoff" in source and "ISO-8601-Zeitstempel mit Zeitzone" in source

@@ -1004,6 +1004,7 @@ def test_m05_producer_writes_machine_checkable_before_after_comparison():
             "candidates": [],
             "status": "NEU",
             "replaced_by": None,
+            "metric_snapshot": {"DXY": {"value": None, "unit": "Indexpunkte", "source": "FRED:DXY", "data_cutoff": "2026-10-30T00:00:00+00:00"}},
         }],
     }
     def thesis_report(data):
@@ -1041,6 +1042,7 @@ def test_m05_bootstrap_snapshot_is_never_misreported_as_comparison_pass():
             "confidence": "mittel", "confirm_triggers": ["Trigger"], "invalidate_triggers": ["Invalidierung"],
             "event_dependencies": [], "asset_classes": ["Aktien"], "candidates": [], "status": "NEU",
             "replaced_by": None,
+            "metric_snapshot": {"DXY": {"value": None, "unit": "Indexpunkte", "source": "FRED:DXY", "data_cutoff": "2026-10-30T00:00:00+00:00"}},
         }],
     }
     with tempfile.TemporaryDirectory() as tmp:

@@ -380,6 +380,14 @@ def test_restored_run_artifact_becomes_real_before_after_comparison_baseline(tmp
             "candidates": [],
             "status": "NEU",
             "replaced_by": None,
+            "metric_snapshot": {
+                "TEST": {
+                    "value": 1,
+                    "unit": "Punkte",
+                    "source": "TEST_FIXTURE",
+                    "data_cutoff": "2026-11-02T00:00:00+00:00",
+                }
+            },
         }],
     }
     report = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload) + "\n```"

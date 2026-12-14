@@ -47,6 +47,8 @@ class TradingRadarReleaseContractTests(unittest.TestCase):
                 "confidence": "medium, conflicting indicators", "confirm_triggers": ["yields rise"],
                 "invalidate_triggers": ["cuts accelerate"], "event_dependencies": ["FOMC"],
                 "asset_classes": ["bonds"], "candidates": ["TLT"], "status": status,
+                "metric_snapshot": {"TEST": {"value": 1, "unit": "Punkte",
+                    "source": "TEST_FIXTURE", "data_cutoff": "2026-10-26T15:00:00+00:00"}},
             }
         def report(theses):
             return "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(
@@ -103,6 +105,8 @@ class TradingRadarReleaseContractTests(unittest.TestCase):
             "invalidate_triggers": ["Preis schließt unterhalb des bestätigten Swing-Tiefs."],
                     "event_dependencies": [], "asset_classes": ["equity"], "candidates": ["AAA"],
                     "status": "NEU",
+                    "metric_snapshot": {"TEST": {"value": 1, "unit": "Punkte",
+                        "source": "TEST_FIXTURE", "data_cutoff": "2026-10-26T15:00:00+00:00"}},
                 }],
             }
             report = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload) + "\n```"
