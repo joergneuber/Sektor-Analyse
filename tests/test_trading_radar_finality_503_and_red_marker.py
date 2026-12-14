@@ -113,27 +113,68 @@ def test_google_api_503_retry_is_bounded_and_propagates_after_final_attempt():
     assert [call.args[0] for call in sleep.call_args_list] == [5.0, 15.0, 30.0]
 
 
-def test_workflow_marks_nicht_final_red_only_after_diagnostics_and_artifacts():
+def test_workflow_keeps_report_gate_and_evidence_order_fail_closed():
     workflow = (ROOT / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8")
-    marker = workflow.index("- name: Trading-Radar NICHT_FINAL als roten Lauf markieren")
-    artifact = workflow.index("- name: Trading-Radar Laufnachweis als Artifact sichern")
-    assert marker > artifact
-    marker_block = workflow[marker:]
-    assert "always()" in marker_block
-    exact_condition = (
-        "if: ${{ always() && "
-        "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL == 'NICHT_FINAL' }}"
+
+    def step_block(step_name):
+        marker = f"- name: {step_name}"
+        start = workflow.index(marker)
+        end = workflow.find("\n      - name:", start + len(marker))
+        assert end != -1, f"Workflow step has no following boundary: {step_name}"
+        return start, workflow[start:end]
+
+    snapshot, snapshot_block = step_block("Trading-Radar Portfolio-/Risiko-Snapshot Ende")
+    report_check, report_block = step_block(
+        "Neue Trading-Radar technisch gültig und frisch verifizieren"
     )
-    assert marker_block.splitlines()[1].strip() == exact_condition
-    assert marker_block.count(exact_condition) == 1
-    assert "echo \"::error::TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" in marker_block
-    assert "exit 1" in marker_block
-    # No free-text/substring trigger: only the exact status output may fail the run.
-    assert "contains(" not in marker_block
-    assert "grep" not in marker_block
-    # The existing report-check remains non-blocking until evidence and artifacts are saved.
-    report_check = workflow[workflow.index("- name: Neue Trading-Radar technisch gültig und frisch verifizieren"):marker]
-    assert "continue-on-error: true" in report_check
+    evidence_gate_result, evidence_gate_block = step_block(
+        "Trading-Radar Evidence nach Report-Gate finalisieren"
+    )
+    evidence_final, evidence_final_block = step_block(
+        "Trading-Radar Evidence final validieren"
+    )
+    artifact, artifact_block = step_block(
+        "Trading-Radar-Laufbericht als Historien-Artifact sichern"
+    )
+
+    assert snapshot < report_check < evidence_gate_result < evidence_final < artifact
+    assert "if: ${{ always() }}" in snapshot_block
+    assert "python trading_radar_run_evidence.py end" in snapshot_block
+
+    assert "id: trading-radar-report-check" in report_block
+    assert "if: always()" in report_block
+    assert "continue-on-error: true" in report_block
+    assert 'echo "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL"' in report_block
+    assert "python trading_radar_report_gate.py" in report_block
+    # A failed report gate must downgrade the report itself, verify one
+    # unambiguous NICHT_FINAL marker, and keep the report explicitly non-final.
+    assert "if ! python trading_radar_report_gate.py" in report_block
+    assert "sed -i 's/^TRADING_RADAR_FACHLICH_FINAL=FINAL$/TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL/'" in report_block
+    assert "report_status_count" in report_block
+    assert "grep -qx 'TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL'" in report_block
+    assert 'echo "TRADING_RADAR_REPORT_MAIL_ELIGIBLE=true" >> "$GITHUB_OUTPUT"' in report_block
+
+    assert "if: ${{ always() && hashFiles('trading_radar_run_evidence_start.json') != '' && hashFiles('trading_radar_run_evidence_end.json') != '' }}" in evidence_gate_block
+    assert "python trading_radar_run_evidence.py gate-result" in evidence_gate_block
+    assert "continue-on-error:" not in evidence_gate_block
+    assert "steps.trading-radar-report-check.outcome" in evidence_gate_block
+    assert "outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL'" in evidence_gate_block
+    assert "id: trading-radar-evidence-final" in evidence_final_block
+    assert "if: ${{ always() && hashFiles('trading_radar_run_evidence_end.json') != '' }}" in evidence_final_block
+    assert "python trading_radar_run_evidence.py validate-final" in evidence_final_block
+    assert "continue-on-error:" not in evidence_final_block
+
+    # The report artifact is audit history, not a publication gate: it must
+    # still be retained for a technically generated NICHT_FINAL report.
+    assert "if: ${{ always() && steps.trading-radar.outputs.status == 'SUCCESS' && steps.trading-radar.outputs.report_path != '' }}" in artifact_block
+    assert "outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL'" in artifact_block
+    assert "path: ${{ steps.trading-radar.outputs.report_path }}" in artifact_block
+    assert "github.run_id" in artifact_block
+    assert "retention-days: 90" in artifact_block
+
+    _, drive_block = step_block("Daten hochladen")
+    assert "steps.trading-radar-report-check.outcome == 'success'" in drive_block
+    assert "outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL'" in drive_block
 
 
 def test_macro_heading_with_mismatched_markdown_delimiters_is_not_rewritten():
@@ -155,18 +196,22 @@ def test_dxy_risk_observation_rejects_unknown_parenthetical_ticker():
     assert any("DXY" in error for error in errors), errors
 
 
-def test_correction_regression_is_a_mandatory_preflight_before_production():
+def test_trading_radar_data_contract_is_a_mandatory_preflight_before_production():
     workflow = (ROOT / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8")
-    regression_name = "- name: Trading-Radar Korrekturregression – Pflicht-Freigabeschranke"
+    regression_name = "- name: Trading-Radar Datenvertrag Regressionstest"
     production_name = "- name: Trading-Radar erstellen"
     regression_index = workflow.index(regression_name)
     production_index = workflow.index(production_name)
     assert regression_index < production_index
+
     next_step = workflow.find("\n      - name:", regression_index + len(regression_name))
+    assert next_step != -1, "Data-contract preflight has no following workflow-step boundary"
     regression_block = workflow[regression_index:next_step]
-    assert "id: trading-radar-correction-regression" in regression_block
-    assert "run: pytest -q tests/test_trading_radar_finality_503_and_red_marker.py" in regression_block
+    assert "id: trading-radar-contract" in regression_block
+    assert 'run: python -m unittest discover -s tests -p "test_trading_radar_data_contract.py"' in regression_block
     assert "continue-on-error:" not in regression_block
+    assert "if:" not in regression_block
+
 
 def test_dxy_risk_observation_rejects_uup_mislabelled_as_dxy():
     report = _FIXTURE.report_fixture()
