@@ -22740,11 +22740,18 @@ def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
         for _label, value in reported_changes
     )
     if comparison_status != "PASS" or not change_evidence_complete:
-        reason = (
-            "deterministischer Vergleich nicht PASS"
-            if comparison_status != "PASS"
-            else "Änderungslisten unvollständig"
-        )
+        if comparison_status != "PASS":
+            reason_evidence = next((
+                line.split(":", 1)[1].strip()
+                for line in evidence_values
+                if line.upper().startswith("THESENREGISTER-GRUND:")
+            ), "")
+            if reason_evidence.casefold() in {"vorzustand fehlt", "vorzustand/strukturierter nachweis fehlt"}:
+                reason = "Vorzustand/strukturierter Nachweis fehlt"
+            else:
+                reason = reason_evidence or "deterministischer Vergleich nicht PASS"
+        else:
+            reason = "Änderungslisten unvollständig"
         canonical_change_line = (
             "Registeränderungen laut Vergleich: NICHT VERIFIZIERT "
             f"({reason})."
