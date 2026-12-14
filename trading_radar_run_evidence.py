@@ -144,6 +144,8 @@ WORKFLOW_COMPONENT_FILES = {
     "Neue Trading-Radar technisch gültig und frisch verifizieren": ("trading_radar_report_gate.py",),
     "Trading-Radar Evidence nach Report-Gate finalisieren": ("trading_radar_run_evidence.py",),
     "Trading-Radar Evidence final validieren": ("trading_radar_run_evidence.py",),
+    "Trading-Radar Diagnosepaket vorbereiten": (".github/workflows/main.yml",),
+    "Trading-Radar Diagnosepaket als Artifact sichern": (".github/workflows/main.yml",),
     "Daten hochladen": ("upload_to_drive.py",),
     "Trading-Radar per E-Mail versenden (FINAL oder klar markiertes NICHT_FINAL)": ("send_mail.py",),
     "Technischen Gemini-Fallback per E-Mail melden": (".github/workflows/main.yml",),

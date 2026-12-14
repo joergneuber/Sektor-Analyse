@@ -7,6 +7,7 @@ in einer echten Gemini-Auswertung aktualisiert.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -591,6 +592,50 @@ def _register_comparison_sha256(previous_sha256: str, current_sha256: str) -> st
     return hashlib.sha256(encoded).hexdigest()
 
 
+
+def _validate_metric_snapshot(value: Any, thesis_id: str) -> dict[str, dict[str, Any]]:
+    """Validate source-bound metric observations; null values remain explicit unknowns."""
+    if not isinstance(value, dict):
+        raise ValueError(f"These {thesis_id}: metric_snapshot muss ein Objekt sein")
+    if not value:
+        raise ValueError(f"These {thesis_id}: neue These benötigt mindestens eine Kennzahl in metric_snapshot")
+    checked: dict[str, dict[str, Any]] = {}
+    for name, observation in value.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(observation, dict):
+            raise ValueError(f"These {thesis_id}: ungültiger metric_snapshot-Eintrag")
+        required = {"value", "unit", "source", "data_cutoff"}
+        missing = required - observation.keys()
+        if missing:
+            raise ValueError(f"These {thesis_id}: Kennzahl {name} fehlen Felder: {', '.join(sorted(missing))}")
+        metric_value = observation.get("value")
+        if metric_value is not None and (
+            isinstance(metric_value, bool)
+            or not isinstance(metric_value, (int, float))
+            or (isinstance(metric_value, float) and not math.isfinite(metric_value))
+        ):
+            raise ValueError(f"These {thesis_id}: Kennzahl {name} besitzt einen ungültigen Wert")
+        for field in ("unit", "source", "data_cutoff"):
+            if not isinstance(observation.get(field), str) or not observation[field].strip():
+                raise ValueError(f"These {thesis_id}: Kennzahl {name} benötigt {field}")
+        try:
+            dt = datetime.fromisoformat(observation["data_cutoff"].replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"These {thesis_id}: Kennzahl {name} benötigt ISO-8601 data_cutoff") from exc
+        if dt.tzinfo is None:
+            raise ValueError(f"These {thesis_id}: Kennzahl {name} benötigt Zeitzone im data_cutoff")
+        normalized_name = name.strip()
+        if normalized_name in checked:
+            raise ValueError(
+                f"These {thesis_id}: doppelte Kennzahl nach Normalisierung: {normalized_name}"
+            )
+        checked[normalized_name] = {
+            "value": metric_value,
+            "unit": observation["unit"].strip(),
+            "source": observation["source"].strip(),
+            "data_cutoff": dt.isoformat(timespec="seconds"),
+        }
+    return checked
+
 def update_register(report: str, register_path: str, *, data_cutoff: str | None = None) -> dict[str, Any]:
     """Validiert und schreibt Register atomar; ohne Block bleibt Datei unangetastet."""
     payload = extract_thesis_payload(report)
@@ -640,6 +685,17 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
         previous_thesis_count = len(previous_thesis_versions)
         previous_active_count = sum(1 for item in previous_thesis_versions if item["active"])
     old_by_id = {item.get("thesis_id"): item for item in previous["theses"] if isinstance(item, dict)}
+    # New identities must arrive with their own source-bound metric snapshot.
+    # Existing identities may omit the extension; their persisted observation is retained.
+    for thesis in theses:
+        old = old_by_id.get(thesis["thesis_id"])
+        supplied = thesis.get("metric_snapshot")
+        if old is None:
+            thesis["metric_snapshot"] = _validate_metric_snapshot(supplied, thesis["thesis_id"])
+        elif supplied is None or supplied == {}:
+            thesis["metric_snapshot"] = dict(old.get("metric_snapshot") or {})
+        else:
+            thesis["metric_snapshot"] = _validate_metric_snapshot(supplied, thesis["thesis_id"])
     incoming_ids = {item["thesis_id"] for item in theses}
     carried_forward_ids: list[str] = []
     # Omission is not evidence of invalidation. Preserve every omitted active
@@ -694,7 +750,7 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
             "thesis", "expected_movement", "horizon", "time_horizon", "alternative", "evidence",
             "counter_evidence", "confidence", "confirm_triggers",
             "invalidate_triggers", "event_dependencies", "asset_classes",
-            "candidates", "status", "replaced_by",
+            "candidates", "status", "replaced_by", "metric_snapshot",
         )
         changed = not old or any(old.get(field) != entry.get(field) for field in content_fields)
         old_version = int(old.get("version", 0) or 0)
