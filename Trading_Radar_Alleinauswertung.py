@@ -20924,6 +20924,152 @@ def _trading_radar_marktrotation_zu_kandidaten(text):
 
 
 
+def _trading_radar_index_delta_datenstand_synchronisieren(executive, cutoff):
+    """Align the current S&P 500 delta claim with the completed-session matrix date.
+
+    Historical predecessor wording inside the Vorher clause is intentionally
+    preserved; only the current claim and the Nachher clause are synchronized.
+    """
+    if not isinstance(executive, str) or not executive:
+        return executive
+    if not isinstance(cutoff, str) or not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", cutoff):
+        return executive
+    try:
+        datetime.date.fromisoformat(cutoff)
+    except ValueError:
+        return executive
+
+    updated = []
+    for original in executive.splitlines(keepends=True):
+        content = original.rstrip("\r\n")
+        ending = original[len(content):]
+        if (
+            re.search(r"(?i)\^GSPC", content)
+            and re.search(r"(?i)\[GEÄNDERT\]", content)
+            and re.search(r"(?i)Datenstand\s+20\d{2}-\d{2}-\d{2}", content)
+        ):
+            before_match = re.search(r"(?i)\(Vorher\s*:", content)
+            if before_match:
+                prefix = content[:before_match.start()]
+                history = content[before_match.start():]
+                prefix = re.sub(
+                    r"(?i)(Datenstand\s+)20\d{2}-\d{2}-\d{2}",
+                    lambda m: m.group(1) + cutoff,
+                    prefix,
+                )
+                nachher = re.search(r"(?i)(→\s*Nachher\s*:\s*)", history)
+                if nachher:
+                    history = (
+                        history[:nachher.end()]
+                        + re.sub(
+                            r"(?i)(Datenstand\s+)20\d{2}-\d{2}-\d{2}",
+                            lambda m: m.group(1) + cutoff,
+                            history[nachher.end():],
+                        )
+                    )
+                content = prefix + history
+            else:
+                content = re.sub(
+                    r"(?i)(Datenstand\s+)20\d{2}-\d{2}-\d{2}",
+                    lambda m: m.group(1) + cutoff,
+                    content,
+                    count=1,
+                )
+        updated.append(content + ending)
+    return "".join(updated)
+
+
+def _trading_radar_relative_staerke_matrix_kanonischen_block(asset):
+    """Select the canonical SPY-relative matrix, not an earlier legacy duplicate."""
+    if not isinstance(asset, str) or not asset:
+        return ""
+    headings = list(re.finditer(
+        r"(?im)^Relative-Stärke-Matrix\s*\([^\r\n]*\)\s*:?[^\r\n]*",
+        asset,
+    ))
+    if not headings:
+        return ""
+    blocks = []
+    for index, match in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(asset)
+        blocks.append(asset[match.start():end])
+    canonical = [
+        block for block in blocks
+        if (
+            re.search(r"(?i)Sektoren\s*\(SPY-relative\s+Verhältnis-RS\)", block)
+            and re.search(r"(?im)^- .*?\b1M-RS\b.*?;\s*3M-RS\b", block)
+        )
+    ]
+    return canonical[-1] if canonical else blocks[0]
+
+
+def _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text):
+    """Keep the canonical SPY-relative matrix when a malformed duplicate exists.
+
+    The canonical block is identified by its explicit SPY-relative header and
+    1M-RS/3M-RS rows. Non-matrix asset-class prose and all other report sections
+    remain untouched.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    section_match = re.search(
+        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?4[.)·][ \t]*Assetklassenvergleich[^\r\n]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?5[.)·][ \t]*Technische Kandidaten\b)",
+        text,
+    )
+    if not section_match:
+        return text
+    body = section_match.group("body")
+    headings = list(re.finditer(
+        r"(?im)^Relative-Stärke-Matrix\s*\([^\r\n]*\)\s*:?[^\r\n]*",
+        body,
+    ))
+    if not headings:
+        return text
+
+    # A known entity-name expansion corrupts the literal RS abbreviation.
+    # Normalize only matrix header/metric lines. Text elsewhere in section 4
+    # may legitimately refer to Reliance, Inc. and must remain byte-identical.
+    normalized_lines = []
+    for line in body.splitlines(keepends=True):
+        is_sector_header = bool(re.match(r"(?i)^[ \t]*Sektoren\s*\(", line))
+        is_sector_metric = bool(
+            re.match(
+                r"(?i)^[ \t]*-\s+.*\b(?:1M|3M)-Reliance, Inc\.\s*\(RS\)",
+                line,
+            )
+        )
+        is_sector_summary = bool(
+            re.match(r"(?i)^[ \t]*Sektor-Reliance, Inc\.\s*\(RS\)-", line)
+        )
+        if is_sector_header or is_sector_metric or is_sector_summary:
+            line = re.sub(r"(?i)Reliance, Inc\.\s*\(RS\)", "RS", line)
+        normalized_lines.append(line)
+    body = "".join(normalized_lines)
+    headings = list(re.finditer(
+        r"(?im)^Relative-Stärke-Matrix\s*\([^\r\n]*\)\s*:?[^\r\n]*",
+        body,
+    ))
+    canonical = []
+    for match in headings:
+        next_start = next(
+            (item.start() for item in headings if item.start() > match.start()),
+            len(body),
+        )
+        block = body[match.start():next_start]
+        if (
+            re.search(r"(?i)Sektoren\s*\(SPY-relative\s+Verhältnis-RS\)", block)
+            and re.search(r"(?im)^- .*?\b1M-RS\b.*?;\s*3M-RS\b", block)
+        ):
+            canonical.append((match.start(), next_start))
+    if len(headings) > 1 and canonical:
+        keep_start, keep_end = canonical[-1]
+        # Remove earlier duplicate matrix blocks, preserving prose before the
+        # first matrix and retaining the last canonical matrix plus its summary.
+        body = body[:headings[0].start()] + body[keep_start:keep_end] + body[keep_end:]
+    return text[:section_match.start("body")] + body + text[section_match.end("body"):]
+
+
 def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     """Synchronize current executive prose with the deterministic live snapshot/matrix.
 
@@ -20967,13 +21113,17 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         r"(?:\s+von\s+11\s+ETFs)?\b",
         snapshot,
     )
-    matrix_match = re.search(
-        r"(?ims)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);.*\Z",
-        asset,
-    )
-    if not matrix_match:
+    matrix_block = _trading_radar_relative_staerke_matrix_kanonischen_block(asset)
+    if not matrix_block:
         return text
-    matrix_block = matrix_match.group(0)
+    matrix_cutoff_match = re.search(
+        r"(?im)^Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+        matrix_block,
+    )
+    if matrix_cutoff_match:
+        executive = _trading_radar_index_delta_datenstand_synchronisieren(
+            executive, matrix_cutoff_match.group(1)
+        )
 
     sector_values = {}
     row_pattern = re.compile(
@@ -21182,7 +21332,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 + body
                 + text[section4_match.end("body"):]
             )
-    return text
+    return _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text)
 
 
 def _trading_radar_lesefassung_komprimieren(text):
@@ -22564,40 +22714,69 @@ def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
         r"Thesenregister geprueft, keine aenderung|Keine Änderung im Thesenregister|"
         r"Keine Aenderung im Thesenregister)(?:;[^\r\n]*)?[^\r\n]*$"
     )
-    if comparison_status != "PASS":
-        body = re.sub(
-            no_change_claim_pattern,
-            "Register-Vergleich nicht möglich; Vorzustand/strukturierter Nachweis fehlt.",
-            body,
-        )
-    else:
-        evidence_map = {}
+    evidence_map = {}
+    if comparison_status == "PASS":
         for item in evidence_values:
             if ":" in item:
                 key, value = item.split(":", 1)
                 evidence_map[key.strip().upper()] = value.strip()
-        change_labels = (
-            ("THESEN_NEU", "Neue"),
-            ("THESEN_AKTUALISIERT", "Aktualisiert"),
-            ("THESEN_ARCHIVIERT", "Archiviert"),
+
+    change_labels = (
+        ("THESEN_NEU", "Neue"),
+        ("THESEN_AKTUALISIERT", "Aktualisiert"),
+        ("THESEN_ARCHIVIERT", "Archiviert"),
+    )
+    reported_changes = [
+        (label, evidence_map.get(key, "NICHT VERFÜGBAR"))
+        for key, label in change_labels
+    ]
+    changed = [
+        f"{label}: {value}"
+        for label, value in reported_changes
+        if value.strip().upper() not in {"", "KEINE", "NICHT VERFÜGBAR"}
+    ]
+    change_evidence_complete = all(
+        value.strip().upper() not in {"", "NICHT VERFÜGBAR"}
+        for _label, value in reported_changes
+    )
+    if comparison_status != "PASS" or not change_evidence_complete:
+        reason = (
+            "deterministischer Vergleich nicht PASS"
+            if comparison_status != "PASS"
+            else "Änderungslisten unvollständig"
         )
-        reported_changes = [
-            (label, evidence_map.get(key, "NICHT VERFÜGBAR"))
-            for key, label in change_labels
-        ]
-        changed = [
-            f"{label}: {value}"
-            for label, value in reported_changes
-            if value.strip().upper() not in {"", "KEINE", "NICHT VERFÜGBAR"}
-        ]
-        if changed:
-            # Deterministic register evidence outranks a model-generated
-            # no-change sentence. Keep the gate strict; repair the prose.
-            body = re.sub(
-                no_change_claim_pattern,
-                "Registeränderungen laut Vergleich: " + "; ".join(changed) + ".",
-                body,
-            )
+        canonical_change_line = (
+            "Registeränderungen laut Vergleich: NICHT VERIFIZIERT "
+            f"({reason})."
+        )
+    elif changed:
+        canonical_change_line = "Registeränderungen laut Vergleich: " + "; ".join(changed) + "."
+    else:
+        canonical_change_line = "Registeränderungen laut Vergleich: Keine Änderungen."
+
+    # Keep exactly one canonical change line. Remove free-form no-change
+    # claims first, then replace the first existing register line and discard
+    # duplicates. This prevents conflicting or repeated summaries when both
+    # legacy prose forms occur in the same report.
+    register_line_pattern = re.compile(
+        r"^[ \t]*(?:Registeränderungen laut Vergleich|Registeraenderungen laut Vergleich)\s*:"
+    )
+    normalized_lines = []
+    canonical_line_written = False
+    for line in body.splitlines(keepends=True):
+        if re.match(no_change_claim_pattern, line):
+            continue
+        if register_line_pattern.match(line):
+            if not canonical_line_written:
+                ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+                normalized_lines.append(canonical_change_line + ending)
+                canonical_line_written = True
+            continue
+        normalized_lines.append(line)
+    body = "".join(normalized_lines)
+    if not canonical_line_written:
+        body = body.rstrip() + "\n" + canonical_change_line + "\n"
+
     body = re.sub(
         r"(?im)^[ \t]*(?:THESENREGISTER-VERGLEICH|VORHER-SHA256|NACHHER-SHA256|"
         r"AKTIVE_THESEN|VORHER_THESEN_COUNT|VORHER_AKTIVE_THESEN|NACHHER_THESEN_COUNT|NACHHER_AKTIVE_THESEN|"
