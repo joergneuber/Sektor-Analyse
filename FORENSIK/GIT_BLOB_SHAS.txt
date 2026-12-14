@@ -1,0 +1,21 @@
+Git-Blob-SHA-1 (GitHub main baseline vs. corrected package)
+
+Trading_Radar_Alleinauswertung.py
+  GitHub main baseline blob: 2e3a2cf5367bfdffe62db3e8b16761db08d85de7
+  ZIP patched blob:          ddfc986b5f32fc4d0725e5ab5d81cd0cf24726a0
+  bytes: 1366679 -> 1367449
+
+tests/test_trading_radar_20261102_regressions.py
+  GitHub main baseline blob: 3b3e0d42337f73aa7e849b5a07fad0b000a45408
+  ZIP patched blob:          cffb7df29aecfb164c5d52b4f9e2d4567b71d6de
+  bytes: 34160 -> 34803
+
+tests/test_trading_radar_m01_m09_fixes.py
+  GitHub main baseline blob: f558f80d8c837d1cbd05044551754a853e79d06e
+  ZIP patched blob:          a4677bdc13ba7b77d740c29bf96181ba673584bc
+  bytes: 106943 -> 108007
+
+tests/test_trading_radar_run430071_regressions.py
+  GitHub main baseline blob: 9de73c1b0294d7e69de90286536cfe3e01e30105
+  ZIP patched blob:          f8e3d50ec3fc9d28f58d06da7fac2fa54e3ddb74
+  bytes: 17624 -> 18652

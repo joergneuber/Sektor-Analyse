@@ -1,0 +1,132 @@
+--- GitHub-main@11770/Trading_Radar_Alleinauswertung.py
++++ Korrekturpaket/Trading_Radar_Alleinauswertung.py
+@@ -8495,9 +8495,15 @@
+                     "\"confirm_triggers\":[\"Bestätigungstrigger\"],"
+                     "\"invalidate_triggers\":[\"Invalidierungstrigger\"],"
+                     "\"event_dependencies\":[],\"asset_classes\":[],\"candidates\":[],"
++                    "\"metric_snapshot\":{\"kennzahl_name\":{\"value\":null,\"unit\":\"Einheit\","
++                    "\"source\":\"konkrete bereitgestellte Quelle\",\"data_cutoff\":\"ISO-Zeitstempel\"}},"
+                     "\"status\":\"NEU|BESTÄTIGT|ABGESCHWÄCHT|WARTET AUF EREIGNIS|INVALIDIERT|ERSETZT\",\"replaced_by\":null}]}. "
+                     "Nutze ausschließlich die folgenden Berichtsfakten und das Register. "
+-                    "Erfinde keine Zahl, Schwelle, Ereignis oder Gegenbeleg. Nutze bestehende thesis_id/version; "
++                    "Jede neue thesis_id benötigt mindestens eine Kennzahl in metric_snapshot; value darf nur dann null sein, "
++                    "wenn der Wert in den bereitgestellten Fakten ausdrücklich nicht verfügbar ist. unit, source und data_cutoff "
++                    "sind immer konkret anzugeben. Keine Kennzahl, Quelle, Einheit oder Datenstichtag erfinden. "
++                    "Bei einer bereits im Register vorhandenen thesis_id metric_snapshot NICHT neu ausgeben oder aktualisieren; "
++                    "der persistierte Snapshot wird unverändert übernommen. Erfinde keine Zahl, Schwelle, Ereignis oder Gegenbeleg. Nutze bestehende thesis_id/version; "
+                     "archivierte thesis_id sind endgültig gesperrt und dürfen niemals reaktiviert werden. "
+                     "Ein nach Archivierung erneut belastbar auftretendes Thema benötigt eine neue deterministische thesis_id, "
+                     "Status NEU und version=1; die alte ID bleibt archiviert. "
+
+--- GitHub-main@11770/tests/test_trading_radar_20261102_regressions.py
++++ Korrekturpaket/tests/test_trading_radar_20261102_regressions.py
+@@ -558,12 +558,25 @@
+     payload = extract_thesis_json(report)
+     first = dict(payload["theses"][0])
+     second = dict(first)
++    # The historical source does not expose a separately attributable numeric
++    # metric for these two records. Keep that absence explicit (null), rather
++    # than inventing a value or weakening the production requirement.
++    legacy_metric = {
++        "historical_unquantified_observation": {
++            "value": None,
++            "unit": "nicht verfügbar",
++            "source": "Testfixture trading_radar_run1270_original.txt; keine separat rekonstruierbare Kennzahl",
++            "data_cutoff": payload["data_cutoff"],
++        }
++    }
++    first["metric_snapshot"] = dict(legacy_metric)
+     second.update({
+         "thesis_id": "METALS_BOTTOM_2026", "version": 1,
+         "thesis": "Edelmetall-Bodenbildung",
+         "evidence": ["Originalbericht: alle vier Edelmetalle unter EMA200/WMA200"],
+         "counter_evidence": ["Originalbericht: keine bestätigte bullische Divergenz"],
+         "status": "INVALIDIERT",
++        "metric_snapshot": dict(legacy_metric),
+     })
+     complete = {"data_cutoff": payload["data_cutoff"], "theses": [first, second]}
+     assert validate_thesis_ids_match_report(report, complete) == []
+
+--- GitHub-main@11770/tests/test_trading_radar_m01_m09_fixes.py
++++ Korrekturpaket/tests/test_trading_radar_m01_m09_fixes.py
+@@ -266,6 +266,14 @@
+         "confidence": "mittel", "confirm_triggers": ["Trigger A"],
+         "invalidate_triggers": ["Trigger B"], "event_dependencies": [],
+         "asset_classes": ["Aktien"], "candidates": [], "status": "BESTÄTIGT",
++        "metric_snapshot": {
++            "fixture_metric_unavailable": {
++                "value": None,
++                "unit": "nicht verfügbar",
++                "source": "synthetischer Testdatensatz; kein realer Marktwert",
++                "data_cutoff": "2026-11-01T12:00:00+00:00",
++            }
++        },
+     }
+     payload = {"data_cutoff": "2026-11-01T12:00:00+00:00", "theses": [thesis]}
+     report = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload) + "\n```"
+@@ -940,6 +948,9 @@
+     assert "TRADING_RADAR_THESEN_JSON" in source
+     assert "Trading-Radar-Thesenregister-Struktur-Retry" in source
+     assert "thesis_id" in source and "confirm_triggers" in source
++    assert "metric_snapshot" in source
++    assert "Jede neue thesis_id benötigt mindestens eine Kennzahl" in source
++    assert "metric_snapshot NICHT neu ausgeben oder aktualisieren" in source
+ 
+ 
+ def test_m01_benchmark_section_does_not_call_msc_world_msc_inc():
+@@ -991,6 +1002,18 @@
+             "event_dependencies": [],
+             "asset_classes": ["Aktien", "Energie"],
+             "candidates": [],
++            "metric_snapshot": {
++                "XLE_3M_relative_strength": {
++                    "value": 19.81, "unit": "%",
++                    "source": "bereitgestellte Test-Berichtsfakten: XLE 3M",
++                    "data_cutoff": "2026-11-01T19:30:53+00:00",
++                },
++                "XLP_3M_relative_strength": {
++                    "value": 6.07, "unit": "%",
++                    "source": "bereitgestellte Test-Berichtsfakten: XLP 3M",
++                    "data_cutoff": "2026-11-01T19:30:53+00:00",
++                },
++            },
+             "status": "NEU",
+         }],
+     }
+
+--- GitHub-main@11770/tests/test_trading_radar_run430071_regressions.py
++++ Korrekturpaket/tests/test_trading_radar_run430071_regressions.py
+@@ -1,4 +1,6 @@
+ from pathlib import Path
++import json
++import re
+ 
+ from trading_radar_market_first import normalize_event_section
+ from trading_radar_neuauswertung import (
+@@ -41,6 +43,26 @@
+     payload = extract_thesis_payload(report)
+     assert payload is not None
+     assert payload["theses"][0]["thesis_id"] == "THESIS-01"
++    # The source fixture explicitly contains these two numeric observations.
++    # Add their provenance to the in-memory legacy JSON fence without changing
++    # the fixture or relaxing the production snapshot requirement.
++    cutoff = payload["data_cutoff"]
++    payload["theses"][0]["metric_snapshot"] = {
++        "ism_manufacturing_pmi": {
++            "value": 55.5, "unit": "Indexpunkte",
++            "source": "Testfixture trading_radar_run430071_original.txt, Abschnitt 2",
++            "data_cutoff": cutoff,
++        },
++        "us_10y_treasury_yield": {
++            "value": 4.90, "unit": "%",
++            "source": "Testfixture trading_radar_run430071_original.txt, Abschnitt 2",
++            "data_cutoff": cutoff,
++        },
++    }
++    generic = re.search(r"(?ms)^```json[ \t]*\r?\n(.*?)^```[ \t]*$", report)
++    assert generic is not None
++    replacement = "```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
++    report = report[:generic.start()] + replacement + report[generic.end():]
+ 
+     register_path = tmp_path / "register.json"
+     first = update_register(report, str(register_path))
