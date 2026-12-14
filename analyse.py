@@ -210,6 +210,7 @@ MOMENTUM_EMA50_ABSTAND_PROZENT = 5.0
 MOMENTUM_EMA50_MAX_ABSTAND_PROZENT = 15.0
 HEBELTRADER_KANDIDATEN = []
 HEBELTRADER_FUNNEL = {}
+HEBELTRADER_EXPORT_DATEN = []
 
 
 def _hebeltrader_teilkriterien(ticker, name, sektor, markt, waehrung, data, entry, stop):
@@ -318,7 +319,10 @@ def _hebeltrader_teilkriterien(ticker, name, sektor, markt, waehrung, data, entr
             HEBELTRADER_KANDIDATEN.append({
                 "Ticker": str(ticker), "Name": str(name), "Sektor": str(sektor),
                 "Markt": str(markt), "Waehrung": str(waehrung), "Kurs": kurs,
-                "Kriterien": kriterien, "Eigene_5T": eigene_5t, **ziele,
+                "Einstieg": round(float(entry), 2) if entry is not None else None,
+                "Kriterien": kriterien, "Eigene_5T": eigene_5t,
+                "Datenstand": str(data.index[-1].date()) if hasattr(data.index[-1], "date") else str(data.index[-1])[:10],
+                **ziele,
             })
     except Exception as e:
         print(f"DEBUG-HEBELTRADER: {ticker} -> Teilkriterien nicht berechenbar ({type(e).__name__}: {e})")
@@ -387,7 +391,7 @@ def _hebeltrader_finalisieren(df_perf, df_perf_eu):
     bei den vier Momentum-Kriterien werden zusaetzlich die Einzel-Ausfaelle
     ausgewiesen. Die bestehende 5/5- und CRV-Logik bleibt unveraendert.
     """
-    global HEBELTRADER_FUNNEL
+    global HEBELTRADER_FUNNEL, HEBELTRADER_EXPORT_DATEN
 
     sektor_5t = {}
     sektor_rotation = {}
@@ -525,9 +529,95 @@ def _hebeltrader_finalisieren(df_perf, df_perf_eu):
                             'Rotation_Score': rot_score, 'Sektor_In_Top': in_top})
             funnel['finale_treffer'] += 1
 
+    final_keys = {
+        (str(row.get("Ticker") or ""), str(row.get("Markt") or ""), str(row.get("Sektor") or ""))
+        for row in treffer
+    }
+    HEBELTRADER_EXPORT_DATEN = []
+    for kand in HEBELTRADER_KANDIDATEN:
+        own_5t = kand.get("Eigene_5T")
+        sector_5t_value = sektor_5t.get(str(kand.get("Sektor") or ""))
+        core_criteria = [
+            {"label": str(label), "result": bool(value[0]), "detail": str(value[1])}
+            for label, value in kand.get("Kriterien", {}).items()
+        ]
+        # Der bestehende Funnel prüft die fünfte Sektorbedingung erst nach
+        # Bestehen aller vier Kernkriterien. Für früh ausgeschiedene Titel wird
+        # deshalb kein Sektor-RS-Ergebnis nachträglich berechnet.
+        core_passed = len(core_criteria) == 4 and all(x["result"] for x in core_criteria)
+        crv_passed = (
+            (kand.get("CRV1") is not None and kand.get("CRV1") >= 1.0)
+            or (kand.get("CRV2") is not None and kand.get("CRV2") >= 1.0)
+        )
+        sector_stage_reached = core_passed and crv_passed
+        sector_available = sector_stage_reached and own_5t is not None and sector_5t_value is not None
+        sector_delta = round(float(own_5t) - float(sector_5t_value), 4) if sector_available else None
+        sector_entry = {
+            "series_id": "SECTOR_RS_HEBELTRADER",
+            "value": sector_delta,
+            "stock_performance": own_5t if core_passed else None,
+            "sector_performance": sector_5t_value if core_passed else None,
+            "sector": kand.get("Sektor"),
+            "market": kand.get("Markt"),
+            "sector_etf": None,
+            "source": "analyse.py",
+            "source_field": "Eigene_5T minus Performance.5T",
+            "period": "5T",
+            "as_of": kand.get("Datenstand"),
+            "benchmark": None,
+            "criterion_met": (float(own_5t) > float(sector_5t_value)) if sector_available else None,
+            "available": sector_available,
+            "unavailable_reason": (
+                None if sector_available else (
+                    "Sektorvergleich im bestehenden Funnel nicht erreicht"
+                    if not core_passed else (
+                        "Sektorvergleich im bestehenden Funnel wegen CRV-Gate nicht erreicht"
+                        if not crv_passed else "Aktien- oder Sektor-5T-Wert nicht verfügbar"
+                    )
+                )
+            ),
+        }
+        HEBELTRADER_EXPORT_DATEN.append({
+            "ticker": str(kand.get("Ticker") or ""),
+            "name": kand.get("Name"),
+            "sector": kand.get("Sektor"),
+            "market": kand.get("Markt"),
+            "as_of": kand.get("Datenstand"),
+            "criteria": core_criteria,
+            "sector_relative_strength": sector_entry,
+            "existing_5of5_hit": (
+                str(kand.get("Ticker") or ""),
+                str(kand.get("Markt") or ""),
+                str(kand.get("Sektor") or ""),
+            ) in final_keys,
+            "technical_values": {
+                key: kand.get(key)
+                for key in ("Kurs", "Einstieg", "Stop", "TP1", "TP2", "CRV1", "CRV2", "Risk_Perc")
+            },
+            "market": kand.get("Markt"),
+        })
+
     HEBELTRADER_FUNNEL = funnel
     treffer.sort(key=lambda t: -t['Score'])
     return treffer
+
+
+def _exportiere_hebeltrader_daten(today: str) -> str:
+    """Persistiert die bereits berechneten HEBELTRADER-Daten für B28-Handoff.
+
+    Diese Datei verändert weder Funnel, Filter, Score noch Kandidatenentscheidung.
+    """
+    path = f"Hebeltrader_Analyse_Daten({today}).json"
+    payload = {
+        "schema_version": 1,
+        "source": "analyse.py",
+        "as_of": today,
+        "candidates": HEBELTRADER_EXPORT_DATEN,
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+        handle.write("\n")
+    return path
 
 
 
@@ -4588,6 +4678,11 @@ if __name__ == "__main__":
     # Hebeltrader-Kandidaten kommen aus ALLEN geprueften Tickern, nicht nur
     # den als Trendfolge-Setup erkannten.
     hebeltrader_treffer = _hebeltrader_finalisieren(df_perf_valid, df_perf_eu_valid)
+    try:
+        export_path = _exportiere_hebeltrader_daten(today)
+        print(f"HEBELTRADER-B28-DATEN: {export_path} ({len(HEBELTRADER_EXPORT_DATEN)} Datensätze)")
+    except Exception as export_exc:
+        print(f"WARNUNG: HEBELTRADER-B28-Datenexport fehlgeschlagen: {export_exc}")
     print(f"DEBUG: {len(hebeltrader_treffer)} Hebeltrader-Treffer (Schwelle "
           f"{HEBELTRADER_SCHWELLE}/5) von {len(HEBELTRADER_KANDIDATEN)} geprueften Titeln.")
     print("HEBELTRADER-FUNNEL:")

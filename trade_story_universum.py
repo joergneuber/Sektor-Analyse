@@ -10,7 +10,8 @@ import csv
 import json
 import os
 import re
-from datetime import date
+from datetime import date, datetime, timezone
+import hashlib
 from typing import Any
 
 
@@ -53,8 +54,111 @@ def _read_csv(path: str) -> list[dict[str, str]]:
         return [dict(r) for r in csv.DictReader(f, dialect=dialect)]
 
 
+
+def _raw_value(row: dict[str, Any], *names: str) -> Any:
+    lowered = {str(k).strip().casefold(): v for k, v in row.items()}
+    for name in names:
+        value = lowered.get(name.casefold())
+        if value is not None and str(value).strip() and str(value).strip().lower() not in {"nan", "none"}:
+            return value
+    return None
+
+
+def _number(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = float(str(value).strip().replace("%", "").replace(",", "."))
+        return number if number == number and abs(number) != float("inf") else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _date_from_path(path: str | None) -> str | None:
+    match = re.search(r"(20\d{2}-\d{2}-\d{2})", os.path.basename(path or ""))
+    return match.group(1) if match else None
+
+
+def _provenance(source: str, source_field: str | None, as_of: str | None,
+                period: str | None = None, benchmark: str | None = None,
+                sector_etf: str | None = None) -> dict[str, Any]:
+    return {
+        "source": source,
+        "source_field": source_field,
+        "as_of": as_of,
+        "period": period,
+        "benchmark": benchmark,
+        "sector_etf": sector_etf,
+    }
+
+
+def _setup_id(ticker: str, strategy: str, source: str, as_of: str | None,
+              setup_type: Any, pattern: Any) -> str:
+    raw = "|".join(str(x or "") for x in (ticker, strategy, source, as_of, setup_type, pattern))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _technical_setup(row: dict[str, Any], source: str, status: str,
+                     direction: str = "Long", as_of: str | None = None,
+                     strategy: str | None = None) -> dict[str, Any] | None:
+    ticker = _ticker(_value(row, *TICKER_FIELDS))
+    setup_type = _value(row, "Setup_Typ", "Trendfolge_Setup", "Trendwende_Setup") or None
+    pattern = _value(row, "Pattern") or None
+    technical_keys = (
+        "Setup_Typ", "Pattern", "Status2", "Status_Grund", "CRV1", "CRV2",
+        "Kurs", "Einstieg", "Stop", "TP1", "TP2", "Risk_Perc",
+    )
+    if not any(_raw_value(row, key) is not None for key in technical_keys):
+        return None
+    strategy_name = strategy or source.upper().replace("-", "_").replace(" ", "_")
+    field_map = {
+        "setup_type": setup_type,
+        "pattern": pattern,
+        "status": _value(row, "Status2", "Status") or status,
+        "status_reason": _value(row, "Status_Grund") or None,
+        "crv1": _number(_raw_value(row, "CRV1")),
+        "crv2": _number(_raw_value(row, "CRV2")),
+        "course": _number(_raw_value(row, "Kurs")),
+        "entry": _number(_raw_value(row, "Einstieg", "Entry")),
+        "stop": _number(_raw_value(row, "Stop")),
+        "tp1": _number(_raw_value(row, "TP1")),
+        "tp2": _number(_raw_value(row, "TP2")),
+        "risk_perc": _number(_raw_value(row, "Risk_Perc")),
+        "direction": direction,
+        "source": source,
+        "as_of": as_of,
+    }
+    field_map["setup_id"] = _setup_id(ticker, strategy_name, source, as_of, setup_type, pattern)
+    field_map["available"] = True
+    field_map["unavailable_reason"] = None
+    return field_map
+
+
+def _append_unique(target: list, value: dict[str, Any], identity: str) -> None:
+    def identity_value(entry: dict[str, Any]) -> Any:
+        if identity == "series_id":
+            return tuple(entry.get(field) for field in (
+                "series_id", "market", "benchmark", "period", "sector_etf"
+            ))
+        return entry.get(identity)
+
+    key = identity_value(value)
+    if identity == "series_id":
+        value.setdefault("series_instance_id", "|".join(str(part or "") for part in key))
+    for index, existing in enumerate(target):
+        if not isinstance(existing, dict) or identity_value(existing) != key:
+            continue
+        old_date = str(existing.get("as_of") or "")
+        new_date = str(value.get("as_of") or "")
+        if new_date and (not old_date or new_date > old_date):
+            target[index] = value
+        return
+    target.append(value)
+
+
 def _candidate_from_row(row: dict[str, Any], source: str, status: str,
-                        direction: str = "Long", extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                        direction: str = "Long", extra: dict[str, Any] | None = None,
+                        as_of: str | None = None) -> dict[str, Any] | None:
     tk = _ticker(_value(row, *TICKER_FIELDS))
     name = _value(row, *NAME_FIELDS)
     if not tk and not name:
@@ -74,10 +178,27 @@ def _candidate_from_row(row: dict[str, Any], source: str, status: str,
         v = _value(row, key)
         if v:
             item[key] = v
+
+    rs_value = _number(_raw_value(row, "RS_vs_Benchmark%"))
+    benchmark = _value(row, "Benchmark", "RS_Benchmark") or None
+    if rs_value is not None or benchmark:
+        item["stock_relative_strength"] = {
+            "value": rs_value,
+            "unit": "%",
+            "benchmark": benchmark,
+            "period": _value(row, "RS_Period", "RS_Zeitraum") or None,
+            **_provenance(source, "RS_vs_Benchmark%", as_of, benchmark=benchmark),
+            "available": rs_value is not None,
+            "unavailable_reason": None if rs_value is not None else "Quellwert nicht vorhanden",
+        }
+
+    setup_sources = {"Trendwende", "Short-Setup", "Edelmetalle-Setup"}
+    setup = _technical_setup(row, source, status, direction, as_of) if source in setup_sources else None
+    if setup:
+        item["technical_confirmations"] = [setup]
     if extra:
         item.update(extra)
     return item
-
 
 def _merge(target: dict[str, dict[str, Any]], item: dict[str, Any]) -> None:
     key = item.get("ticker") or str(item.get("name") or "").casefold()
@@ -104,19 +225,34 @@ def _merge(target: dict[str, dict[str, Any]], item: dict[str, Any]) -> None:
     for source in item.get("sources", []):
         if source not in old["sources"]:
             old["sources"].append(source)
-    # Confirmed always dominates prepared. A later source may also add details.
     if old.get("trade_story_status") != "STATUSKONFLIKT":
         if item.get("trade_story_status") == FINAL_VALID_STATUS:
             old["trade_story_status"] = FINAL_VALID_STATUS
         elif (old.get("trade_story_status") == NO_SETUP_STATUS and
               item.get("trade_story_status") == PREPARED_STATUS):
             old["trade_story_status"] = PREPARED_STATUS
+    for collection in ("technical_confirmations", "sector_relative_strengths", "momentum_assessments"):
+        old.setdefault(collection, [])
+        for entry in item.get(collection, []) if isinstance(item.get(collection), list) else []:
+            identity = "setup_id" if collection == "technical_confirmations" else (
+                "series_id" if collection == "sector_relative_strengths" else "definition_id"
+            )
+            _append_unique(old[collection], entry, identity)
+    for field in ("stock_relative_strength", "momentum"):
+        if item.get(field) is None:
+            continue
+        if field not in old or (
+            isinstance(old.get(field), dict) and isinstance(item.get(field), dict)
+            and not old[field].get("available") and item[field].get("available")
+        ):
+            old[field] = item[field]
     for k, v in item.items():
-        if k in {"sources", "trade_story_status"}:
+        if k in {"sources", "trade_story_status", "technical_confirmations",
+                 "sector_relative_strengths", "momentum_assessments",
+                 "stock_relative_strength", "momentum"}:
             continue
         if v not in (None, "") and k not in old:
             old[k] = v
-
 
 def _normal_setup_rows(paths: dict[str, str]) -> list[dict[str, Any]]:
     """Build the stock universe before technical qualification.
@@ -233,9 +369,23 @@ def _normal_setup_rows(paths: dict[str, str]) -> list[dict[str, Any]]:
         item = _candidate_from_row(
             row, sources[0], story_status, "Long",
             {"normal_setup_status": prefilter_status},
+            as_of=_date_from_path(paths.get("Setups(...).csv")),
         )
         if not item:
             continue
+        if item.get("stock_relative_strength"):
+            if _raw_value(effective, "RS_vs_Benchmark%") is not None:
+                rs_source = "Normal-Scanner/Setups.csv"
+                rs_as_of = _date_from_path(paths.get("Setups(...).csv"))
+            elif _raw_value(raw_by_identity.get(key, {}), "RS_vs_Benchmark%") is not None:
+                rs_source = "Normal-Scanner/Trade_Story_Setup_Rohuniversum.csv"
+                rs_as_of = _date_from_path(paths.get("Trade_Story_Setup_Rohuniversum(...).csv"))
+            else:
+                rs_source = sources[0]
+                rs_as_of = None
+            item["stock_relative_strength"]["source"] = rs_source
+            item["stock_relative_strength"]["source_field"] = "RS_vs_Benchmark%"
+            item["stock_relative_strength"]["as_of"] = rs_as_of
         if len(sources) > 1:
             item["sources"] = sources
         if final_status == "VALIDE":
@@ -245,6 +395,14 @@ def _normal_setup_rows(paths: dict[str, str]) -> list[dict[str, Any]]:
         reason = _value(effective, "Status_Grund") if final_status in {"VALIDE", "ACHTUNG"} else ""
         if reason:
             item["Status_Grund"] = reason
+        final_setup = _technical_setup(
+            effective, "Normal-Scanner/Setups.csv",
+            FINAL_VALID_STATUS if final_status == "VALIDE" else PREPARED_STATUS,
+            "Long", _date_from_path(paths.get("Setups(...).csv")),
+            strategy="NORMAL_SCANNER",
+        )
+        if final_setup:
+            item["technical_confirmations"] = [final_setup]
 
         markt = str(item.get("Markt") or "").strip().upper()
         sektor = str(item.get("Sektor") or "").strip()
@@ -282,7 +440,10 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
     # Trendwende: every emitted data row is a scanner-confirmed setup.
     for row in _read_csv(paths.get("Trendwende_Setups(...).csv", "")):
         if any(str(v or "").strip() for v in row.values()):
-            item = _candidate_from_row(row, "Trendwende", VALID_STATUS, _value(row, "Richtung") or "Long")
+            item = _candidate_from_row(
+                row, "Trendwende", VALID_STATUS, _value(row, "Richtung") or "Long",
+                as_of=_date_from_path(paths.get("Trendwende_Setups(...).csv")),
+            )
             if item:
                 _merge(candidates, item)
 
@@ -290,7 +451,10 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
     for row in _read_csv(paths.get("Short_Setups(...).csv", "")):
         if _value(row, "Status2").upper() != "VALIDE":
             continue
-        item = _candidate_from_row(row, "Short-Setup", VALID_STATUS, "Short")
+        item = _candidate_from_row(
+            row, "Short-Setup", VALID_STATUS, "Short",
+            as_of=_date_from_path(paths.get("Short_Setups(...).csv")),
+        )
         if item:
             _merge(candidates, item)
 
@@ -304,6 +468,7 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
             VALID_STATUS if status == "VALIDE" else PREPARED_STATUS,
             _value(row, "Richtung") or "Long",
             {"edelmetalle_status": status},
+            as_of=_date_from_path(paths.get("Edelmetalle_Setups(...).csv")),
         )
         if item:
             _merge(candidates, item)
@@ -535,6 +700,215 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
             item["hebeltrader_issue"] = meta["issue"]
         _merge(candidates, item)
 
+    # B28: technische Historie ist eine Enrichment-Quelle für bereits
+    # vorhandene Kandidaten. Sie erzeugt keine neue Universumsmitgliedschaft.
+    if history_path and os.path.isfile(history_path):
+        try:
+            with open(history_path, encoding="utf-8-sig") as f:
+                for raw_line in f:
+                    try:
+                        snapshot = json.loads(raw_line)
+                    except (TypeError, ValueError):
+                        continue
+                    tk = _ticker(snapshot.get("Ticker"))
+                    candidate = candidates.get(tk)
+                    if not candidate:
+                        continue
+                    as_of = str(snapshot.get("Datum") or "").strip() or None
+                    technique = snapshot.get("Technik") if isinstance(snapshot.get("Technik"), dict) else {}
+                    momentum_data = technique.get("Momentum") if isinstance(technique.get("Momentum"), dict) else {}
+                    sector_info = momentum_data.get("sector_rs_info") if isinstance(momentum_data.get("sector_rs_info"), dict) else {}
+                    if not sector_info:
+                        sector_info = {
+                            "verfuegbar": bool(snapshot.get("Sektor_RS_verfuegbar", False)),
+                            "outperformance": snapshot.get("Sektor_RS"),
+                            "aktie_5t": None,
+                            "sektor_5t": None,
+                        }
+                    sector_value = _number(sector_info.get("outperformance"))
+                    sector_available = bool(sector_info.get("verfuegbar")) and sector_value is not None
+                    sector_entry = {
+                        "series_id": "SECTOR_RS_EINZELCHECK",
+                        "value": sector_value,
+                        "stock_performance": _number(sector_info.get("aktie_5t")),
+                        "sector_performance": _number(sector_info.get("sektor_5t")),
+                        "sector": snapshot.get("Sektor"),
+                        "sector_etf": snapshot.get("Sektor_ETF"),
+                        **_provenance(
+                            "einzel_check.py",
+                            "Technik.Momentum.sector_rs_info.outperformance",
+                            as_of, period="5T", sector_etf=snapshot.get("Sektor_ETF"),
+                        ),
+                        "available": sector_available,
+                        "unavailable_reason": None if sector_available else str(sector_info.get("text") or "Sektor-RS nicht verfügbar"),
+                    }
+                    candidate.setdefault("sector_relative_strengths", [])
+                    _append_unique(candidate["sector_relative_strengths"], sector_entry, "series_id")
+
+                    if momentum_data:
+                        details = momentum_data.get("details")
+                        momentum_entry = {
+                            "definition_id": "EINZELCHECK_MOMENTUM_4_CORE",
+                            "score": momentum_data.get("score"),
+                            "max_score": momentum_data.get("max_score"),
+                            "criteria": details if isinstance(details, list) else [],
+                            **_provenance("einzel_check.py", "Technik.Momentum", as_of),
+                            "available": isinstance(details, list),
+                            "unavailable_reason": None if isinstance(details, list) else "Momentum-Kriterien nicht gespeichert",
+                        }
+                        candidate.setdefault("momentum_assessments", [])
+                        _append_unique(candidate["momentum_assessments"], momentum_entry, "definition_id")
+
+                    for strategy_key, strategy_name in (("Trendfolge", "TRENDFOLGE"), ("Trendwende", "TRENDWENDE")):
+                        setup_data = technique.get(strategy_key)
+                        if not isinstance(setup_data, dict) or not setup_data:
+                            continue
+                        setup_row = dict(setup_data)
+                        setup_row.update({
+                            "Ticker": tk,
+                            "Setup_Typ": setup_data.get("Setup_Typ") or snapshot.get(f"{strategy_key}_Setup"),
+                            "CRV1": setup_data.get("CRV1", snapshot.get(f"{strategy_key}_CRV1")),
+                            "CRV2": setup_data.get("CRV2", snapshot.get(f"{strategy_key}_CRV2")),
+                            "Status2": setup_data.get("Status2") or snapshot.get(f"{strategy_key}_Status"),
+                        })
+                        setup = _technical_setup(
+                            setup_row, "Einzel-Check-Technikhistorie",
+                            str(setup_row.get("Status2") or ""),
+                            "Long", as_of, strategy=strategy_name,
+                        )
+                        if setup:
+                            candidate.setdefault("technical_confirmations", [])
+                            _append_unique(candidate["technical_confirmations"], setup, "setup_id")
+        except Exception as exc:
+            print(f"WARNUNG: B28-Technikhistorie konnte nicht vollständig angereichert werden: {exc}")
+
+    # B28: geparste HEBELTRADER-Einzelcheck-Momentumdaten getrennt von
+    # Einzel-Check-Score und analyse.py-5/5-Funnel erhalten.
+    for tk, (status, source, meta) in current_hebel.items():
+        candidate = candidates.get(tk)
+        if not candidate:
+            continue
+        state_path = paths.get("HEBELTRADER-Einzelcheck", "")
+        try:
+            with open(state_path, encoding="utf-8") as f:
+                state = json.load(f)
+            rows = state.get("candidates", []) if isinstance(state, dict) else []
+            row = next((x for x in rows if isinstance(x, dict) and _ticker(x.get("ticker")) == tk), {})
+            check = row.get("einzel_check") if isinstance(row.get("einzel_check"), dict) else {}
+            momentum_text = str(check.get("momentum") or "")
+            score_match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", momentum_text)
+            technical_lines = check.get("technischer_zustand")
+            if isinstance(technical_lines, list) and technical_lines:
+                candidate.setdefault("technical_evidence", [])
+                _append_unique(
+                    candidate["technical_evidence"],
+                    {
+                        "source": "hebeltrader_einzel_check.py",
+                        "source_field": "candidates[].einzel_check.technischer_zustand",
+                        "as_of": meta.get("check_date") or None,
+                        "lines": [str(line) for line in technical_lines if str(line).strip()],
+                        "available": True,
+                        "unavailable_reason": None,
+                    },
+                    "source_field",
+                )
+            if score_match:
+                criteria = []
+                for result in check.get("gruende", []) or []:
+                    criteria.append({"label": str(result), "result": True})
+                for result in check.get("risiken", []) or []:
+                    criteria.append({"label": str(result), "result": False})
+                momentum_entry = {
+                    "definition_id": "HEBELTRADER_EINZELCHECK_MOMENTUM_4",
+                    "score": int(score_match.group(1)),
+                    "max_score": int(score_match.group(2)),
+                    "criteria": criteria,
+                    **_provenance("hebeltrader_einzel_check.py", "candidates[].einzel_check.momentum", meta.get("check_date") or None),
+                    "available": True,
+                    "unavailable_reason": None,
+                }
+                candidate.setdefault("momentum_assessments", [])
+                _append_unique(candidate["momentum_assessments"], momentum_entry, "definition_id")
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # B28: optionale, im selben analyse.py-Lauf erzeugte 5/5-Daten.
+    hebel_analysis_path = paths.get("HEBELTRADER-Analyse-Daten", "")
+    if hebel_analysis_path and os.path.isfile(hebel_analysis_path):
+        try:
+            with open(hebel_analysis_path, encoding="utf-8") as f:
+                analysis_data = json.load(f)
+            for record in analysis_data.get("candidates", []) if isinstance(analysis_data, dict) else []:
+                if not isinstance(record, dict):
+                    continue
+                tk = _ticker(record.get("ticker"))
+                candidate = candidates.get(tk)
+                # Ein echter Treffer der bestehenden 5/5-Logik darf als
+                # vorbereiteter Kandidat sichtbar werden, falls kein anderer
+                # Pfad ihn bereits aufgenommen hat. 5/5 allein erzeugt niemals
+                # FINAL_VALIDE oder einen technischen Setupstatus.
+                if not candidate and record.get("existing_5of5_hit") and tk and tk not in nicht_ausgelesen_ticker:
+                    if tk in current_hebel:
+                        continue
+                    candidate = {
+                        "ticker": tk,
+                        "name": str(record.get("name") or "") or None,
+                        "direction": "Long",
+                        "trade_story_status": PREPARED_STATUS,
+                        "sources": ["analyse.py-HEBELTRADER"],
+                        "hebeltrader_5of5_hit": True,
+                        "universe_membership": True,
+                    }
+                    candidates[tk] = candidate
+                if not candidate:
+                    continue
+                as_of = record.get("as_of")
+                if record.get("existing_5of5_hit"):
+                    candidate["hebeltrader_5of5_hit"] = True
+                criteria = record.get("criteria") if isinstance(record.get("criteria"), list) else []
+                momentum_entry = {
+                    "definition_id": "ANALYSE_HEBELTRADER_4_CORE",
+                    "criteria": criteria,
+                    **_provenance("analyse.py", "HEBELTRADER_KANDIDATEN.Kriterien", as_of),
+                    "available": bool(criteria),
+                    "unavailable_reason": None if criteria else "Kriterien nicht verfügbar",
+                }
+                candidate.setdefault("momentum_assessments", [])
+                _append_unique(candidate["momentum_assessments"], momentum_entry, "definition_id")
+                sector_rs = record.get("sector_relative_strength")
+                if isinstance(sector_rs, dict):
+                    sector_entry = dict(sector_rs)
+                    sector_entry["series_id"] = "SECTOR_RS_HEBELTRADER"
+                    sector_entry.setdefault("market", record.get("market"))
+                    candidate.setdefault("sector_relative_strengths", [])
+                    _append_unique(candidate["sector_relative_strengths"], sector_entry, "series_id")
+                technical_values = record.get("technical_values") if isinstance(record.get("technical_values"), dict) else {}
+                if candidate.get("hebeltrader_5of5_hit") and technical_values:
+                    technical = {
+                        "setup_id": _setup_id(tk, "HEBELTRADER_5OF5", "analyse.py", as_of, None, None),
+                        "strategy": "HEBELTRADER_5OF5",
+                        "setup_type": None,
+                        "pattern": None,
+                        "status": None,
+                        "status_reason": "analyse.py liefert für diesen 5/5-Datensatz keinen Status2-/Setup-Typ.",
+                        "course": _number(technical_values.get("Kurs")),
+                        "entry": _number(technical_values.get("Einstieg")),
+                        "stop": _number(technical_values.get("Stop")),
+                        "tp1": _number(technical_values.get("TP1")),
+                        "tp2": _number(technical_values.get("TP2")),
+                        "crv1": _number(technical_values.get("CRV1")),
+                        "crv2": _number(technical_values.get("CRV2")),
+                        "risk_perc": _number(technical_values.get("Risk_Perc")),
+                        "source": "analyse.py",
+                        "as_of": as_of,
+                        "available": True,
+                        "unavailable_reason": "Setup-Typ, Pattern und technischer Status werden von diesem Pfad nicht geliefert.",
+                    }
+                    candidate.setdefault("technical_confirmations", [])
+                    _append_unique(candidate["technical_confirmations"], technical, "setup_id")
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"WARNUNG: B28-Hebeltrader-Analyse-Daten unlesbar: {exc}")
+
     # Bitcoin is a distinct source, not a stock setup and not a normal CRV
     # setup. Only confirmed Long events enter VALID; prealerts remain prepared.
     btc_path = paths.get("Trade_Story_Bitcoin(...).json", "")
@@ -570,6 +944,73 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
         except Exception:
             pass
 
+    # B28: eigenständige Sektor-RS-Messreihe aus dem offenen
+    # Positionscheck. Der originale Textwert bleibt erhalten; numerische
+    # Bestandteile werden nur aus den explizit ausgegebenen Textteilen gelesen.
+    open_position_rows = _read_csv(paths.get("Offene Positionen+Check.csv", ""))
+    open_position_by_ticker = {
+        _ticker(_value(row, *TICKER_FIELDS)): row
+        for row in open_position_rows
+        if _ticker(_value(row, *TICKER_FIELDS))
+    }
+    for tk, candidate in candidates.items():
+        row = open_position_by_ticker.get(_ticker(tk))
+        raw_rs = _value(row or {}, "Relative_Staerke_Sektor") if row else ""
+        if raw_rs:
+            diff_match = re.search(r"\(([+-]?\d+(?:[.,]\d+)?)\s*%-Pkt\.", raw_rs, re.IGNORECASE)
+            stock_match = re.search(r"Aktie\s+([+-]?\d+(?:[.,]\d+)?)\s*%", raw_rs, re.IGNORECASE)
+            sector_match = re.search(r"\bvs\.?\s+.+?\s+([+-]?\d+(?:[.,]\d+)?)\s*%\s*\)", raw_rs, re.IGNORECASE)
+            parsed_value = _number(diff_match.group(1)) if diff_match else None
+            parsed_stock = _number(stock_match.group(1)) if stock_match else None
+            parsed_sector = _number(sector_match.group(1)) if sector_match else None
+            source_unavailable = "nicht verfügbar" in raw_rs.casefold()
+            available = (
+                not source_unavailable
+                and parsed_value is not None
+                and parsed_stock is not None
+                and parsed_sector is not None
+            )
+            entry = {
+                "series_id": "SECTOR_RS_OFFENE_POSITION",
+                "value": parsed_value,
+                "stock_performance": parsed_stock,
+                "sector_performance": parsed_sector,
+                "raw_value": raw_rs,
+                "sector": _value(row, "Sektor") or None,
+                "sector_etf": None,
+                **_provenance(
+                    "offene_positionen_check.py",
+                    "Relative_Staerke_Sektor",
+                    _date_from_path(paths.get("Offene Positionen+Check.csv")),
+                    period="5T",
+                ),
+                "available": available,
+                "unavailable_reason": None if available else (
+                    raw_rs if source_unavailable else
+                    "Relative_Staerke_Sektor-Text konnte nicht vollständig numerisch geparst werden"
+                ),
+            }
+        else:
+            entry = {
+                "series_id": "SECTOR_RS_OFFENE_POSITION",
+                "value": None,
+                "stock_performance": None,
+                "sector_performance": None,
+                "raw_value": None,
+                "sector": None,
+                "sector_etf": None,
+                **_provenance(
+                    "offene_positionen_check.py",
+                    "Relative_Staerke_Sektor",
+                    _date_from_path(paths.get("Offene Positionen+Check.csv")),
+                    period="5T",
+                ),
+                "available": False,
+                "unavailable_reason": "Kein entsprechender Datensatz in Offene Positionen+Check.csv",
+            }
+        candidate.setdefault("sector_relative_strengths", [])
+        _append_unique(candidate["sector_relative_strengths"], entry, "series_id")
+
     # Portfolio is context only and never removes a candidate.
     portfolio_tickers = set()
     for row in _read_csv(paths.get("Offene Positionen+Check.csv", "")):
@@ -583,14 +1024,57 @@ def build_trade_story_universe(paths: dict[str, str], observation_path: str | No
             item["portfolio_status"] = "OFFENE POSITION"
             item["portfolio_context_only"] = True
 
+    # B28: vollständige, explizite Vier-Bereiche-Struktur auch bei fehlenden
+    # Quellen. Fehlende Werte bleiben null/available=false und werden nie
+    # aus Statusfeldern oder Sektorzuordnungen abgeleitet.
+    for candidate in candidates.values():
+        candidate.setdefault("stock_relative_strength", {
+            "value": None, "unit": "%", "benchmark": None, "period": None,
+            **_provenance("nicht verfügbar", None, None),
+            "available": False,
+            "unavailable_reason": "Kein Aktien-RS-Quellwert im verfügbaren Kandidatendatensatz",
+        })
+        candidate.setdefault("sector_relative_strengths", [])
+        existing_series = {
+            entry.get("series_id") for entry in candidate["sector_relative_strengths"]
+            if isinstance(entry, dict)
+        }
+        for series_id, source_name, source_field, reason in (
+            ("SECTOR_RS_EINZELCHECK", "einzel_check.py", "Technik.Momentum.sector_rs_info", "Kein Einzel-Check-Sektor-RS-Snapshot verfügbar"),
+            ("SECTOR_RS_HEBELTRADER", "analyse.py", "HEBELTRADER_KANDIDATEN/Performance.5T", "Kein HEBELTRADER-Sektorvergleich verfügbar"),
+            ("SECTOR_RS_OFFENE_POSITION", "offene_positionen_check.py", "Relative_Staerke_Sektor", "Kein Positionscheck-Sektor-RS verfügbar"),
+        ):
+            if series_id not in existing_series:
+                _append_unique(candidate["sector_relative_strengths"], {
+                    "series_id": series_id,
+                    "value": None,
+                    "stock_performance": None,
+                    "sector_performance": None,
+                    "sector": None,
+                    "sector_etf": None,
+                    **_provenance(source_name, source_field, None, period="5T"),
+                    "available": False,
+                    "unavailable_reason": reason,
+                }, "series_id")
+        assessments = candidate.pop("momentum_assessments", [])
+        candidate["momentum"] = {
+            "assessments": assessments,
+            "available": bool(assessments),
+            "unavailable_reason": None if assessments else "Keine Momentum-Quelldaten verfügbar",
+        }
+        candidate.setdefault("technical_confirmations", [])
+        candidate.setdefault("technical_evidence", [])
+
     candidates_list = sorted(
         candidates.values(),
         key=lambda x: (0 if x.get("trade_story_status") == VALID_STATUS else 1,
                        str(x.get("ticker") or x.get("name") or ""))
     )
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "generated_at": date.today().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "data_contract": "B28_VARIANTE_3",
         "principles": {
             "valid": FINAL_VALID_STATUS,
             "prepared": PREPARED_STATUS,

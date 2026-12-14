@@ -1068,6 +1068,7 @@ DATEIMUSTER = {
     # kann die Datei noch fehlen. Wenn vorhanden, wird sie als normale
     # strukturierte Datenquelle an Gemini übergeben.
     "HEBELTRADER-Einzelcheck": ["hebeltrader_einzel_check.json"],
+    "HEBELTRADER-Analyse-Daten": ["Hebeltrader_Analyse_Daten(*).json"],
     "Einzel-Check-Technikhistorie": ["einzel_check_historie.jsonl"],
     "Edelmetalle_Setups(...).csv": ["Edelmetalle_Setups(*).csv"],
     "Edelmetalle_Briefing(...).txt": ["Edelmetalle_Briefing(*).txt"],
@@ -4055,6 +4056,15 @@ def sammle_eingabedateien():
     for name, muster_liste in DATEIMUSTER.items():
         gefunden[name] = finde_datei(muster_liste)
 
+    # B28: HEBELTRADER-Analyse-Daten sind nur für denselben Kalendertag
+    # gültig. Ein älterer Export darf bei fehlendem Tagesexport nicht einspringen.
+    heutige_hebel_daten = (
+        f"Hebeltrader_Analyse_Daten({datetime.date.today().isoformat()}).json"
+    )
+    gefunden["HEBELTRADER-Analyse-Daten"] = (
+        heutige_hebel_daten if os.path.isfile(heutige_hebel_daten) else None
+    )
+
     # Abschnitt 2.4 darf ausschliesslich die A-Meldungsliste des heutigen
     # Einzel-Check-Laufs verwenden. Wenn heute keine A-Kandidaten vorliegen,
     # entfernt einzel_check.py die Tagesdatei; dann darf kein Vortag einspringen.
@@ -6625,6 +6635,24 @@ def _erstelle_gemini_final_autoritative_fakten(eingabedateien, sechs_fuenf_autor
                     + (f" | Finale Setup-Bestaetigung={final_status}" if final_status else "")
                     + (f" | Quelle={source}" if source else "")
                 )
+                # B28: Vier Informationsbereiche werden als getrennte,
+                # strukturierte Fakten an Gemini weitergegeben. Nicht aus
+                # Status, top_sector oder ähnlichen Feldern rekonstruieren.
+                b28_fields = (
+                    ("AKTIEN-RS", item.get("stock_relative_strength")),
+                    ("SEKTOR-RS", item.get("sector_relative_strengths")),
+                    ("MOMENTUM", item.get("momentum")),
+                    ("TECHNIK", {
+                        "confirmations": item.get("technical_confirmations", []),
+                        "evidence": item.get("technical_evidence", []),
+                    }),
+                )
+                for label, value in b28_fields:
+                    if value not in (None, "", [], {}):
+                        lines.append(
+                            f"  B28_{label}: "
+                            + json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+                        )
         except Exception as exc:
             lines.append(f"TRADE-STORY-UNIVERSUM NICHT LESBAR: {exc}")
 
