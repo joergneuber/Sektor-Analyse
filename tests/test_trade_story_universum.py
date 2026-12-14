@@ -79,7 +79,7 @@ def run_matrix():
         }
 
         universe = mod.build_trade_story_universe(paths)
-        assert universe["schema_version"] == 2
+        assert universe["schema_version"] == 3
         assert universe["principles"]["valid"] == "FINAL_VALIDE"
         assert universe["principles"]["prefilter_valid"] == "VORFILTER_VALIDE"
         assert universe["principles"]["prefilter_attention"] == "VORFILTER_ACHTUNG"

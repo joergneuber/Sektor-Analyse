@@ -87,4 +87,4 @@ def test_universe_json_contract_version_and_status_constants():
         "NICHT_FINAL_QUALIFIZIERT",
     ):
         assert status in source
-    assert '"schema_version": 2' in source
+    assert '"schema_version": 3' in source
