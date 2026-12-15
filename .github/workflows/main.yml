@@ -1556,6 +1556,29 @@ jobs:
           retention-days: 90
 
 
+      # Erst NACH allen Diagnose-, Mail- und Evidence-Artefakten den Jobstatus
+      # verbindlich setzen. Der Report-Check bleibt oben continue-on-error, damit
+      # der Lauf vollständig diagnostiziert wird; NICHT_FINAL muss den gesamten
+      # GitHub-Job dennoch rot beenden.
+      - name: Trading-Radar fachliche Finalität als Jobstatus erzwingen
+        if: ${{ always() }}
+        env:
+          TRADING_RADAR_REPORT_CHECK_OUTCOME: ${{ steps.trading-radar-report-check.outcome || 'missing' }}
+          TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
+          TRADING_RADAR_REPORT_OUTCOME: ${{ steps.trading-radar.outcome || 'missing' }}
+          TRADING_RADAR_EVIDENCE_OUTCOME: ${{ steps.trading-radar-evidence-final.outcome || 'missing' }}
+        run: |
+          set -euo pipefail
+          echo "TRADING_RADAR_FINAL_JOB_GATE | report_check=${TRADING_RADAR_REPORT_CHECK_OUTCOME} | fachlich_final=${TRADING_RADAR_FACHLICH_FINAL} | report_step=${TRADING_RADAR_REPORT_OUTCOME} | evidence=${TRADING_RADAR_EVIDENCE_OUTCOME}"
+          if [ "$TRADING_RADAR_REPORT_CHECK_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_FACHLICH_FINAL" != "FINAL" ] ||
+             [ "$TRADING_RADAR_REPORT_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_EVIDENCE_OUTCOME" != "success" ]; then
+            echo "::error::Trading-Radar ist fachlich NICHT_FINAL oder ein verpflichtender Finalitätsnachweis fehlt. Der vollständige Diagnose-/Artifact-Lauf wurde zuvor ausgeführt; Job wird jetzt rot markiert."
+            exit 1
+          fi
+          echo "TRADING_RADAR_FINAL_JOB_GATE=PASS | fachlich FINAL; Job darf grün werden."
+
       # Positions-Rollback-Snapshots bleiben ausschließlich auf dem Runner.
       # Keine Übertragung als GitHub-Artifact: Das Repository ist öffentlich
       # und die Snapshot-Datei kann vertrauliche Positionsdaten enthalten.
