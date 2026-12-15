@@ -1,0 +1,69 @@
+name: EPS Yahoo Full-Universe Pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_tickers:
+        description: "0 = complete universe; otherwise diagnostic cap"
+        required: false
+        default: "0"
+        type: string
+      sleep_seconds:
+        description: "Pause between Yahoo cohort requests"
+        required: false
+        default: "1.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eps-yahoo-full-universe-pilot
+  cancel-in-progress: false
+
+jobs:
+  eps-yahoo-full-universe-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned pilot dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "yfinance==1.8.0" "pandas==3.1.2"
+
+      - name: Validate SEC contact configuration
+        run: |
+          if [ -z "$SEC_USER_AGENT" ] || [[ "$SEC_USER_AGENT" != *"@"* ]]; then
+            echo "::error::GitHub Actions secret SEC_USER_AGENT fehlt oder enthält keine Kontakt-E-Mail."
+            exit 1
+          fi
+
+      - name: Run full-universe EPS revisions pilot
+        env:
+          PILOT_MAX_TICKERS: ${{ inputs.max_tickers }}
+          PILOT_SLEEP_SECONDS: ${{ inputs.sleep_seconds }}
+        run: |
+          python eps_yahoo_full_universe_pilot.py \
+            --repo-root . \
+            --output-dir eps_full_universe_results \
+            --sleep "${PILOT_SLEEP_SECONDS:-1.0}" \
+            --max-tickers "${PILOT_MAX_TICKERS:-0}"
+
+      - name: Upload full-universe pilot results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eps-full-universe-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: eps_full_universe_results/
+          if-no-files-found: warn
+          retention-days: 90
