@@ -3798,6 +3798,17 @@ def validate_report(text: str) -> list[str]:
         r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
         risk_line,
     )
+    invalid_dxy_labels = [
+        ticker.strip()
+        for ticker in re.findall(r"(?i)(?<![A-Z0-9])DXY\s*\(([^)]+)\)", risk_line)
+        if ticker.strip().upper() not in {"DX-Y.NYB", "DX=F"}
+    ]
+    if invalid_dxy_labels:
+        errors.append(
+            "M-02: DXY-Label enthält unzulässigen Ticker/Proxy "
+            + ", ".join(sorted(set(invalid_dxy_labels)))
+            + "; nur DX-Y.NYB oder DX=F dürfen als DXY bezeichnet werden (UUP ist ein ETF-Proxy)."
+        )
     if len(vix_risk_values) != 1:
         errors.append("M-02: genau eine numerische VIX-Beobachtung im kanonischen Risikofeld erforderlich.")
     if len(dxy_risk_values) != 1:

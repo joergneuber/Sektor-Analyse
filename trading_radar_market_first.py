@@ -2165,14 +2165,26 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             "", context,
         )
         for instrument in ("VIX", "DXY", "Dollarproxy"):
+            # Older Gemini text may carry the source ticker between the label
+            # and its value (e.g. "DXY (DX-Y.NYB): 105.51"). Remove that whole
+            # stale observation before inserting the single current, sourced
+            # live value below; otherwise M-02 sees two competing DXY values.
+            instrument_label = instrument
+            if instrument == "DXY":
+                instrument_label += r"(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
             context = re.sub(
-                rf"(?i)(?<![A-Z0-9]){instrument}\s*(?:[:=]\s*)?(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT)",
+                rf"(?i)(?<![A-Z0-9]){instrument_label}\s*(?:[:=]\s*)?(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT)",
                 "", context,
             )
             context = re.sub(
-                rf"(?i)(?<![A-Z0-9]){instrument}\s*(?:[:=]\s*|\s+)[+-]?\d+(?:[.,]\d+)?",
+                rf"(?i)(?<![A-Z0-9]){instrument_label}\s*(?:[:=]\s*|\s+)[+-]?\d+(?:[.,]\d+)?",
                 "", context,
             )
+        # Do not leave a dangling descriptor after stripping the stale
+        # "US-Dollar-Index DXY (ticker): value" observation.
+        context = re.sub(
+            r"(?i)(?<![A-Z0-9])US-Dollar-Index(?=\s*(?:[;|,]|$))", "", context
+        )
         context = re.sub(
             r"(?i)(?:[;|,]\s*)?gemeinsamer Datenstichtag\s*:\s*\d{4}-\d{2}-\d{2}",
             "", context,
