@@ -1,0 +1,55 @@
+[
+  {
+    "path": "Trading_Radar_Alleinauswertung.py",
+    "added_symbols": [
+      "FunctionDef:_trading_radar_tips_real_yield_provenienz_synchronisieren",
+      "FunctionDef:_trading_radar_validate_tips_real_yield_against_macro_source"
+    ],
+    "removed_symbols": [],
+    "changed_symbols": [
+      "FunctionDef:_trading_radar_marktrotation_zu_kandidaten",
+      "FunctionDef:_trading_radar_relative_staerke_matrix_duplikate_bereinigen",
+      "FunctionDef:_trading_radar_sync_current_index_summary_line",
+      "FunctionDef:_trading_radar_thesenregister_evidence_lines",
+      "FunctionDef:_trading_radar_thesenregister_nachweis_text",
+      "FunctionDef:_trading_radar_validate_current_index_summary_line",
+      "FunctionDef:speichere_ergebnis"
+    ]
+  },
+  {
+    "path": "chatgpt_fallback_paket.py",
+    "added_symbols": [],
+    "removed_symbols": [],
+    "changed_symbols": [
+      "Assignment:FIVE_PHASE_REPORT_CONTRACT"
+    ]
+  },
+  {
+    "path": "trading_radar_neuauswertung.py",
+    "added_symbols": [],
+    "removed_symbols": [],
+    "changed_symbols": [
+      "Assignment:FIVE_PHASE_REPORT_CONTRACT",
+      "FunctionDef:_remove_legacy_scenario_artifacts",
+      "FunctionDef:audit_market_first_content",
+      "FunctionDef:validate_macro_phase_block"
+    ]
+  },
+  {
+    "path": "trading_radar_report_gate.py",
+    "added_symbols": [],
+    "removed_symbols": [],
+    "changed_symbols": [
+      "FunctionDef:_validate_m05_m10",
+      "FunctionDef:validate_report"
+    ]
+  },
+  {
+    "path": "trading_radar_thesen.py",
+    "added_symbols": [],
+    "removed_symbols": [],
+    "changed_symbols": [
+      "FunctionDef:update_register"
+    ]
+  }
+]

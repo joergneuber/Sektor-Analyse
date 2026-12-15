@@ -1,0 +1,968 @@
+--- a/Trading_Radar_Alleinauswertung.py
++++ b/Trading_Radar_Alleinauswertung.py
+@@ -424,7 +424,7 @@
+ 
+ def _trading_radar_sync_current_index_summary_line(line, metrics):
+     """Synchronize only the current Indizes/Marktbreite summary to live metrics."""
+-    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
++    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line):
+         return line
+     tickers = list(metrics)
+     updated = line
+@@ -474,7 +474,7 @@
+ 
+ def _trading_radar_validate_current_index_summary_line(line, metrics):
+     """Return mismatches between current index summary values and live snapshot."""
+-    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
++    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line):
+         return []
+     errors = []
+     tickers = list(metrics)
+@@ -20863,8 +20863,8 @@
+     etf_rows = {}
+     row_re = re.compile(
+         r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
+-        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+-        r";\s*3M\s+(?P<ret>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
++        r"\s+1M(?:-RS)?\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
++        r";\s*3M(?:-RS)?\s+(?P<ret>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+     )
+     for match in row_re.finditer(matrix.group("body")):
+         ticker = match.group("ticker").upper()
+@@ -21100,6 +21100,9 @@
+         )
+         if is_sector_header or is_sector_metric or is_sector_summary:
+             line = re.sub(r"(?i)Reliance, Inc\.\s*\(RS\)", "RS", line)
++        # These labels describe relative rank, not absolute positive/negative return.
++        line = re.sub(r"(?i)\bSektor-RS-Gewinner\b", "Sektor-RS-Spitzenreiter", line)
++        line = re.sub(r"(?i)\bSektor-RS-Verlierer\b", "Sektor-RS-Nachzügler", line)
+         normalized_lines.append(line)
+     body = "".join(normalized_lines)
+     headings = list(re.finditer(
+@@ -22723,6 +22726,7 @@
+         f"VORHER_AKTIVE_THESEN: {register_result.get('previous_active_count', 'NICHT VERFÜGBAR')}",
+         f"NACHHER_THESEN_COUNT: {register_result.get('current_thesis_count', register_result.get('count', 0))}",
+         f"NACHHER_AKTIVE_THESEN: {register_result.get('active_count', 0)}",
++        f"NACHHER_INAKTIVE_THESEN: {register_result.get('inactive_count', max(0, register_result.get('current_thesis_count', register_result.get('count', 0)) - register_result.get('active_count', 0)))}",
+         "THESEN_NEU: " + (", ".join(register_result.get("new_theses", [])) or "KEINE"),
+         "THESEN_AKTUALISIERT: " + (", ".join(register_result.get("updated_theses", [])) or "KEINE"),
+         "THESEN_UNVERAENDERT: " + (", ".join(register_result.get("unchanged_theses", [])) or "KEINE"),
+@@ -22842,7 +22846,7 @@
+ 
+     body = re.sub(
+         r"(?im)^[ \t]*(?:THESENREGISTER-VERGLEICH|VORHER-SHA256|NACHHER-SHA256|"
+-        r"AKTIVE_THESEN|VORHER_THESEN_COUNT|VORHER_AKTIVE_THESEN|NACHHER_THESEN_COUNT|NACHHER_AKTIVE_THESEN|"
++        r"AKTIVE_THESEN|VORHER_THESEN_COUNT|VORHER_AKTIVE_THESEN|NACHHER_THESEN_COUNT|NACHHER_AKTIVE_THESEN|NACHHER_INAKTIVE_THESEN|"
+         r"THESENREGISTER-VERGLEICH-ID|VORHER_THESIS_ID|VORHER_VERSION|VORHER_THESIS_ACTIVE|"
+         r"VORHER-THESIS-ID|VORHER-REGISTER-VERSION|VORHER-THESIS-ACTIVE|REGISTER-VERSION|"
+         r"THESEN_NEU|THESEN_AKTUALISIERT|THESEN_UNVERAENDERT|THESEN_ARCHIVIERT|THESIS_ID|VERSION|THESIS_ACTIVE|THESIS_STATUS|THESIS_REPLACED_BY|THESENREGISTER-GRUND|Grund)\s*[:=][^\r\n]*(?:\r?\n|$)",
+@@ -22935,6 +22939,177 @@
+     finally:
+         if temp_path and os.path.exists(temp_path):
+             os.unlink(temp_path)
++
++def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text=""):
++    """Bind current 10Y-TIPS claims to the exact DFII10 observation in the macro package.
++
++    The predecessor-delta section is historical evidence and is always preserved,
++    even when the following "Stärkste Belege" heading is absent.
++    """
++    if not isinstance(text, str) or not text or not isinstance(makro_text, str) or not makro_text:
++        return text
++    source_line = next((line.strip() for line in makro_text.splitlines()
++                        if re.match(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line)), None)
++    if not source_line:
++        return text
++    value_match = re.match(
++        r"(?i)^Realzins\s+10Y\s+TIPS\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:%?)\s*\|", source_line
++    )
++    date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
++    status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
++    source_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
++    if not (value_match and date_match and status_match and source_match):
++        return text
++    if status_match.group(1).strip().upper() != "REAL":
++        return text
++    if "stlouisfed.org/fred/series/observations" not in source_match.group(1).casefold():
++        return text
++    try:
++        value = float(value_match.group(1).replace(",", "."))
++        observed = datetime.date.fromisoformat(date_match.group(1))
++    except (TypeError, ValueError, OverflowError):
++        return text
++    if not math.isfinite(value):
++        return text
++    annotation = f"(Quelle: FRED DFII10, Datenstand: {observed.isoformat()})"
++    claim_pattern = re.compile(
++        r"(?i)(?P<label>(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
++        r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
++        r"TIPS[- ]Realrendite\s*10Y))"
++        r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
++        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
++        r"(?P<annotation>\s*(?:\(\s*Quelle\s*:[^)]*\)|,\s*Quelle\s*:[^;\n)]*)?)"
++    )
++
++    # Protect the historical predecessor section up to the next known current
++    # evidence heading or section 2. If no boundary exists, protect to EOF.
++    history_start = re.search(
++        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", text
++    )
++    if history_start:
++        tail = text[history_start.end():]
++        boundaries = [
++            match.start() for pattern in (
++                r"(?im)^\s*Stärkste Belege\s*:",
++                r"(?im)^\s*Stärkste Gegenbelege\s*:",
++                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
++                r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
++            )
++            for match in [re.search(pattern, tail)] if match
++        ]
++        protected_end = history_start.end() + min(boundaries) if boundaries else len(text)
++        before = text[:history_start.start()]
++        protected = text[history_start.start():protected_end]
++        after = text[protected_end:]
++    else:
++        before, protected, after = text, "", ""
++
++    def replace_claims(fragment):
++        def replace_claim(match):
++            existing_annotation = match.group("annotation") or ""
++            if existing_annotation.lstrip().startswith(","):
++                replacement_annotation = f", Quelle: FRED DFII10, Datenstand: {observed.isoformat()}"
++            else:
++                replacement_annotation = " " + annotation
++            return (
++                match.group("label") + match.group("connector")
++                + f"{value:.2f} %" + replacement_annotation
++            )
++        return claim_pattern.sub(replace_claim, fragment)
++    return replace_claims(before) + protected + replace_claims(after)
++
++
++
++def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, makro_text=""):
++    """Fail closed for every current numeric 10Y-TIPS claim not bound to current DFII10."""
++    if not isinstance(report_text, str) or not report_text:
++        return []
++
++    # The predecessor delta is historical and excluded from current-value checks.
++    history_start = re.search(
++        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", report_text
++    )
++    if history_start:
++        tail = report_text[history_start.end():]
++        boundaries = [
++            match.start() for pattern in (
++                r"(?im)^\s*Stärkste Belege\s*:",
++                r"(?im)^\s*Stärkste Gegenbelege\s*:",
++                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
++                r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
++            )
++            for match in [re.search(pattern, tail)] if match
++        ]
++        protected_end = history_start.end() + min(boundaries) if boundaries else len(report_text)
++        current_text = report_text[:history_start.start()] + report_text[protected_end:]
++    else:
++        current_text = report_text
++
++    tips_claim = re.compile(
++        r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
++        r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
++        r"TIPS[- ]Realrendite\s*10Y)"
++        r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
++    )
++    claims = list(tips_claim.finditer(current_text))
++    if not claims:
++        return []
++
++    source_line = next((line.strip() for line in str(makro_text or "").splitlines()
++                        if re.match(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line)), None)
++    source_value = source_date = None
++    if source_line:
++        value_match = re.match(
++            r"(?i)^Realzins\s+10Y\s+TIPS\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:%?)\s*\|", source_line
++        )
++        date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
++        status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
++        provider_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
++        if value_match and date_match and status_match and provider_match:
++            try:
++                candidate_value = float(value_match.group(1).replace(",", "."))
++                candidate_date = datetime.date.fromisoformat(date_match.group(1))
++            except (TypeError, ValueError, OverflowError):
++                candidate_value = None
++                candidate_date = None
++            if (
++                candidate_value is not None and math.isfinite(candidate_value)
++                and status_match.group(1).strip().upper() == "REAL"
++                and "stlouisfed.org/fred/series/observations" in provider_match.group(1).casefold()
++            ):
++                source_value, source_date = candidate_value, candidate_date
++
++    errors = []
++    for match in claims:
++        if source_value is None or source_date is None:
++            errors.append(
++                "Bericht: numerischer TIPS-Beleg kann nicht gegen eine aktuelle REAL-DFII10-Quelle geprüft werden."
++            )
++            continue
++        try:
++            report_value = float(match.group("value").replace(",", "."))
++        except (TypeError, ValueError, OverflowError):
++            errors.append("Bericht: numerischer TIPS-Beleg ist nicht parsebar.")
++            continue
++        annotation_match = re.match(
++            r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
++            r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
++            r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
++            r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
++            current_text[match.end():],
++        )
++        observed_date = next((value for value in annotation_match.groups() if value), None) if annotation_match else None
++        if (
++            abs(report_value - source_value) > 0.005
++            or observed_date != source_date.isoformat()
++        ):
++            errors.append(
++                "Bericht: numerischer TIPS-Beleg weicht von der aktuellen FRED-DFII10-Beobachtung ab "
++                f"(erwartet {source_value:.2f} %, Datenstand {source_date.isoformat()})."
++            )
++    return errors
++
++
+ 
+ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedateien=None):
+     """Attach source metadata to each explicit nominal US-10Y observation.
+@@ -25464,6 +25639,7 @@
+             text = _trading_radar_treasury_provenienz_ergänzen(
+                 text, makro_text, eingabedateien
+             )
++            text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
+             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
+             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
+         except (OSError, ValueError, TypeError) as treasury_exc:
+@@ -25605,6 +25781,7 @@
+             text = _trading_radar_treasury_provenienz_ergänzen(
+                 text, makro_text, eingabedateien
+             )
++            text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
+             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
+             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
+             print(
+@@ -25694,6 +25871,9 @@
+ 
+         # Re-run the authoritative report gate on the exact final text after
+         # scenario, identity, event, and predecessor-delta normalization.
++        validation_errors.extend(
++            _trading_radar_validate_tips_real_yield_against_macro_source(text, makro_text)
++        )
+         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+         try:
+             final_report_gate_findings = validate_trading_radar_report(
+@@ -26019,6 +26199,7 @@
+         final_text = _trading_radar_treasury_provenienz_ergänzen(
+             final_text, makro_text_fx, eingabedateien
+         )
++        final_text = _trading_radar_tips_real_yield_provenienz_synchronisieren(final_text, makro_text_fx)
+         if konflikt_reparaturen:
+             print("ZAHLENKONSISTENZ-GATE: " + " | ".join(konflikt_reparaturen))
+ 
+--- a/chatgpt_fallback_paket.py
++++ b/chatgpt_fallback_paket.py
+@@ -48,23 +48,27 @@
+ Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
+ MAKROPHASE
+ Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
+-Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
+-Übergang nach: <eine der fünf Phasen oder leer>
++Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>
++Sonderzustand: <STAGFLATION|KEINER>
++Übergang nach: <eine der fünf Kernphasen oder leer>
+ Kurzbegründung: <quellengebundene Einordnung>
+ Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
+ Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
+ Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
+ Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+ 
+-ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
++ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
++STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
+ ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
+ FELDKONSISTENZ:
+-- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
+-- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
++- EINDEUTIG: Phase enthält genau eine zulässige Kernphase; Übergang nach bleibt leer.
++- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangs-Kernphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Kernphase.
+ - GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
+ - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+-
+-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen."""
++- Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
++
++Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
++Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen."""
+ 
+ FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT.replace(
+     "Gib in Abschnitt 1", "Gib in Abschnitt 2"
+--- a/trading_radar_neuauswertung.py
++++ b/trading_radar_neuauswertung.py
+@@ -27,23 +27,27 @@
+ Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
+ MAKROPHASE
+ Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
+-Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
+-Übergang nach: <eine der fünf Phasen oder leer>
++Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>
++Sonderzustand: <STAGFLATION|KEINER>
++Übergang nach: <eine der fünf Kernphasen oder leer>
+ Kurzbegründung: <quellengebundene Einordnung>
+ Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
+ Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
+ Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
+ Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+ 
+-ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
++ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
++STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
+ ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
+ FELDKONSISTENZ:
+-- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
+-- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
++- EINDEUTIG: Phase enthält genau eine zulässige Kernphase; Übergang nach bleibt leer.
++- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangs-Kernphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Kernphase.
+ - GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
+ - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
++- Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
+ 
+ Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
++Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen.
+ """
+ 
+ RADAR_INSTRUCTION = r'''Erzeuge eine eigenstaendige Trading-Radar-Marktanalyse aus dem validierten, kompakten
+@@ -757,21 +761,21 @@
+     macro_seen = False
+     pending_field_blanks: list[str] = []
+     keep_labels = {
+-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
++        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE", "Status",
+-        "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
++        "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+     }
+     pre_macro_boundary_labels = {
+-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
++        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
+         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+     }
+     definition_boundary_labels = {
+-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
++        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
+-        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
++        "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
+     }
+@@ -1205,7 +1209,7 @@
+     next_heading = re.search(r"(?im)^[ \t]*#{1,6}[ \t]+", text[start:])
+     block = text[start:start + next_heading.start()] if next_heading else text[start:]
+     labels = (
+-        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
++        "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+     )
+     values: dict[str, str] = {}
+@@ -1227,13 +1231,16 @@
+     if len(values) != len(labels):
+         return errors
+ 
+-    phases = {"Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"}
++    phases = {"Aufschwung", "Hochkonjunktur", "Abschwung", "Tiefpunkt", "Erholung"}
+     statuses = {"EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"}
+     status = values["Status"]
+     phase = values["Phase"]
++    special_state = values["Sonderzustand"]
+     target = values["Übergang nach"]
+     if status not in statuses:
+         errors.append("MAKROPHASE: Status ist nicht einer der vier zulässigen Werte")
++    if special_state not in {"STAGFLATION", "KEINER"}:
++        errors.append("MAKROPHASE: Sonderzustand muss STAGFLATION oder KEINER sein")
+     if status == "EINDEUTIG":
+         if phase not in phases:
+             errors.append("MAKROPHASE: EINDEUTIG erfordert genau eine zulässige Phase")
+@@ -1251,6 +1258,30 @@
+     for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
+         if not values[label] or is_placeholder_value(values[label]):
+             errors.append(f"MAKROPHASE: Feld '{label}' fehlt oder enthält nur einen Platzhalter")
++
++    # Numerical TIPS claims require the exact FRED real-yield series and its observation date.
++    # No arbitrary freshness threshold is introduced here.
++    for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
++        evidence_text = values[label]
++        tips_claim_pattern = re.compile(
++            r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
++            r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
++            r"TIPS[- ]Realrendite\s*10Y)"
++            r"\s*(?:bei|von|:|=)\s*[+-]?\d+(?:[.,]\d+)?\s*%"
++        )
++        tips_claims = list(tips_claim_pattern.finditer(evidence_text))
++        for claim in tips_claims:
++            annotation = re.match(
++                r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
++                r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
++                r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
++                r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
++                evidence_text[claim.end():],
++            )
++            if not annotation:
++                errors.append(
++                    f"MAKROPHASE: numerischer TIPS-Beleg in '{label}' benötigt unmittelbar angehängte Quelle FRED DFII10 und Datenstand"
++                )
+     if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
+         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
+ 
+@@ -1365,9 +1396,13 @@
+         def market_field_value(section: str, label: str) -> str | None:
+             # Same grammar as the normalizer: nested bullets and bold/italic
+             # Markdown around labels are presentation, not missing fields.
++            label_pattern = (
++                r"Indizes(?:/|\s+und\s+)Marktbreite"
++                if label == "Indizes/Marktbreite" else re.escape(label)
++            )
+             match = re.search(
+                 rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
+-                rf"{re.escape(label)}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
++                rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
+                 section,
+             )
+             return match.group(1).strip().strip("*` ") if match else None
+--- a/trading_radar_report_gate.py
++++ b/trading_radar_report_gate.py
+@@ -2136,6 +2136,7 @@
+     before_active_count = _count("VORHER_AKTIVE_THESEN")
+     after_count = _count("NACHHER_THESEN_COUNT")
+     after_active_count = _count("NACHHER_AKTIVE_THESEN")
++    after_inactive_count = _count("NACHHER_INAKTIVE_THESEN")
+ 
+     comparison_hash_valid = False
+     if before_hash and after_hash and comparison_id:
+@@ -2176,6 +2177,15 @@
+     )
+     if not register_evidence_ok:
+         errors.append("M-05: Deterministischer Thesenregistervergleich mit PASS sowie Vorher-/Nachher-SHA256 fehlt.")
++    if after_inactive_count is not None and current_rows_valid:
++        actual_inactive = sum(value == "NO" for value in current_active)
++        if after_inactive_count != actual_inactive:
++            errors.append(
++                "M-05: NACHHER_INAKTIVE_THESEN widerspricht dem Registerbestand "
++                f"(gemeldet={after_inactive_count}, ermittelt={actual_inactive})."
++            )
++        if after_count is not None and after_active_count is not None and after_count != after_active_count + after_inactive_count:
++            errors.append("M-05: NACHHER_THESEN_COUNT muss aktive plus inaktive Datensätze ergeben.")
+     change_labels = ("THESEN_NEU", "THESEN_AKTUALISIERT", "THESEN_UNVERAENDERT", "THESEN_ARCHIVIERT")
+     change_values = {}
+     for label in change_labels:
+@@ -3773,7 +3783,7 @@
+     if not cutoff_match:
+         errors.append("M-02: Datenstichtag der Marktregime-Einstufung fehlt oder ist nicht ISO-datiert.")
+     breadth_line = next(
+-        (line for line in executive.splitlines() if re.search(r"(?i)Indizes/Marktbreite\s*:", line)),
++        (line for line in executive.splitlines() if re.search(r"(?i)Indizes(?:/|\s+und\s+)Marktbreite\s*:", line)),
+         "",
+     )
+     if not re.search(r"\b\d+\s*/\s*\d+\b", breadth_line):
+--- a/trading_radar_thesen.py
++++ b/trading_radar_thesen.py
+@@ -863,6 +863,7 @@
+         "previous_thesis_versions": previous_thesis_versions,
+         "current_thesis_count": len(current_thesis_versions),
+         "active_count": sum(1 for item in current_thesis_versions if item["active"]),
++        "inactive_count": sum(1 for item in current_thesis_versions if not item["active"]),
+         "new_theses": sorted(new_ids),
+         "updated_theses": sorted(updated_ids),
+         "unchanged_theses": sorted(unchanged_ids),
+--- a/tests/test_trading_radar_finality_503_and_red_marker.py
++++ b/tests/test_trading_radar_finality_503_and_red_marker.py
+@@ -54,8 +54,9 @@
+     report = """1. Trading-Radar
+ **MAKROPHASE**
+ Status: ÜBERGANG
+-Phase: Mittlerer Zyklus
+-Übergang nach: Spätzyklus/Inflation
++Phase: Aufschwung
++Sonderzustand: KEINER
++Übergang nach: Hochkonjunktur
+ Kurzbegründung: ISM signalisiert Expansion und Realzinsen sind erhöht.
+ Stützende Evidenz: ISM Manufacturing PMI 55.4; Realzins 2.80 Prozent.
+ Gegenbelege: Keine belastbaren Gegenbelege für den expansiven Status.
+@@ -199,7 +200,8 @@
+     report = """1. Trading-Radar
+ **MAKROPHASE__
+ Status: ÜBERGANG
+-Phase: Mittlerer Zyklus
++Phase: Aufschwung
++Sonderzustand: KEINER
+ 2. Thesen-Update
+ """
+     normalized = normalize_market_first_report_structure(report)
+--- a/tests/test_trading_radar_market_first.py
++++ b/tests/test_trading_radar_market_first.py
+@@ -6,7 +6,8 @@
+ def _phase9_macro_block_text():
+     return """### MAKROPHASE
+ Status: EINDEUTIG
+-Phase: Mittlerer Zyklus
++Phase: Aufschwung
++Sonderzustand: KEINER
+ Übergang nach:
+ Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.
+ Stützende Evidenz: S&P 500 und Marktbreite am gemeinsamen Datenstichtag.
+@@ -2454,7 +2455,7 @@
+         "Negatives Alternativszenario: NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n"
+         "MAKROPHASE\n"
+         "Status: EINDEUTIG\n"
+-        "Phase: Mittlerer Zyklus\n"
++        "Phase: Aufschwung\nSonderzustand: KEINER\n"
+         "Übergang nach: \n"
+         "Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.\n"
+         "Stützende Evidenz: S&P 500 und Marktbreite 8/11.\n"
+--- a/tests/test_trading_radar_market_first_markdown_normalization_regression.py
++++ b/tests/test_trading_radar_market_first_markdown_normalization_regression.py
+@@ -24,7 +24,8 @@
+ 
+ ### MAKROPHASE
+ Status: EINDEUTIG
+-Phase: Mittlerer Zyklus
++Phase: Aufschwung
++Sonderzustand: KEINER
+ Übergang nach:
+ Kurzbegründung: Wachstum bleibt robust bei moderatem Preisdruck.
+ Stützende Evidenz: S&P 500 und Marktbreite 8/11 am gemeinsamen Stichtag.
+--- a/tests/test_trading_radar_market_first_prompt.py
++++ b/tests/test_trading_radar_market_first_prompt.py
+@@ -42,13 +42,14 @@
+     # individually labeled market fields, a complete thesis record, and all
+     # four required candidate groups explicitly represented (empty is valid).
+     report = """### 1. Trading-Radar
+-Indizes/Marktbreite: S&P 500 and Nasdaq breadth weaken.
++Indizes und Marktbreite: S&P 500 and Nasdaq breadth weaken.
+ Zinsen/Renditen: US 10Y Treasury yield rises to 4.2%.
+ Dollar/Liquidität/Volatilität: DXY 102.3 and VIX 18.4 rise; liquidity remains tight.
+ Marktregime: risk-off.
+ ### MAKROPHASE
+ Status: EINDEUTIG
+-Phase: Spätzyklus/Inflation
++Phase: Hochkonjunktur
++Sonderzustand: KEINER
+ Übergang nach:
+ Kurzbegründung: Robustes nominales Wachstum bei anhaltendem Preisdruck.
+ Stützende Evidenz: ISM und Inflationsdaten aus dem aktuellen Makro-Briefing.
+@@ -126,12 +127,20 @@
+ def test_reusable_prompt_requires_five_phase_contract_and_stable_active_thesis_ids():
+     for value in ("EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"):
+         assert value in RADAR_INSTRUCTION
+-    for phase in ("Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"):
++    for phase in ("Aufschwung", "Hochkonjunktur", "Abschwung", "Tiefpunkt", "Erholung"):
+         assert phase in RADAR_INSTRUCTION
++    assert "Sonderzustand: <STAGFLATION|KEINER>" in RADAR_INSTRUCTION
++    assert "überlappender Sonderzustand" in RADAR_INSTRUCTION
+     assert "unter derselben thesis_id" in RADAR_INSTRUCTION
+     assert "replaced_by" in RADAR_INSTRUCTION
+     assert "Keine drei Szenarien" in RADAR_INSTRUCTION
+     assert "Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite" in RADAR_INSTRUCTION
++    from pathlib import Path
++    fallback_source = (Path(__file__).resolve().parents[1] / "chatgpt_fallback_paket.py").read_text(encoding="utf-8")
++    assert "Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>" in fallback_source
++    assert "Sonderzustand: <STAGFLATION|KEINER>" in fallback_source
++    assert "FRED: DFII10" in fallback_source
++    assert "Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession" not in fallback_source
+ 
+ 
+ def test_all_production_and_retry_prompts_share_one_canonical_thesis_status_contract():
+@@ -273,7 +282,7 @@
+     main_source = (root / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
+     radar_prompt_source = main_source.split('prompt = """', 1)[1].split('""".replace', 1)[0]
+     for field in (
+-        "MAKROPHASE", "Status:", "Phase:", "Übergang nach:", "Kurzbegründung:",
++        "MAKROPHASE", "Status:", "Phase:", "Sonderzustand:", "Übergang nach:", "Kurzbegründung:",
+         "Stützende Evidenz:", "Gegenbelege:", "Datenlücken und Revisionen:", "Makro-Gate:",
+     ):
+         assert field in FIVE_PHASE_REPORT_CONTRACT
+@@ -289,8 +298,8 @@
+ 
+ def test_macro_phase_block_accepts_all_four_status_field_combinations():
+     cases = (
+-        ("EINDEUTIG", "Frühzyklus", "", True),
+-        ("ÜBERGANG", "Frühzyklus", "Mittlerer Zyklus", True),
++        ("EINDEUTIG", "Aufschwung", "", True),
++        ("ÜBERGANG", "Aufschwung", "Hochkonjunktur", True),
+         ("GEMISCHT", "", "", True),
+         ("NICHT EINDEUTIG", "", "", True),
+     )
+@@ -298,6 +307,7 @@
+         block = f"""### MAKROPHASE
+ Status: {status}
+ Phase: {phase}
++Sonderzustand: KEINER
+ Übergang nach: {target}
+ Kurzbegründung: Begründung aus aktuellen Daten.
+ Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
+@@ -311,8 +321,9 @@
+ def test_macro_phase_block_rejects_invalid_status_phase_pair_and_legacy_scenarios():
+     invalid = """### MAKROPHASE
+ Status: ÜBERGANG
+-Phase: Frühzyklus
+-Übergang nach: Frühzyklus
++Phase: Aufschwung
++Sonderzustand: KEINER
++Übergang nach: Aufschwung
+ Kurzbegründung: Begründung aus aktuellen Daten.
+ Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
+ Gegenbelege: Gegenbeleg D.
+@@ -491,7 +502,7 @@
+         "Marktregime: Restriktives Zinsregime mit selektiver defensiver Rotation.\n"
+         "MAKROPHASE\n"
+         "Status: EINDEUTIG\n"
+-        "Phase: Mittlerer Zyklus\n"
++        "Phase: Aufschwung\nSonderzustand: KEINER\n"
+         "Übergang nach: \n"
+         "Kurzbegründung: Robustes Wachstum bei restriktiven Finanzierungsbedingungen.\n"
+         "Stützende Evidenz: S&P 500 und Marktbreite 5/11 am gemeinsamen Datenstichtag.\n"
+@@ -632,3 +643,48 @@
+     )
+ 
+     assert audit_market_first_content(report) == []
++
++
++def test_stagflation_is_an_overlapping_special_state_not_a_sixth_phase():
++    valid = """### MAKROPHASE
++Status: EINDEUTIG
++Phase: Hochkonjunktur
++Sonderzustand: STAGFLATION
++Übergang nach:
++Kurzbegründung: Hochkonjunktur bei zugleich stagnierendem Wachstum und anhaltendem Preisdruck.
++Stützende Evidenz: PMI und Inflationsdaten mit Zeitraum und Quelle.
++Gegenbelege: Keine belastbaren Gegenbelege.
++Datenlücken und Revisionen: Keine bekannten Revisionen.
++Makro-Gate: FREIGEGEBEN
++"""
++    assert validate_macro_phase_block(valid) == []
++    invalid = valid.replace("Phase: Hochkonjunktur", "Phase: Stagflation")
++    assert any("zulässige Phase" in error for error in validate_macro_phase_block(invalid))
++    invalid_overlay = valid.replace("Sonderzustand: STAGFLATION", "Sonderzustand: REZESSION")
++    assert any("Sonderzustand" in error for error in validate_macro_phase_block(invalid_overlay))
++
++
++def test_numeric_tips_evidence_requires_dfii10_source_and_observation_date():
++    block = """### MAKROPHASE
++Status: EINDEUTIG
++Phase: Hochkonjunktur
++Sonderzustand: KEINER
++Übergang nach:
++Kurzbegründung: Robustes Wachstum.
++Stützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).
++Gegenbelege: Keine belastbaren Gegenbelege.
++Datenlücken und Revisionen: Keine bekannten Revisionen.
++Makro-Gate: FREIGEGEBEN
++"""
++    errors = validate_macro_phase_block(block)
++    assert any("DFII10" in error for error in errors), errors
++    valid = block.replace(
++        "Quelle: US Treasury, Datenstand: 2026-10-21",
++        "Quelle: FRED DFII10, Datenstand: 2026-12-10",
++    )
++    assert validate_macro_phase_block(valid) == []
++    detached = valid.replace(
++        "Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)",
++        "Realzins 10Y TIPS bei 2.80 %; Quelle: FRED DFII10, Datenstand: 2026-12-10",
++    ).replace("2.80 %; Quelle:", "2.80 %; Quelle:")
++    assert any("unmittelbar angehängte Quelle" in error for error in validate_macro_phase_block(detached))
+--- a/tests/test_trading_radar_market_summary_sync.py
++++ b/tests/test_trading_radar_market_summary_sync.py
+@@ -23,6 +23,8 @@
+     "_trading_radar_sector_rs_key",
+     "_trading_radar_relative_staerke_matrix_kanonischen_block",
+     "_trading_radar_relative_staerke_matrix_duplikate_bereinigen",
++    "_trading_radar_tips_real_yield_provenienz_synchronisieren",
++    "_trading_radar_validate_tips_real_yield_against_macro_source",
+     "_trading_radar_index_delta_datenstand_synchronisieren",
+ }
+ _NODES = []
+@@ -34,7 +36,8 @@
+         for target in node.targets
+     ):
+         _NODES.append(node)
+-_NS = {"re": re, "datetime": datetime}
++import math
++_NS = {"re": re, "datetime": datetime, "math": math}
+ exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
+ 
+ synchronize = _NS["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
+@@ -151,6 +154,12 @@
+         for node in ast.walk(function)
+         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+     ]
++    names = [name for name, _ in calls]
++    assert names.count("_trading_radar_tips_real_yield_provenienz_synchronisieren") >= 2
++    first_treasury = min(line for name, line in calls if name == "_trading_radar_treasury_provenienz_ergänzen")
++    first_tips = min(line for name, line in calls if name == "_trading_radar_tips_real_yield_provenienz_synchronisieren")
++    first_unprovenanced = min(line for name, line in calls if name == "_trading_radar_unprovenanzierte_thesen_treasury_werte_sperren")
++    assert first_treasury < first_tips < first_unprovenanced
+     positions = {name: min(line for found, line in calls if found == name)
+                  for name in (
+                      "append_live_market_snapshot",
+@@ -256,3 +265,131 @@
+     assert any("S&P 500" in item and "1M-Performance" in item for item in index_findings)
+     assert any("Nasdaq Composite" in item and "3M-Performance" in item for item in index_findings)
+     assert any("Russell 2000" in item and "Schlussstand" in item for item in index_findings)
++
++
++def test_index_summary_sync_and_validation_accept_und_heading_variant():
++    report = _report().replace(
++        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
++        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).",
++        "Indizes und Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 (1M -6.31%, Gewinner (3M) -7.97%), "
++        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).",
++    ).replace(
++        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.",
++        "- Index S&P 500 (^GSPC): letzter Schluss 7066.17; 1M -7.26%; 3M -7.27%.",
++    )
++    updated = sanitize_treasury(synchronize(report))
++    current = next(line for line in updated.splitlines() if line.startswith("Indizes und Marktbreite:"))
++    assert "bei 7066.17" in current
++    assert "1M -7.26%" in current
++    assert "Gewinner (3M) -7.27%" in current
++    assert validate_market(updated) == []
++
++
++def test_sector_rs_rank_labels_are_relative_not_absolute_winners_or_losers():
++    normalize = _NS["_trading_radar_relative_staerke_matrix_duplikate_bereinigen"]
++    report = (
++        "4. Assetklassenvergleich\n"
++        "Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY):\n"
++        "Sektoren (SPY-relative Verhältnis-RS):\n"
++        "- Finanz-ETF (XLF) 1M-RS +0.07%; 3M-RS +2.61%\n"
++        "- Technologie-ETF (XLK) 1M-RS -4.30%; 3M-RS -9.58%\n"
++        "Sektor-RS-Gewinner: Finanz-ETF (XLF) (+2.61% 3M-RS)\n"
++        "Sektor-RS-Verlierer: Technologie-ETF (XLK) (-9.58% 3M-RS)\n"
++        "5. Technische Kandidaten\n"
++    )
++    updated = normalize(report)
++    assert "Sektor-RS-Spitzenreiter:" in updated
++    assert "Sektor-RS-Nachzügler:" in updated
++    assert "Sektor-RS-Verlierer:" not in updated
++
++
++def test_tips_provenance_sync_uses_dfii10_and_preserves_predecessor_history():
++    sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
++    report = (
++        "1. Trading-Radar\n"
++        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
++        "- Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21).\n"
++        "Stärkste Belege: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).\n"
++        "Haupthese: Restriktives Umfeld (10Y TIPS bei 2.80 %, Quelle: US Treasury, Datenstand: 2026-10-21).\n"
++        "MAKROPHASE\nStützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).\n"
++    )
++    macro = (
++        "Realzins 10Y TIPS: 2.85 | Datenstand=2026-12-10 | STATUS=REAL | "
++        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
++    )
++    updated = sync_tips(report, macro)
++    assert "Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)" in updated
++    assert updated.count("Realzins 10Y TIPS bei 2.85 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)") == 2
++    assert "10Y TIPS bei 2.85 %, Quelle: FRED DFII10, Datenstand: 2026-12-10" in updated
++    assert "Quelle: US Treasury, Datenstand: 2026-10-21" not in updated.replace(
++        "Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)", ""
++    )
++    assert sync_tips(updated, macro) == updated
++
++
++def test_tips_phase_evidence_is_checked_against_exact_current_macro_observation():
++    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
++    report = """1. Trading-Radar
++### MAKROPHASE
++Status: EINDEUTIG
++Phase: Hochkonjunktur
++Sonderzustand: KEINER
++Übergang nach:
++Kurzbegründung: Robustes Wachstum.
++Stützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10).
++Gegenbelege: Keine belastbaren Gegenbelege.
++Datenlücken und Revisionen: Keine bekannten Revisionen.
++Makro-Gate: FREIGEGEBEN
++2. Thesen-Update
++"""
++    macro = (
++        "Realzins 10Y TIPS: 2.80 | Datenstand=2026-12-10 | STATUS=REAL | "
++        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
++    )
++    assert validate_tips(report, macro) == []
++    wrong_value = report.replace("2.80 %", "2.70 %")
++    assert any("weicht von der aktuellen" in item for item in validate_tips(wrong_value, macro))
++    wrong_date = report.replace("2026-12-10", "2026-10-21")
++    assert any("weicht von der aktuellen" in item for item in validate_tips(wrong_date, macro))
++    detached = report.replace(
++        "Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)",
++        "Realzins 10Y TIPS bei 2.80 %; Quelle: FRED DFII10, Datenstand: 2026-12-10",
++    )
++    assert any("weicht von der aktuellen" in item for item in validate_tips(detached, macro))
++    cached_macro = macro.replace("STATUS=REAL", "STATUS=REAL_CACHED")
++    assert any("nicht gegen eine aktuelle REAL-DFII10-Quelle" in item for item in validate_tips(report, cached_macro))
++
++
++def test_tips_validation_fails_closed_for_unverified_claims_outside_macro_phase():
++    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
++    report = (
++        "1. Trading-Radar\n"
++        "Stärkste Belege: Realzins 10Y TIPS bei 2.80 % "
++        "(Quelle: US Treasury, Datenstand: 2026-10-21).\n"
++        "2. Thesen-Update\n"
++    )
++    cached_macro = (
++        "Realzins 10Y TIPS: 2.80 | Datenstand=2026-12-10 | STATUS=REAL_CACHED | "
++        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
++    )
++    errors = validate_tips(report, cached_macro)
++    assert errors and any("aktuelle REAL-DFII10-Quelle" in error for error in errors)
++
++
++def test_tips_sync_never_rewrites_predecessor_delta_without_following_evidence_heading():
++    sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
++    report = (
++        "1. Trading-Radar\n"
++        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
++        "- Realzins 10Y TIPS bei 2.70 % "
++        "(Quelle: FRED DFII10, Datenstand: 2026-10-21).\n"
++        "Historischer Kontext bleibt unverändert.\n"
++        "2. Thesen-Update\n"
++    )
++    macro = (
++        "Realzins 10Y TIPS: 2.85 | Datenstand=2026-12-10 | STATUS=REAL | "
++        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
++    )
++    updated = sync_tips(report, macro)
++    assert "- Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)." in updated
++    assert "Historischer Kontext bleibt unverändert." in updated
+--- a/tests/test_trading_radar_phase9_legacy_cleanup.py
++++ b/tests/test_trading_radar_phase9_legacy_cleanup.py
+@@ -19,6 +19,7 @@
+     return """### MAKROPHASE
+ Status: GEMISCHT
+ Phase:
++Sonderzustand: KEINER
+ Übergang nach:
+ Kurzbegründung: Wachstum und Inflation liefern widersprüchliche Hinweise.
+ Stützende Evidenz: Quelle A mit Messwert B und Datenstichtag C.
+--- a/tests/test_trading_radar_presentation_enhancements.py
++++ b/tests/test_trading_radar_presentation_enhancements.py
+@@ -321,3 +321,23 @@
+     assert "9. Vollständige offene Positionen" in result
+     assert "DHL Group (DHL.DE)" in result
+     assert "Silber-ETC" in result
++
++
++def test_rotation_linking_reads_spy_relative_rs_suffixes():
++    report = (
++        "### 4. Assetklassenvergleich\n"
++        "Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21, 3M=63):\n"
++        "Gemeinsamer Datenstichtag: 2026-12-14\n"
++        "Sektoren (SPY-relative Verhältnis-RS):\n"
++        "- Technologie-ETF (XLK) 1M-RS -4.30%; 3M-RS -9.58%\n"
++        "- Finanz-ETF (XLF) 1M-RS +0.07%; 3M-RS +2.61%\n"
++        "Gewinner: Finanz-ETF (XLF)\nVerlierer: Technologie-ETF (XLK)\nDivergenz: 12.19 Prozentpunkte\n"
++        "### 5. Technische Kandidaten\n"
++        "- Asset/Ticker: Beispiel Tech (TECH) | Setup-ID: setup-tech | Quelle: Setups.csv\n"
++        "  - Sektor: Technologie\n  - Statusgruppe: AUF TRIGGER WARTEN\n"
++        "### 6. Portfolio & Risiko\nPortfolio.\n"
++    )
++    result = production._trading_radar_marktrotation_zu_kandidaten(report)
++    assert "Technologie-ETF (XLK): -9.58%" in result
++    assert "US-Sektor-ETF-Referenz: Technologie-ETF (XLK)" in result
++    assert "3M-Relative-Stärke: -9.58%" in result
+--- a/tests/test_trading_radar_repair_contracts.py
++++ b/tests/test_trading_radar_repair_contracts.py
+@@ -244,7 +244,8 @@
+     without_phase_block = report.replace(
+         "MAKROPHASE\n"
+         "Status: EINDEUTIG\n"
+-        "Phase: Mittlerer Zyklus\n"
++        "Phase: Aufschwung\n"
++        "Sonderzustand: KEINER\n"
+         "Übergang nach: \n"
+         "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
+         "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"
+--- a/tests/test_trading_radar_report_gate.py
++++ b/tests/test_trading_radar_report_gate.py
+@@ -43,7 +43,7 @@
+         "Index S&P 500: 1M +1,0%; 3M +2,0%.\nIndex Nasdaq: 1M +0,5%; 3M +1,5%.\n"
+         "MAKROPHASE\n"
+         "Status: EINDEUTIG\n"
+-        "Phase: Mittlerer Zyklus\n"
++        "Phase: Aufschwung\nSonderzustand: KEINER\n"
+         "Übergang nach: \n"
+         "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
+         "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"
+@@ -1026,6 +1026,7 @@
+         assert "THESIS_ID: T-1" in report
+         assert "REGISTER-VERSION: 2" in report
+         assert "THESENREGISTER-VERGLEICH-ID:" in report
++        assert "NACHHER_INAKTIVE_THESEN: 0" in report
+ 
+ 
+ def test_m05_bootstrap_snapshot_is_never_misreported_as_comparison_pass():
+@@ -1947,7 +1948,7 @@
+ 
+ def test_phase4_gate_rejects_unknown_phase_and_status_values():
+     for old, new in (
+-        ("Phase: Mittlerer Zyklus", "Phase: Expansion"),
++        ("Phase: Aufschwung", "Phase: Expansion"),
+         ("Status: EINDEUTIG", "Status: SCHWEBE"),
+     ):
+         errors = gate.validate_report(report_fixture().replace(old, new, 1))
+@@ -1957,8 +1958,8 @@
+ def test_phase4_gate_rejects_noncanonical_macro_field_order():
+     report = report_fixture()
+     report = report.replace(
+-        "Status: EINDEUTIG\nPhase: Mittlerer Zyklus",
+-        "Phase: Mittlerer Zyklus\nStatus: EINDEUTIG",
++        "Status: EINDEUTIG\nPhase: Aufschwung\nSonderzustand: KEINER",
++        "Phase: Aufschwung\nSonderzustand: KEINER\nStatus: EINDEUTIG",
+         1,
+     )
+     errors = gate.validate_report(report)
+@@ -2478,3 +2479,13 @@
+         1,
+     )
+     assert gate.validate_report(divergent) == gate.validate_report(baseline)
++
++
++def test_m05_rejects_tampered_inactive_thesis_count_when_present():
++    text = report_fixture().replace(
++        "NACHHER_AKTIVE_THESEN: 1\n",
++        "NACHHER_AKTIVE_THESEN: 1\nNACHHER_INAKTIVE_THESEN: 1\n",
++        1,
++    )
++    errors = gate.validate_report(text)
++    assert any("NACHHER_INAKTIVE_THESEN widerspricht" in error for error in errors), errors
+--- a/tests/test_trading_radar_thesen.py
++++ b/tests/test_trading_radar_thesen.py
+@@ -282,6 +282,7 @@
+     second = update_register(report(replacement), str(path))
+     assert second["new_theses"] == ["macro-usd-002"]
+     assert second["archived_theses"] == ["macro-usd-001"]
++    assert second["inactive_count"] == 1
+     assert second["updated_theses"] == ["macro-usd-001"]
+     assert second["unchanged_theses"] == []
+     saved = json.loads(path.read_text())
+@@ -301,6 +302,7 @@
+     assert third["archived_theses"] == []
+     assert third["updated_theses"] == ["macro-usd-002"]
+     assert third["unchanged_theses"] == []  # archived history is retained, not re-emitted as current input
++    assert third["inactive_count"] == 1
+ 
+ 
+ def test_omitted_active_thesis_is_carried_forward_unchanged_without_archiving(tmp_path):

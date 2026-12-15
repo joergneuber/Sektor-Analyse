@@ -1,0 +1,66 @@
+{
+  "status": "REGRESSION_GATE_PASS_FULL_SUITE_NOT_RUN",
+  "syntax_compile": "PASS (compile() for all 5 production modules)",
+  "targeted_regression_suite": {
+    "modules": [
+      "tests/test_trading_radar_market_first_prompt.py",
+      "tests/test_trading_radar_phase9_legacy_cleanup.py",
+      "tests/test_trading_radar_market_summary_sync.py",
+      "tests/test_trading_radar_finality_503_and_red_marker.py",
+      "tests/test_trading_radar_thesen.py",
+      "tests/test_trading_radar_report_gate.py",
+      "tests/test_trading_radar_market_first.py",
+      "tests/test_trading_radar_failure_chain_integration.py",
+      "tests/test_trading_radar_market_first_markdown_normalization_regression.py",
+      "tests/test_trading_radar_presentation_enhancements.py",
+      "tests/test_trading_radar_repair_contracts.py",
+      "tests/test_trading_radar_report_consistency.py",
+      "tests/test_trading_radar_report_corrections.py",
+      "tests/test_trading_radar_m01_m09_fixes.py",
+      "tests/test_trading_radar_predecessor.py"
+    ],
+    "passed": 713,
+    "subtests_passed": 24,
+    "failed": 0
+  },
+  "package_test_modules": {
+    "modules": [
+      "tests/test_trading_radar_finality_503_and_red_marker.py",
+      "tests/test_trading_radar_market_first.py",
+      "tests/test_trading_radar_market_first_markdown_normalization_regression.py",
+      "tests/test_trading_radar_market_first_prompt.py",
+      "tests/test_trading_radar_market_summary_sync.py",
+      "tests/test_trading_radar_phase9_legacy_cleanup.py",
+      "tests/test_trading_radar_presentation_enhancements.py",
+      "tests/test_trading_radar_repair_contracts.py",
+      "tests/test_trading_radar_report_gate.py",
+      "tests/test_trading_radar_thesen.py"
+    ],
+    "passed": 506,
+    "subtests_passed": 11,
+    "failed": 0
+  },
+  "full_suite_collection": {
+    "status": "PASS",
+    "collected": 2736,
+    "mode": "--import-mode=importlib"
+  },
+  "full_suite_execution": {
+    "status": "NOT_USED_AS_RELEASE_GATE",
+    "detail": "The user specified regression tests as the release gate, not the full project run. A prior full-suite run of the earlier package version timed out after 600 seconds at approximately 12%, with no reported test failures."
+  },
+  "corrections": {
+    "TIPS_validation_scope": "PASS – validates all current numeric TIPS claims outside the historical predecessor delta, including claims outside MAKROPHASE.",
+    "historical_delta_protection": "PASS – preserves the predecessor delta even when no following Stärkste Belege heading exists."
+  },
+  "zip_integrity": {
+    "status": "PASS",
+    "crc_test": "PASS",
+    "entries": 24,
+    "note": "Final archive CRC and entry count verified after packing; archive SHA-256 is reported outside the archive to avoid a self-referential hash."
+  },
+  "github": {
+    "writes": 0,
+    "baseline_file_hashes_match": 15
+  }
+}
