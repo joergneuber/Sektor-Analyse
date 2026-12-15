@@ -1,0 +1,15 @@
+{
+  "checks": {
+    "python_compile": "PASS",
+    "python_ast_parse": "PASS",
+    "scheduled_weekday_cron": "PASS",
+    "project_readme_name_collision_avoided": "PASS",
+    "no_project_readme_replacement": "PASS",
+    "live_yahoo_runtime_test": "NOT_RUN"
+  },
+  "sha256": {
+    "eps_yahoo_pilot.py": "85917e916996124e5de0fa2ab74df55232af4d31fdd1f7c468113b9dd229dc9c",
+    "eps_yahoo_pilot.yml": "fb10299a454717c6477727b798fef919598424ef03e47118480a485941de6b52",
+    "EPS_YAHOO_PILOT_README.md": "5bc4539def8a913299798963e9a28a10d227fcf797d9046a1663993cefb8fa00"
+  }
+}
