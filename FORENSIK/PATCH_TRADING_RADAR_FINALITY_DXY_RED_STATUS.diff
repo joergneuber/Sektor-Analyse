@@ -1,0 +1,286 @@
+--- a/.github/workflows/main.yml
++++ b/.github/workflows/main.yml
+@@ -1556,6 +1556,29 @@
+           retention-days: 90
+ 
+ 
++      # Erst NACH allen Diagnose-, Mail- und Evidence-Artefakten den Jobstatus
++      # verbindlich setzen. Der Report-Check bleibt oben continue-on-error, damit
++      # der Lauf vollständig diagnostiziert wird; NICHT_FINAL muss den gesamten
++      # GitHub-Job dennoch rot beenden.
++      - name: Trading-Radar fachliche Finalität als Jobstatus erzwingen
++        if: ${{ always() }}
++        env:
++          TRADING_RADAR_REPORT_CHECK_OUTCOME: ${{ steps.trading-radar-report-check.outcome || 'missing' }}
++          TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
++          TRADING_RADAR_REPORT_OUTCOME: ${{ steps.trading-radar.outcome || 'missing' }}
++          TRADING_RADAR_EVIDENCE_OUTCOME: ${{ steps.trading-radar-evidence-final.outcome || 'missing' }}
++        run: |
++          set -euo pipefail
++          echo "TRADING_RADAR_FINAL_JOB_GATE | report_check=${TRADING_RADAR_REPORT_CHECK_OUTCOME} | fachlich_final=${TRADING_RADAR_FACHLICH_FINAL} | report_step=${TRADING_RADAR_REPORT_OUTCOME} | evidence=${TRADING_RADAR_EVIDENCE_OUTCOME}"
++          if [ "$TRADING_RADAR_REPORT_CHECK_OUTCOME" != "success" ] ||
++             [ "$TRADING_RADAR_FACHLICH_FINAL" != "FINAL" ] ||
++             [ "$TRADING_RADAR_REPORT_OUTCOME" != "success" ] ||
++             [ "$TRADING_RADAR_EVIDENCE_OUTCOME" != "success" ]; then
++            echo "::error::Trading-Radar ist fachlich NICHT_FINAL oder ein verpflichtender Finalitätsnachweis fehlt. Der vollständige Diagnose-/Artifact-Lauf wurde zuvor ausgeführt; Job wird jetzt rot markiert."
++            exit 1
++          fi
++          echo "TRADING_RADAR_FINAL_JOB_GATE=PASS | fachlich FINAL; Job darf grün werden."
++
+       # Positions-Rollback-Snapshots bleiben ausschließlich auf dem Runner.
+       # Keine Übertragung als GitHub-Artifact: Das Repository ist öffentlich
+       # und die Snapshot-Datei kann vertrauliche Positionsdaten enthalten.
+
+--- a/trading_radar_market_first.py
++++ b/trading_radar_market_first.py
+@@ -2165,14 +2165,26 @@
+             "", context,
+         )
+         for instrument in ("VIX", "DXY", "Dollarproxy"):
++            # Older Gemini text may carry the source ticker between the label
++            # and its value (e.g. "DXY (DX-Y.NYB): 105.51"). Remove that whole
++            # stale observation before inserting the single current, sourced
++            # live value below; otherwise M-02 sees two competing DXY values.
++            instrument_label = instrument
++            if instrument == "DXY":
++                instrument_label += r"(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
+             context = re.sub(
+-                rf"(?i)(?<![A-Z0-9]){instrument}\s*(?:[:=]\s*)?(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT)",
++                rf"(?i)(?<![A-Z0-9]){instrument_label}\s*(?:[:=]\s*)?(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT)",
+                 "", context,
+             )
+             context = re.sub(
+-                rf"(?i)(?<![A-Z0-9]){instrument}\s*(?:[:=]\s*|\s+)[+-]?\d+(?:[.,]\d+)?",
++                rf"(?i)(?<![A-Z0-9]){instrument_label}\s*(?:[:=]\s*|\s+)[+-]?\d+(?:[.,]\d+)?",
+                 "", context,
+             )
++        # Do not leave a dangling descriptor after stripping the stale
++        # "US-Dollar-Index DXY (ticker): value" observation.
++        context = re.sub(
++            r"(?i)(?<![A-Z0-9])US-Dollar-Index(?=\s*(?:[;|,]|$))", "", context
++        )
+         context = re.sub(
+             r"(?i)(?:[;|,]\s*)?gemeinsamer Datenstichtag\s*:\s*\d{4}-\d{2}-\d{2}",
+             "", context,
+
+--- a/trading_radar_report_gate.py
++++ b/trading_radar_report_gate.py
+@@ -3798,6 +3798,17 @@
+         r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
+         risk_line,
+     )
++    invalid_dxy_labels = [
++        ticker.strip()
++        for ticker in re.findall(r"(?i)(?<![A-Z0-9])DXY\s*\(([^)]+)\)", risk_line)
++        if ticker.strip().upper() not in {"DX-Y.NYB", "DX=F"}
++    ]
++    if invalid_dxy_labels:
++        errors.append(
++            "M-02: DXY-Label enthält unzulässigen Ticker/Proxy "
++            + ", ".join(sorted(set(invalid_dxy_labels)))
++            + "; nur DX-Y.NYB oder DX=F dürfen als DXY bezeichnet werden (UUP ist ein ETF-Proxy)."
++        )
+     if len(vix_risk_values) != 1:
+         errors.append("M-02: genau eine numerische VIX-Beobachtung im kanonischen Risikofeld erforderlich.")
+     if len(dxy_risk_values) != 1:
+
+--- a/tests/test_trading_radar_market_first.py
++++ b/tests/test_trading_radar_market_first.py
+@@ -3774,3 +3774,80 @@
+     assert "Marktregime: Anhaltend robuste Energiepreise" in normalized
+     assert "Zinsen/Renditen:" in normalized
+     assert "Indizes/Marktbreite:" in normalized
++
++
++def test_m02_replaces_stale_parenthesized_dxy_observation_with_current_live_value():
++    import pandas as pd
++    from trading_radar_market_first import append_live_market_snapshot
++
++    symbols = [
++        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
++        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
++        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
++    ]
++    index = pd.date_range("2026-07-01", periods=100, freq="B", tz="UTC")
++    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
++    data = pd.DataFrame(
++        {column: [100.0 + i * 0.1 for i in range(len(index))] for column in columns},
++        index=index,
++    )
++    for symbol in symbols:
++        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
++    data[("DX-Y.NYB", "Close")] = 105.92
++    data[("DX-Y.NYB", "Adj Close")] = 105.92
++    data[("^VIX", "Close")] = 24.61
++    data[("^VIX", "Adj Close")] = 24.61
++
++    # This is the exact stale-plus-live conflict found in run 1418:
++    # Gemini's older DXY value carries a ticker in parentheses, while the
++    # independently generated snapshot supplies the current 105.92 close.
++    report = (
++        "### 1. Trading-Radar\n"
++        "Marktregime: restriktiv-substanzorientiert.\n"
++        "Dollar/Liquidität/Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 105.51; "
++        "M2: 23532.8 Mrd. USD; VIX: 24.61\n"
++        "### 2. Thesen-Update\nThesen.\n"
++        "### 4. Assetklassenvergleich\nVergleich.\n"
++        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
++    )
++    result, findings = append_live_market_snapshot(
++        report,
++        fetcher=lambda _requested: data,
++        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
++    )
++    assert findings == []
++    risk_line = next(
++        line for line in result.splitlines()
++        if line.startswith("Dollar/Liquidität/Volatilität:")
++    )
++    assert "105.51" not in risk_line
++    assert "US-Dollar-Index" not in risk_line
++    assert risk_line.count("DXY:") == 1
++    assert "DXY: 105.92" in risk_line
++    assert "gemeinsamer Datenstichtag:" in risk_line
++
++    from trading_radar_report_gate import validate_report
++    m02_findings = [
++        finding for finding in validate_report(result)
++        if finding.startswith("M-02:") and ("DXY" in finding or "Dollarproxy" in finding)
++    ]
++    assert m02_findings == [], m02_findings
++
++    # UUP is an ETF proxy, not an accepted DXY index/futures ticker. It must
++    # not be silently erased by the normalizer when a valid live DXY is added.
++    invalid_report = report.replace(
++        "DXY (DX-Y.NYB): 105.51", "DXY (UUP): 105.51"
++    )
++    invalid_result, invalid_findings = append_live_market_snapshot(
++        invalid_report,
++        fetcher=lambda _requested: data,
++        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
++    )
++    assert invalid_findings == []
++    invalid_risk_line = next(
++        line for line in invalid_result.splitlines()
++        if line.startswith("Dollar/Liquidität/Volatilität:")
++    )
++    assert "DXY (UUP): 105.51" in invalid_risk_line
++    invalid_gate_findings = validate_report(invalid_result)
++    assert any("unzulässigen Ticker/Proxy UUP" in finding for finding in invalid_gate_findings), invalid_gate_findings
+
+--- a/tests/test_trading_radar_finality_503_and_red_marker.py
++++ b/tests/test_trading_radar_finality_503_and_red_marker.py
+@@ -3,7 +3,10 @@
+ from types import SimpleNamespace
+ from unittest.mock import patch
+ import importlib.util
++import os
++import subprocess
+ import sys
++import yaml
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path.insert(0, str(ROOT))
+@@ -143,6 +146,7 @@
+ 
+     assert "id: trading-radar-report-check" in report_block
+     assert "if: always()" in report_block
++    # Keep the report check non-blocking so all diagnostics and artifacts run.
+     assert "continue-on-error: true" in report_block
+     assert 'echo "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL"' in report_block
+     assert "python trading_radar_report_gate.py" in report_block
+@@ -176,6 +180,20 @@
+     assert "steps.trading-radar-report-check.outcome == 'success'" in drive_block
+     assert "outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL'" in drive_block
+ 
++    final_job_gate = workflow.index(
++        "- name: Trading-Radar fachliche Finalität als Jobstatus erzwingen"
++    )
++    assert final_job_gate > workflow.index(
++        "- name: Trading-Radar Laufnachweis als Artifact sichern"
++    )
++    final_block = workflow[final_job_gate:]
++    assert "if: ${{ always() }}" in final_block
++    assert "TRADING_RADAR_REPORT_CHECK_OUTCOME" in final_block
++    assert '"$TRADING_RADAR_FACHLICH_FINAL" != "FINAL"' in final_block
++    assert '"$TRADING_RADAR_REPORT_CHECK_OUTCOME" != "success"' in final_block
++    assert '"$TRADING_RADAR_EVIDENCE_OUTCOME" != "success"' in final_block
++    assert "exit 1" in final_block
++
+ 
+ def test_macro_heading_with_mismatched_markdown_delimiters_is_not_rewritten():
+     report = """1. Trading-Radar
+@@ -219,3 +237,55 @@
+     errors = _GATE.validate_report(report)
+     assert any("DXY" in error for error in errors), errors
+ 
++
++
++def test_final_job_gate_runs_after_diagnostics_and_only_greenlights_final_reports():
++    workflow = yaml.load(
++        (ROOT / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8"),
++        Loader=yaml.BaseLoader,
++    )
++    steps = workflow["jobs"]["run-scripts"]["steps"]
++    gate_name = "Trading-Radar fachliche Finalität als Jobstatus erzwingen"
++    gate_positions = [i for i, step in enumerate(steps) if step.get("name") == gate_name]
++    assert len(gate_positions) == 1
++    gate_index = gate_positions[0]
++    assert gate_index == len(steps) - 1, "Finality gate must be the final workflow step"
++    assert steps[gate_index].get("if") == "${{ always() }}"
++    command = steps[gate_index]["run"]
++
++    def run_gate(*, check="failure", final="NICHT_FINAL", report="success", evidence="success"):
++        env = os.environ.copy()
++        env.update({
++            "TRADING_RADAR_REPORT_CHECK_OUTCOME": check,
++            "TRADING_RADAR_FACHLICH_FINAL": final,
++            "TRADING_RADAR_REPORT_OUTCOME": report,
++            "TRADING_RADAR_EVIDENCE_OUTCOME": evidence,
++        })
++        return subprocess.run(
++            ["bash", "-euo", "pipefail", "-c", command],
++            env=env, text=True, capture_output=True, check=False,
++        )
++
++    failed = run_gate()
++    assert failed.returncode == 1
++    assert "TRADING_RADAR_FINAL_JOB_GATE" in failed.stdout
++    assert "::error::" in failed.stdout
++
++    passed = run_gate(check="success", final="FINAL", report="success", evidence="success")
++    assert passed.returncode == 0
++    assert "TRADING_RADAR_FINAL_JOB_GATE=PASS" in passed.stdout
++
++    missing_evidence = run_gate(check="success", final="FINAL", report="success", evidence="skipped")
++    assert missing_evidence.returncode == 1
++
++
++def test_m02_rejects_uup_mislabelled_as_dxy_even_when_valid_dxy_is_also_present():
++    report = _FIXTURE.report_fixture()
++    report = report.replace(
++        "DXY: 100,00",
++        "DXY (UUP): 99,00; DXY: 100,00",
++    )
++    errors = _GATE.validate_report(report)
++    assert any(
++        "unzulässigen Ticker/Proxy UUP" in error for error in errors
++    ), errors
+
+--- a/tests/test_trading_radar_failure_contract.py
++++ b/tests/test_trading_radar_failure_contract.py
+@@ -301,12 +301,12 @@
+         workflow = WORKFLOW.read_text(encoding="utf-8")
+         self.assertEqual(workflow.count("|| 'NOT_RUN'"), 6)
+         # The report-check output is authoritative. It feeds both evidence
+-        # gates, the audit artifact name, the Drive-upload environment and mail.
++        # gates, the audit artifact name, Drive/mail and the terminal job gate.
+         self.assertEqual(
+             workflow.count(
+                 "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL'"
+             ),
+-            5,
++            6,
+         )
+ 
+     def test_standalone_radar_switches_model_after_transient_429_and_timeout(self):
