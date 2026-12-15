@@ -1,92 +1,26 @@
-[
-  {
-    "path": ".github/workflows/main.yml",
-    "baseline_sha256": "2ed93df30504cac87a01e0354d45934f19983d55934fd9f95684a51fc069cd55",
-    "new_sha256": "79cbeb82ee47d7b4d3df662a5ce3162bf4c11e5ce6c90a5b8a2fdfda8e981a94",
-    "baseline_git_blob_sha1": "b1078d5dc60f0e84c04200af28e8bc2ca53b7c93",
-    "github_main_git_blob_sha1": "b1078d5dc60f0e84c04200af28e8bc2ca53b7c93",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "ee262988aa499913924683b774c4742bbbc60c54",
-    "baseline_bytes": 84688,
-    "new_bytes": 86409,
-    "baseline_lines": 1561,
-    "new_lines": 1584,
-    "added_lines": 23,
-    "removed_lines": 0
+{
+  ".github/workflows/eps_yahoo_full_universe_pilot.yml": {
+    "sha256": "7af702c4b279e723e710b203945f9d380990aaaa853e07d2dd52cd40c8287426",
+    "bytes": 2047
   },
-  {
-    "path": "trading_radar_market_first.py",
-    "baseline_sha256": "2fb17f41eac220f5d07ffef7979542c243eede602049f241efab0fd200fd12b5",
-    "new_sha256": "96030afa32656518e07d24539ff18f1810b55a6c3fc23acf8719d094ebd5317c",
-    "baseline_git_blob_sha1": "e4107875b0057b39345b624a31ff1cd9caf78b77",
-    "github_main_git_blob_sha1": "e4107875b0057b39345b624a31ff1cd9caf78b77",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "14618936f8ec216fd47ae27cbf3190dae05eb0ef",
-    "baseline_bytes": 232771,
-    "new_bytes": 233490,
-    "baseline_lines": 4829,
-    "new_lines": 4841,
-    "added_lines": 14,
-    "removed_lines": 2
+  "FORENSIK/EPS_FULL_UNIVERSE_PILOT_FORENSIK.md": {
+    "sha256": "b5da28b8a29624325198bd95738c91a7b891bc592d79803d058a7a393da5e953",
+    "bytes": 5233
   },
-  {
-    "path": "trading_radar_report_gate.py",
-    "baseline_sha256": "27b378066bcf6bcee96d68c178cd1f3d254819ffdd35b5870dcfdfcc77e195da",
-    "new_sha256": "7a792991096ccbef9a4eb8dc6c56e5540e68d4c75ccbb18661c4a4734c151a2b",
-    "baseline_git_blob_sha1": "c22d287c0ea077d24875efcc0e92b67cb60c364f",
-    "github_main_git_blob_sha1": "c22d287c0ea077d24875efcc0e92b67cb60c364f",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "978eeb89255c8afeb7efb57a8cf1d8aa882eded5",
-    "baseline_bytes": 213406,
-    "new_bytes": 213891,
-    "baseline_lines": 4181,
-    "new_lines": 4192,
-    "added_lines": 11,
-    "removed_lines": 0
+  "FORENSIK/EPS_FULL_UNIVERSE_PILOT_TEST_REPORT.json": {
+    "sha256": "16c347f2f02e3fb7af668ed0b9bbc3c3b88b8dd41b02a11b3a7b610f4230b8da",
+    "bytes": 1662
   },
-  {
-    "path": "tests/test_trading_radar_market_first.py",
-    "baseline_sha256": "f041fda37c98759dd3647b18ef1981f92e289b05b50c0347ce6abb476ce11b6c",
-    "new_sha256": "ed1a3200a02bb57981c874262c79d3b5b2776d55e354d832a4e54eb20ff05492",
-    "baseline_git_blob_sha1": "aad765bfc93b791df97bc71a9a8fa43336267fe7",
-    "github_main_git_blob_sha1": "aad765bfc93b791df97bc71a9a8fa43336267fe7",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "811d1f2c396ddd9282a62c84767d1ab91bab6dcd",
-    "baseline_bytes": 155523,
-    "new_bytes": 158800,
-    "baseline_lines": 3776,
-    "new_lines": 3853,
-    "added_lines": 77,
-    "removed_lines": 0
+  "docs/eps_pilot/README_EPS_YAHOO_FULL_UNIVERSE_PILOT.md": {
+    "sha256": "8cd4d70831cde65390ec388dfe5a293b6d704e6ed50b764aa4f977a5d188a176",
+    "bytes": 5060
   },
-  {
-    "path": "tests/test_trading_radar_finality_503_and_red_marker.py",
-    "baseline_sha256": "1941672b81df8fed9de8a26edf0542ec0e38b325e65f65b292460cb6b70ca54f",
-    "new_sha256": "63bd0a64554d2850bf46dcf1af11f5635d6165c6c680271984b9c8a1c2d36a98",
-    "baseline_git_blob_sha1": "6aa87636ac987ceb66634198782fab5f54b35472",
-    "github_main_git_blob_sha1": "6aa87636ac987ceb66634198782fab5f54b35472",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "4487c0ffac6a866ba462c30f92dd7114b64dd77d",
-    "baseline_bytes": 9722,
-    "new_bytes": 12610,
-    "baseline_lines": 221,
-    "new_lines": 291,
-    "added_lines": 70,
-    "removed_lines": 0
+  "eps_yahoo_full_universe_pilot.py": {
+    "sha256": "8fb42e4c5e0b140cdc95e374a35dfe46c0f055fff3e6765534b39d96e01320fa",
+    "bytes": 29700
   },
-  {
-    "path": "tests/test_trading_radar_failure_contract.py",
-    "baseline_sha256": "feb44ceacada737d1ac19a0918d6de59a24a434c4b51bc2ee338805096e4c1f7",
-    "new_sha256": "1504e6c7a3fb26e179c02a7d10bd0179b612f17aba1c3d80aa8d2d23a117b506",
-    "baseline_git_blob_sha1": "5e7cfb285fc11e6e40b21f88873fcb7c7c706de9",
-    "github_main_git_blob_sha1": "5e7cfb285fc11e6e40b21f88873fcb7c7c706de9",
-    "github_baseline_match": true,
-    "new_git_blob_sha1": "20e41a102b291a29a01066ec5177af0c03b8b503",
-    "baseline_bytes": 61485,
-    "new_bytes": 61484,
-    "baseline_lines": 1172,
-    "new_lines": 1172,
-    "added_lines": 2,
-    "removed_lines": 2
+  "tests/test_eps_yahoo_full_universe_pilot.py": {
+    "sha256": "feb1f0060879c59be625c0eaea513663e6d720a8c897bf138be7eda78a917728",
+    "bytes": 5998
   }
-]
+}
