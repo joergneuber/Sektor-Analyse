@@ -34,7 +34,7 @@ import yfinance as yf
 TICKERS = [
     "AAPL", "MSFT", "JPM", "NVDA", "GOOG", "GOOGL",
     "SAP.DE", "ASML.AS", "OR.PA", "NESN.SW", "NOVN.SW",
-    "ROG.SW", "MC.PA", "SIE.DE", "ALV.DE", "AIR.PA",
+    "RO.SW", "MC.PA", "SIE.DE", "ALV.DE", "AIR.PA",
 ]
 TREND_DEFAULT = ["AAPL", "MSFT", "SAP.DE", "ASML.AS"]
 
