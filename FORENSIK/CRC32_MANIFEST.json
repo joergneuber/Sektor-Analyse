@@ -1,0 +1,26 @@
+{
+  ".github/workflows/eps_yahoo_full_universe_pilot.yml": {
+    "crc32": "378bb021",
+    "bytes": 2047
+  },
+  "FORENSIK/EPS_FULL_UNIVERSE_PILOT_FORENSIK.md": {
+    "crc32": "513c2717",
+    "bytes": 5233
+  },
+  "FORENSIK/EPS_FULL_UNIVERSE_PILOT_TEST_REPORT.json": {
+    "crc32": "1aeb71c4",
+    "bytes": 1662
+  },
+  "docs/eps_pilot/README_EPS_YAHOO_FULL_UNIVERSE_PILOT.md": {
+    "crc32": "8d488180",
+    "bytes": 5060
+  },
+  "eps_yahoo_full_universe_pilot.py": {
+    "crc32": "33519477",
+    "bytes": 29700
+  },
+  "tests/test_eps_yahoo_full_universe_pilot.py": {
+    "crc32": "b3ab55c6",
+    "bytes": 5998
+  }
+}

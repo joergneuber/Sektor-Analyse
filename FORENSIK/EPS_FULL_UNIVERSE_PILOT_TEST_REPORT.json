@@ -1,0 +1,58 @@
+{
+  "project_reference_commit": "5114fd97bb0898a4ff29f7e41ed451ee3f567bf2",
+  "source_archive_vs_github_blob_sha": {
+    "analyse.py": "MATCH",
+    "langfrist_scanner.py": "MATCH",
+    "historical_ohlcv.py": "MATCH",
+    "eps_yahoo_pilot.py": "MATCH",
+    ".github/workflows/eps_yahoo_pilot.yml": "MATCH"
+  },
+  "universe_counts": {
+    "us_sector_unique_tickers": 596,
+    "us_longterm": 69,
+    "us_overlap": 66,
+    "us_unique_tickers": 599,
+    "eu_sector_unique_tickers": 159,
+    "eu_longterm": 10,
+    "eu_overlap": 3,
+    "eu_unique_tickers": 166,
+    "total_tickers": 765,
+    "historical_exclusion_matches_flagged": {
+      "US": 9,
+      "EU": 14,
+      "applied": false
+    }
+  },
+  "tests": {
+    "unit_tests": 7,
+    "passed": 7,
+    "failed": 0,
+    "errors": 0,
+    "cases": [
+      "project universe counts and Roche alias",
+      "CIK dedup and unresolved ticker handling",
+      "GAAP/Normalized methodology validation",
+      "missing data retained in denominator",
+      "SEC User-Agent validation and CIK padding",
+      "EU not guessed into SEC CIK",
+      "share-class consensus/conflict without summing revisions"
+    ]
+  },
+  "additional_checks": {
+    "python_compile": "PASS",
+    "workflow_yaml_parse": "PASS",
+    "synthetic_output_writer": "PASS",
+    "synthetic_end_to_end_10_ticker_run": "PASS",
+    "synthetic_run_regions": {
+      "US": 5,
+      "EU": 5
+    }
+  },
+  "not_performed": [
+    "Live SEC CIK-map request from GitHub Actions",
+    "Live Yahoo EPS requests for all 765 tickers",
+    "GitHub Actions workflow execution",
+    "Google Drive upload"
+  ],
+  "result": "LOCAL_CHECKS_PASS_LIVE_FULL_UNIVERSE_RUN_REQUIRED"
+}
