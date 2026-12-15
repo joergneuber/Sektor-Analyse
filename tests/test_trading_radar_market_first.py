@@ -3774,3 +3774,80 @@ def test_market_first_normalizer_accepts_production_spelling_haupthese():
     assert "Marktregime: Anhaltend robuste Energiepreise" in normalized
     assert "Zinsen/Renditen:" in normalized
     assert "Indizes/Marktbreite:" in normalized
+
+
+def test_m02_replaces_stale_parenthesized_dxy_observation_with_current_live_value():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-07-01", periods=100, freq="B", tz="UTC")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    data = pd.DataFrame(
+        {column: [100.0 + i * 0.1 for i in range(len(index))] for column in columns},
+        index=index,
+    )
+    for symbol in symbols:
+        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
+    data[("DX-Y.NYB", "Close")] = 105.92
+    data[("DX-Y.NYB", "Adj Close")] = 105.92
+    data[("^VIX", "Close")] = 24.61
+    data[("^VIX", "Adj Close")] = 24.61
+
+    # This is the exact stale-plus-live conflict found in run 1418:
+    # Gemini's older DXY value carries a ticker in parentheses, while the
+    # independently generated snapshot supplies the current 105.92 close.
+    report = (
+        "### 1. Trading-Radar\n"
+        "Marktregime: restriktiv-substanzorientiert.\n"
+        "Dollar/Liquidität/Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 105.51; "
+        "M2: 23532.8 Mrd. USD; VIX: 24.61\n"
+        "### 2. Thesen-Update\nThesen.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report,
+        fetcher=lambda _requested: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert findings == []
+    risk_line = next(
+        line for line in result.splitlines()
+        if line.startswith("Dollar/Liquidität/Volatilität:")
+    )
+    assert "105.51" not in risk_line
+    assert "US-Dollar-Index" not in risk_line
+    assert risk_line.count("DXY:") == 1
+    assert "DXY: 105.92" in risk_line
+    assert "gemeinsamer Datenstichtag:" in risk_line
+
+    from trading_radar_report_gate import validate_report
+    m02_findings = [
+        finding for finding in validate_report(result)
+        if finding.startswith("M-02:") and ("DXY" in finding or "Dollarproxy" in finding)
+    ]
+    assert m02_findings == [], m02_findings
+
+    # UUP is an ETF proxy, not an accepted DXY index/futures ticker. It must
+    # not be silently erased by the normalizer when a valid live DXY is added.
+    invalid_report = report.replace(
+        "DXY (DX-Y.NYB): 105.51", "DXY (UUP): 105.51"
+    )
+    invalid_result, invalid_findings = append_live_market_snapshot(
+        invalid_report,
+        fetcher=lambda _requested: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert invalid_findings == []
+    invalid_risk_line = next(
+        line for line in invalid_result.splitlines()
+        if line.startswith("Dollar/Liquidität/Volatilität:")
+    )
+    assert "DXY (UUP): 105.51" in invalid_risk_line
+    invalid_gate_findings = validate_report(invalid_result)
+    assert any("unzulässigen Ticker/Proxy UUP" in finding for finding in invalid_gate_findings), invalid_gate_findings

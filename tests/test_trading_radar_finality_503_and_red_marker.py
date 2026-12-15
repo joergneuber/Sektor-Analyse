@@ -3,7 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import importlib.util
+import os
+import subprocess
 import sys
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -143,6 +146,7 @@ def test_workflow_keeps_report_gate_and_evidence_order_fail_closed():
 
     assert "id: trading-radar-report-check" in report_block
     assert "if: always()" in report_block
+    # Keep the report check non-blocking so all diagnostics and artifacts run.
     assert "continue-on-error: true" in report_block
     assert 'echo "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL"' in report_block
     assert "python trading_radar_report_gate.py" in report_block
@@ -175,6 +179,20 @@ def test_workflow_keeps_report_gate_and_evidence_order_fail_closed():
     _, drive_block = step_block("Daten hochladen")
     assert "steps.trading-radar-report-check.outcome == 'success'" in drive_block
     assert "outputs.TRADING_RADAR_FACHLICH_FINAL == 'FINAL'" in drive_block
+
+    final_job_gate = workflow.index(
+        "- name: Trading-Radar fachliche Finalität als Jobstatus erzwingen"
+    )
+    assert final_job_gate > workflow.index(
+        "- name: Trading-Radar Laufnachweis als Artifact sichern"
+    )
+    final_block = workflow[final_job_gate:]
+    assert "if: ${{ always() }}" in final_block
+    assert "TRADING_RADAR_REPORT_CHECK_OUTCOME" in final_block
+    assert '"$TRADING_RADAR_FACHLICH_FINAL" != "FINAL"' in final_block
+    assert '"$TRADING_RADAR_REPORT_CHECK_OUTCOME" != "success"' in final_block
+    assert '"$TRADING_RADAR_EVIDENCE_OUTCOME" != "success"' in final_block
+    assert "exit 1" in final_block
 
 
 def test_macro_heading_with_mismatched_markdown_delimiters_is_not_rewritten():
@@ -219,3 +237,55 @@ def test_dxy_risk_observation_rejects_uup_mislabelled_as_dxy():
     errors = _GATE.validate_report(report)
     assert any("DXY" in error for error in errors), errors
 
+
+
+def test_final_job_gate_runs_after_diagnostics_and_only_greenlights_final_reports():
+    workflow = yaml.load(
+        (ROOT / ".github" / "workflows" / "main.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    steps = workflow["jobs"]["run-scripts"]["steps"]
+    gate_name = "Trading-Radar fachliche Finalität als Jobstatus erzwingen"
+    gate_positions = [i for i, step in enumerate(steps) if step.get("name") == gate_name]
+    assert len(gate_positions) == 1
+    gate_index = gate_positions[0]
+    assert gate_index == len(steps) - 1, "Finality gate must be the final workflow step"
+    assert steps[gate_index].get("if") == "${{ always() }}"
+    command = steps[gate_index]["run"]
+
+    def run_gate(*, check="failure", final="NICHT_FINAL", report="success", evidence="success"):
+        env = os.environ.copy()
+        env.update({
+            "TRADING_RADAR_REPORT_CHECK_OUTCOME": check,
+            "TRADING_RADAR_FACHLICH_FINAL": final,
+            "TRADING_RADAR_REPORT_OUTCOME": report,
+            "TRADING_RADAR_EVIDENCE_OUTCOME": evidence,
+        })
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", command],
+            env=env, text=True, capture_output=True, check=False,
+        )
+
+    failed = run_gate()
+    assert failed.returncode == 1
+    assert "TRADING_RADAR_FINAL_JOB_GATE" in failed.stdout
+    assert "::error::" in failed.stdout
+
+    passed = run_gate(check="success", final="FINAL", report="success", evidence="success")
+    assert passed.returncode == 0
+    assert "TRADING_RADAR_FINAL_JOB_GATE=PASS" in passed.stdout
+
+    missing_evidence = run_gate(check="success", final="FINAL", report="success", evidence="skipped")
+    assert missing_evidence.returncode == 1
+
+
+def test_m02_rejects_uup_mislabelled_as_dxy_even_when_valid_dxy_is_also_present():
+    report = _FIXTURE.report_fixture()
+    report = report.replace(
+        "DXY: 100,00",
+        "DXY (UUP): 99,00; DXY: 100,00",
+    )
+    errors = _GATE.validate_report(report)
+    assert any(
+        "unzulässigen Ticker/Proxy UUP" in error for error in errors
+    ), errors

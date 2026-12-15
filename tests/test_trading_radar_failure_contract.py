@@ -301,12 +301,12 @@ class TradingRadarFailureContractTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertEqual(workflow.count("|| 'NOT_RUN'"), 6)
         # The report-check output is authoritative. It feeds both evidence
-        # gates, the audit artifact name, the Drive-upload environment and mail.
+        # gates, the audit artifact name, Drive/mail and the terminal job gate.
         self.assertEqual(
             workflow.count(
                 "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL'"
             ),
-            5,
+            6,
         )
 
     def test_standalone_radar_switches_model_after_transient_429_and_timeout(self):
