@@ -27,23 +27,27 @@ FIVE_PHASE_REPORT_CONTRACT = r"""KANONISCHER FÜNF-WIRTSCHAFTSPHASEN-REPORTVERTR
 Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
 MAKROPHASE
 Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
-Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
-Übergang nach: <eine der fünf Phasen oder leer>
+Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>
+Sonderzustand: <STAGFLATION|KEINER>
+Übergang nach: <eine der fünf Kernphasen oder leer>
 Kurzbegründung: <quellengebundene Einordnung>
 Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
 Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
 Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
 Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
 
-ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
+ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
+STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
 ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
 FELDKONSISTENZ:
-- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
-- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
+- EINDEUTIG: Phase enthält genau eine zulässige Kernphase; Übergang nach bleibt leer.
+- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangs-Kernphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Kernphase.
 - GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+- Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
 Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen.
 """
 
 RADAR_INSTRUCTION = r'''Erzeuge eine eigenstaendige Trading-Radar-Marktanalyse aus dem validierten, kompakten
@@ -757,21 +761,21 @@ def _remove_legacy_scenario_artifacts(section_body: str) -> str:
     macro_seen = False
     pending_field_blanks: list[str] = []
     keep_labels = {
-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE", "Status",
-        "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
     }
     pre_macro_boundary_labels = {
-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
     }
     definition_boundary_labels = {
-        "Indizes/Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
+        "Indizes/Marktbreite", "Indizes und Marktbreite", "Zinsen/Renditen", "Dollar/Liquidität/Volatilität",
         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
-        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
     }
@@ -1205,7 +1209,7 @@ def validate_macro_phase_block(section: str) -> list[str]:
     next_heading = re.search(r"(?im)^[ \t]*#{1,6}[ \t]+", text[start:])
     block = text[start:start + next_heading.start()] if next_heading else text[start:]
     labels = (
-        "Status", "Phase", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
+        "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
     )
     values: dict[str, str] = {}
@@ -1227,13 +1231,16 @@ def validate_macro_phase_block(section: str) -> list[str]:
     if len(values) != len(labels):
         return errors
 
-    phases = {"Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"}
+    phases = {"Aufschwung", "Hochkonjunktur", "Abschwung", "Tiefpunkt", "Erholung"}
     statuses = {"EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"}
     status = values["Status"]
     phase = values["Phase"]
+    special_state = values["Sonderzustand"]
     target = values["Übergang nach"]
     if status not in statuses:
         errors.append("MAKROPHASE: Status ist nicht einer der vier zulässigen Werte")
+    if special_state not in {"STAGFLATION", "KEINER"}:
+        errors.append("MAKROPHASE: Sonderzustand muss STAGFLATION oder KEINER sein")
     if status == "EINDEUTIG":
         if phase not in phases:
             errors.append("MAKROPHASE: EINDEUTIG erfordert genau eine zulässige Phase")
@@ -1251,6 +1258,30 @@ def validate_macro_phase_block(section: str) -> list[str]:
     for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
         if not values[label] or is_placeholder_value(values[label]):
             errors.append(f"MAKROPHASE: Feld '{label}' fehlt oder enthält nur einen Platzhalter")
+
+    # Numerical TIPS claims require the exact FRED real-yield series and its observation date.
+    # No arbitrary freshness threshold is introduced here.
+    for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
+        evidence_text = values[label]
+        tips_claim_pattern = re.compile(
+            r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+            r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
+            r"TIPS[- ]Realrendite\s*10Y)"
+            r"\s*(?:bei|von|:|=)\s*[+-]?\d+(?:[.,]\d+)?\s*%"
+        )
+        tips_claims = list(tips_claim_pattern.finditer(evidence_text))
+        for claim in tips_claims:
+            annotation = re.match(
+                r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+                r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
+                r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+                r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
+                evidence_text[claim.end():],
+            )
+            if not annotation:
+                errors.append(
+                    f"MAKROPHASE: numerischer TIPS-Beleg in '{label}' benötigt unmittelbar angehängte Quelle FRED DFII10 und Datenstand"
+                )
     if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
 
@@ -1365,9 +1396,13 @@ def audit_market_first_content(report: str) -> list[str]:
         def market_field_value(section: str, label: str) -> str | None:
             # Same grammar as the normalizer: nested bullets and bold/italic
             # Markdown around labels are presentation, not missing fields.
+            label_pattern = (
+                r"Indizes(?:/|\s+und\s+)Marktbreite"
+                if label == "Indizes/Marktbreite" else re.escape(label)
+            )
             match = re.search(
                 rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
-                rf"{re.escape(label)}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
+                rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
                 section,
             )
             return match.group(1).strip().strip("*` ") if match else None

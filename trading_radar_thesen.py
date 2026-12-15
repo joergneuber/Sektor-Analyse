@@ -863,6 +863,7 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
         "previous_thesis_versions": previous_thesis_versions,
         "current_thesis_count": len(current_thesis_versions),
         "active_count": sum(1 for item in current_thesis_versions if item["active"]),
+        "inactive_count": sum(1 for item in current_thesis_versions if not item["active"]),
         "new_theses": sorted(new_ids),
         "updated_theses": sorted(updated_ids),
         "unchanged_theses": sorted(unchanged_ids),

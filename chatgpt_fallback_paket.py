@@ -48,23 +48,27 @@ FIVE_PHASE_REPORT_CONTRACT = r"""KANONISCHER FÜNF-WIRTSCHAFTSPHASEN-REPORTVERTR
 Gib in Abschnitt 1 genau einen eigenständigen Block mit der Überschrift "MAKROPHASE" und exakt diesen Feldern in dieser Reihenfolge aus:
 MAKROPHASE
 Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>
-Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession oder leer>
-Übergang nach: <eine der fünf Phasen oder leer>
+Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>
+Sonderzustand: <STAGFLATION|KEINER>
+Übergang nach: <eine der fünf Kernphasen oder leer>
 Kurzbegründung: <quellengebundene Einordnung>
 Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
 Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
 Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
 Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
 
-ZULÄSSIGE PHASEN (ausschließlich exakt diese fünf): Frühzyklus; Mittlerer Zyklus; Spätzyklus/Inflation; Stagflation; Rezession.
+ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
+STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
 ZULÄSSIGE STATUS (ausschließlich exakt diese vier): EINDEUTIG; ÜBERGANG; GEMISCHT; NICHT EINDEUTIG. "SCHWEBE" ist nur eine organisatorische Oberkategorie für ÜBERGANG und GEMISCHT, niemals ein Feldwert für Status.
 FELDKONSISTENZ:
-- EINDEUTIG: Phase enthält genau eine zulässige Phase; Übergang nach bleibt leer.
-- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangsphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Zielphase.
+- EINDEUTIG: Phase enthält genau eine zulässige Kernphase; Übergang nach bleibt leer.
+- ÜBERGANG: Phase enthält die weiterhin durch Evidenz gestützte Ausgangs-Kernphase; Übergang nach enthält genau eine davon verschiedene, noch nicht bestätigte Kernphase.
 - GEMISCHT: Phase und Übergang nach bleiben beide leer; konkurrierende Evidenz wird in Kurzbegründung, Stützende Evidenz und Gegenbelege erläutert.
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+- Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen."""
+Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen."""
 
 FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT.replace(
     "Gib in Abschnitt 1", "Gib in Abschnitt 2"

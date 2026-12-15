@@ -2136,6 +2136,7 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     before_active_count = _count("VORHER_AKTIVE_THESEN")
     after_count = _count("NACHHER_THESEN_COUNT")
     after_active_count = _count("NACHHER_AKTIVE_THESEN")
+    after_inactive_count = _count("NACHHER_INAKTIVE_THESEN")
 
     comparison_hash_valid = False
     if before_hash and after_hash and comparison_id:
@@ -2176,6 +2177,15 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     )
     if not register_evidence_ok:
         errors.append("M-05: Deterministischer Thesenregistervergleich mit PASS sowie Vorher-/Nachher-SHA256 fehlt.")
+    if after_inactive_count is not None and current_rows_valid:
+        actual_inactive = sum(value == "NO" for value in current_active)
+        if after_inactive_count != actual_inactive:
+            errors.append(
+                "M-05: NACHHER_INAKTIVE_THESEN widerspricht dem Registerbestand "
+                f"(gemeldet={after_inactive_count}, ermittelt={actual_inactive})."
+            )
+        if after_count is not None and after_active_count is not None and after_count != after_active_count + after_inactive_count:
+            errors.append("M-05: NACHHER_THESEN_COUNT muss aktive plus inaktive Datensätze ergeben.")
     change_labels = ("THESEN_NEU", "THESEN_AKTUALISIERT", "THESEN_UNVERAENDERT", "THESEN_ARCHIVIERT")
     change_values = {}
     for label in change_labels:
@@ -3773,7 +3783,7 @@ def validate_report(text: str) -> list[str]:
     if not cutoff_match:
         errors.append("M-02: Datenstichtag der Marktregime-Einstufung fehlt oder ist nicht ISO-datiert.")
     breadth_line = next(
-        (line for line in executive.splitlines() if re.search(r"(?i)Indizes/Marktbreite\s*:", line)),
+        (line for line in executive.splitlines() if re.search(r"(?i)Indizes(?:/|\s+und\s+)Marktbreite\s*:", line)),
         "",
     )
     if not re.search(r"\b\d+\s*/\s*\d+\b", breadth_line):

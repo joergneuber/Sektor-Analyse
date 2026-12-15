@@ -424,7 +424,7 @@ def _trading_radar_index_snapshot_metrics(snapshot):
 
 def _trading_radar_sync_current_index_summary_line(line, metrics):
     """Synchronize only the current Indizes/Marktbreite summary to live metrics."""
-    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
+    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line):
         return line
     tickers = list(metrics)
     updated = line
@@ -474,7 +474,7 @@ def _trading_radar_sync_current_index_summary_line(line, metrics):
 
 def _trading_radar_validate_current_index_summary_line(line, metrics):
     """Return mismatches between current index summary values and live snapshot."""
-    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes/Marktbreite\s*:", line):
+    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line):
         return []
     errors = []
     tickers = list(metrics)
@@ -20863,8 +20863,8 @@ def _trading_radar_marktrotation_zu_kandidaten(text):
     etf_rows = {}
     row_re = re.compile(
         r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
-        r"\s+1M\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
-        r";\s*3M\s+(?P<ret>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
+        r"\s+1M(?:-RS)?\s+(?:[+-]?[0-9]+(?:[.,][0-9]+)?%?|NICHT VERFÜGBAR[^;]*)"
+        r";\s*3M(?:-RS)?\s+(?P<ret>[+-]?[0-9]+(?:[.,][0-9]+)?)%"
     )
     for match in row_re.finditer(matrix.group("body")):
         ticker = match.group("ticker").upper()
@@ -21100,6 +21100,9 @@ def _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text):
         )
         if is_sector_header or is_sector_metric or is_sector_summary:
             line = re.sub(r"(?i)Reliance, Inc\.\s*\(RS\)", "RS", line)
+        # These labels describe relative rank, not absolute positive/negative return.
+        line = re.sub(r"(?i)\bSektor-RS-Gewinner\b", "Sektor-RS-Spitzenreiter", line)
+        line = re.sub(r"(?i)\bSektor-RS-Verlierer\b", "Sektor-RS-Nachzügler", line)
         normalized_lines.append(line)
     body = "".join(normalized_lines)
     headings = list(re.finditer(
@@ -22723,6 +22726,7 @@ def _trading_radar_thesenregister_evidence_lines(register_result):
         f"VORHER_AKTIVE_THESEN: {register_result.get('previous_active_count', 'NICHT VERFÜGBAR')}",
         f"NACHHER_THESEN_COUNT: {register_result.get('current_thesis_count', register_result.get('count', 0))}",
         f"NACHHER_AKTIVE_THESEN: {register_result.get('active_count', 0)}",
+        f"NACHHER_INAKTIVE_THESEN: {register_result.get('inactive_count', max(0, register_result.get('current_thesis_count', register_result.get('count', 0)) - register_result.get('active_count', 0)))}",
         "THESEN_NEU: " + (", ".join(register_result.get("new_theses", [])) or "KEINE"),
         "THESEN_AKTUALISIERT: " + (", ".join(register_result.get("updated_theses", [])) or "KEINE"),
         "THESEN_UNVERAENDERT: " + (", ".join(register_result.get("unchanged_theses", [])) or "KEINE"),
@@ -22842,7 +22846,7 @@ def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
 
     body = re.sub(
         r"(?im)^[ \t]*(?:THESENREGISTER-VERGLEICH|VORHER-SHA256|NACHHER-SHA256|"
-        r"AKTIVE_THESEN|VORHER_THESEN_COUNT|VORHER_AKTIVE_THESEN|NACHHER_THESEN_COUNT|NACHHER_AKTIVE_THESEN|"
+        r"AKTIVE_THESEN|VORHER_THESEN_COUNT|VORHER_AKTIVE_THESEN|NACHHER_THESEN_COUNT|NACHHER_AKTIVE_THESEN|NACHHER_INAKTIVE_THESEN|"
         r"THESENREGISTER-VERGLEICH-ID|VORHER_THESIS_ID|VORHER_VERSION|VORHER_THESIS_ACTIVE|"
         r"VORHER-THESIS-ID|VORHER-REGISTER-VERSION|VORHER-THESIS-ACTIVE|REGISTER-VERSION|"
         r"THESEN_NEU|THESEN_AKTUALISIERT|THESEN_UNVERAENDERT|THESEN_ARCHIVIERT|THESIS_ID|VERSION|THESIS_ACTIVE|THESIS_STATUS|THESIS_REPLACED_BY|THESENREGISTER-GRUND|Grund)\s*[:=][^\r\n]*(?:\r?\n|$)",
@@ -22935,6 +22939,177 @@ def _trading_radar_thesenregister_nachweis_einfuegen(report_path, evidence_lines
     finally:
         if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
+
+def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text=""):
+    """Bind current 10Y-TIPS claims to the exact DFII10 observation in the macro package.
+
+    The predecessor-delta section is historical evidence and is always preserved,
+    even when the following "Stärkste Belege" heading is absent.
+    """
+    if not isinstance(text, str) or not text or not isinstance(makro_text, str) or not makro_text:
+        return text
+    source_line = next((line.strip() for line in makro_text.splitlines()
+                        if re.match(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line)), None)
+    if not source_line:
+        return text
+    value_match = re.match(
+        r"(?i)^Realzins\s+10Y\s+TIPS\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:%?)\s*\|", source_line
+    )
+    date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
+    status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
+    source_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
+    if not (value_match and date_match and status_match and source_match):
+        return text
+    if status_match.group(1).strip().upper() != "REAL":
+        return text
+    if "stlouisfed.org/fred/series/observations" not in source_match.group(1).casefold():
+        return text
+    try:
+        value = float(value_match.group(1).replace(",", "."))
+        observed = datetime.date.fromisoformat(date_match.group(1))
+    except (TypeError, ValueError, OverflowError):
+        return text
+    if not math.isfinite(value):
+        return text
+    annotation = f"(Quelle: FRED DFII10, Datenstand: {observed.isoformat()})"
+    claim_pattern = re.compile(
+        r"(?i)(?P<label>(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
+        r"TIPS[- ]Realrendite\s*10Y))"
+        r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+        r"(?P<annotation>\s*(?:\(\s*Quelle\s*:[^)]*\)|,\s*Quelle\s*:[^;\n)]*)?)"
+    )
+
+    # Protect the historical predecessor section up to the next known current
+    # evidence heading or section 2. If no boundary exists, protect to EOF.
+    history_start = re.search(
+        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", text
+    )
+    if history_start:
+        tail = text[history_start.end():]
+        boundaries = [
+            match.start() for pattern in (
+                r"(?im)^\s*Stärkste Belege\s*:",
+                r"(?im)^\s*Stärkste Gegenbelege\s*:",
+                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
+                r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
+            )
+            for match in [re.search(pattern, tail)] if match
+        ]
+        protected_end = history_start.end() + min(boundaries) if boundaries else len(text)
+        before = text[:history_start.start()]
+        protected = text[history_start.start():protected_end]
+        after = text[protected_end:]
+    else:
+        before, protected, after = text, "", ""
+
+    def replace_claims(fragment):
+        def replace_claim(match):
+            existing_annotation = match.group("annotation") or ""
+            if existing_annotation.lstrip().startswith(","):
+                replacement_annotation = f", Quelle: FRED DFII10, Datenstand: {observed.isoformat()}"
+            else:
+                replacement_annotation = " " + annotation
+            return (
+                match.group("label") + match.group("connector")
+                + f"{value:.2f} %" + replacement_annotation
+            )
+        return claim_pattern.sub(replace_claim, fragment)
+    return replace_claims(before) + protected + replace_claims(after)
+
+
+
+def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, makro_text=""):
+    """Fail closed for every current numeric 10Y-TIPS claim not bound to current DFII10."""
+    if not isinstance(report_text, str) or not report_text:
+        return []
+
+    # The predecessor delta is historical and excluded from current-value checks.
+    history_start = re.search(
+        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", report_text
+    )
+    if history_start:
+        tail = report_text[history_start.end():]
+        boundaries = [
+            match.start() for pattern in (
+                r"(?im)^\s*Stärkste Belege\s*:",
+                r"(?im)^\s*Stärkste Gegenbelege\s*:",
+                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
+                r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
+            )
+            for match in [re.search(pattern, tail)] if match
+        ]
+        protected_end = history_start.end() + min(boundaries) if boundaries else len(report_text)
+        current_text = report_text[:history_start.start()] + report_text[protected_end:]
+    else:
+        current_text = report_text
+
+    tips_claim = re.compile(
+        r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
+        r"TIPS[- ]Realrendite\s*10Y)"
+        r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+    )
+    claims = list(tips_claim.finditer(current_text))
+    if not claims:
+        return []
+
+    source_line = next((line.strip() for line in str(makro_text or "").splitlines()
+                        if re.match(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line)), None)
+    source_value = source_date = None
+    if source_line:
+        value_match = re.match(
+            r"(?i)^Realzins\s+10Y\s+TIPS\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*(?:%?)\s*\|", source_line
+        )
+        date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
+        status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
+        provider_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
+        if value_match and date_match and status_match and provider_match:
+            try:
+                candidate_value = float(value_match.group(1).replace(",", "."))
+                candidate_date = datetime.date.fromisoformat(date_match.group(1))
+            except (TypeError, ValueError, OverflowError):
+                candidate_value = None
+                candidate_date = None
+            if (
+                candidate_value is not None and math.isfinite(candidate_value)
+                and status_match.group(1).strip().upper() == "REAL"
+                and "stlouisfed.org/fred/series/observations" in provider_match.group(1).casefold()
+            ):
+                source_value, source_date = candidate_value, candidate_date
+
+    errors = []
+    for match in claims:
+        if source_value is None or source_date is None:
+            errors.append(
+                "Bericht: numerischer TIPS-Beleg kann nicht gegen eine aktuelle REAL-DFII10-Quelle geprüft werden."
+            )
+            continue
+        try:
+            report_value = float(match.group("value").replace(",", "."))
+        except (TypeError, ValueError, OverflowError):
+            errors.append("Bericht: numerischer TIPS-Beleg ist nicht parsebar.")
+            continue
+        annotation_match = re.match(
+            r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+            r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
+            r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+            r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
+            current_text[match.end():],
+        )
+        observed_date = next((value for value in annotation_match.groups() if value), None) if annotation_match else None
+        if (
+            abs(report_value - source_value) > 0.005
+            or observed_date != source_date.isoformat()
+        ):
+            errors.append(
+                "Bericht: numerischer TIPS-Beleg weicht von der aktuellen FRED-DFII10-Beobachtung ab "
+                f"(erwartet {source_value:.2f} %, Datenstand {source_date.isoformat()})."
+            )
+    return errors
+
+
 
 def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedateien=None):
     """Attach source metadata to each explicit nominal US-10Y observation.
@@ -25464,6 +25639,7 @@ def speichere_ergebnis(text, eingabedateien=None):
             text = _trading_radar_treasury_provenienz_ergänzen(
                 text, makro_text, eingabedateien
             )
+            text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
         except (OSError, ValueError, TypeError) as treasury_exc:
@@ -25605,6 +25781,7 @@ def speichere_ergebnis(text, eingabedateien=None):
             text = _trading_radar_treasury_provenienz_ergänzen(
                 text, makro_text, eingabedateien
             )
+            text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
             print(
@@ -25694,6 +25871,9 @@ def speichere_ergebnis(text, eingabedateien=None):
 
         # Re-run the authoritative report gate on the exact final text after
         # scenario, identity, event, and predecessor-delta normalization.
+        validation_errors.extend(
+            _trading_radar_validate_tips_real_yield_against_macro_source(text, makro_text)
+        )
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
         try:
             final_report_gate_findings = validate_trading_radar_report(
@@ -26019,6 +26199,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         final_text = _trading_radar_treasury_provenienz_ergänzen(
             final_text, makro_text_fx, eingabedateien
         )
+        final_text = _trading_radar_tips_real_yield_provenienz_synchronisieren(final_text, makro_text_fx)
         if konflikt_reparaturen:
             print("ZAHLENKONSISTENZ-GATE: " + " | ".join(konflikt_reparaturen))
 
