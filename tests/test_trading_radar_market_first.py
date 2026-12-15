@@ -6,7 +6,8 @@ from trading_radar_market_first import normalize_event, deduplicate_events, clas
 def _phase9_macro_block_text():
     return """### MAKROPHASE
 Status: EINDEUTIG
-Phase: Mittlerer Zyklus
+Phase: Aufschwung
+Sonderzustand: KEINER
 Übergang nach:
 Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.
 Stützende Evidenz: S&P 500 und Marktbreite am gemeinsamen Datenstichtag.
@@ -2454,7 +2455,7 @@ def test_live_snapshot_ignores_legacy_insertion_anchor_and_normalizer_removes_ol
         "Negatives Alternativszenario: NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n"
         "MAKROPHASE\n"
         "Status: EINDEUTIG\n"
-        "Phase: Mittlerer Zyklus\n"
+        "Phase: Aufschwung\nSonderzustand: KEINER\n"
         "Übergang nach: \n"
         "Kurzbegründung: Robustes Wachstum bei moderatem Preisdruck.\n"
         "Stützende Evidenz: S&P 500 und Marktbreite 8/11.\n"

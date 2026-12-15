@@ -24,7 +24,8 @@ def _production_shaped_report():
 
 ### MAKROPHASE
 Status: EINDEUTIG
-Phase: Mittlerer Zyklus
+Phase: Aufschwung
+Sonderzustand: KEINER
 Übergang nach:
 Kurzbegründung: Wachstum bleibt robust bei moderatem Preisdruck.
 Stützende Evidenz: S&P 500 und Marktbreite 8/11 am gemeinsamen Stichtag.

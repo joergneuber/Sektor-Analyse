@@ -42,13 +42,14 @@ def test_market_first_audit_accepts_market_led_structure():
     # individually labeled market fields, a complete thesis record, and all
     # four required candidate groups explicitly represented (empty is valid).
     report = """### 1. Trading-Radar
-Indizes/Marktbreite: S&P 500 and Nasdaq breadth weaken.
+Indizes und Marktbreite: S&P 500 and Nasdaq breadth weaken.
 Zinsen/Renditen: US 10Y Treasury yield rises to 4.2%.
 Dollar/Liquidität/Volatilität: DXY 102.3 and VIX 18.4 rise; liquidity remains tight.
 Marktregime: risk-off.
 ### MAKROPHASE
 Status: EINDEUTIG
-Phase: Spätzyklus/Inflation
+Phase: Hochkonjunktur
+Sonderzustand: KEINER
 Übergang nach:
 Kurzbegründung: Robustes nominales Wachstum bei anhaltendem Preisdruck.
 Stützende Evidenz: ISM und Inflationsdaten aus dem aktuellen Makro-Briefing.
@@ -126,12 +127,20 @@ Portfolio bleibt getrennt von der Marktregimebewertung.
 def test_reusable_prompt_requires_five_phase_contract_and_stable_active_thesis_ids():
     for value in ("EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"):
         assert value in RADAR_INSTRUCTION
-    for phase in ("Frühzyklus", "Mittlerer Zyklus", "Spätzyklus/Inflation", "Stagflation", "Rezession"):
+    for phase in ("Aufschwung", "Hochkonjunktur", "Abschwung", "Tiefpunkt", "Erholung"):
         assert phase in RADAR_INSTRUCTION
+    assert "Sonderzustand: <STAGFLATION|KEINER>" in RADAR_INSTRUCTION
+    assert "überlappender Sonderzustand" in RADAR_INSTRUCTION
     assert "unter derselben thesis_id" in RADAR_INSTRUCTION
     assert "replaced_by" in RADAR_INSTRUCTION
     assert "Keine drei Szenarien" in RADAR_INSTRUCTION
     assert "Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite" in RADAR_INSTRUCTION
+    from pathlib import Path
+    fallback_source = (Path(__file__).resolve().parents[1] / "chatgpt_fallback_paket.py").read_text(encoding="utf-8")
+    assert "Phase: <Aufschwung|Hochkonjunktur|Abschwung|Tiefpunkt|Erholung oder leer>" in fallback_source
+    assert "Sonderzustand: <STAGFLATION|KEINER>" in fallback_source
+    assert "FRED: DFII10" in fallback_source
+    assert "Phase: <Frühzyklus|Mittlerer Zyklus|Spätzyklus/Inflation|Stagflation|Rezession" not in fallback_source
 
 
 def test_all_production_and_retry_prompts_share_one_canonical_thesis_status_contract():
@@ -273,7 +282,7 @@ def test_production_and_normalizer_prompts_share_the_canonical_five_phase_contra
     main_source = (root / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     radar_prompt_source = main_source.split('prompt = """', 1)[1].split('""".replace', 1)[0]
     for field in (
-        "MAKROPHASE", "Status:", "Phase:", "Übergang nach:", "Kurzbegründung:",
+        "MAKROPHASE", "Status:", "Phase:", "Sonderzustand:", "Übergang nach:", "Kurzbegründung:",
         "Stützende Evidenz:", "Gegenbelege:", "Datenlücken und Revisionen:", "Makro-Gate:",
     ):
         assert field in FIVE_PHASE_REPORT_CONTRACT
@@ -289,8 +298,8 @@ def test_production_and_normalizer_prompts_share_the_canonical_five_phase_contra
 
 def test_macro_phase_block_accepts_all_four_status_field_combinations():
     cases = (
-        ("EINDEUTIG", "Frühzyklus", "", True),
-        ("ÜBERGANG", "Frühzyklus", "Mittlerer Zyklus", True),
+        ("EINDEUTIG", "Aufschwung", "", True),
+        ("ÜBERGANG", "Aufschwung", "Hochkonjunktur", True),
         ("GEMISCHT", "", "", True),
         ("NICHT EINDEUTIG", "", "", True),
     )
@@ -298,6 +307,7 @@ def test_macro_phase_block_accepts_all_four_status_field_combinations():
         block = f"""### MAKROPHASE
 Status: {status}
 Phase: {phase}
+Sonderzustand: KEINER
 Übergang nach: {target}
 Kurzbegründung: Begründung aus aktuellen Daten.
 Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
@@ -311,8 +321,9 @@ Makro-Gate: FREIGEGEBEN
 def test_macro_phase_block_rejects_invalid_status_phase_pair_and_legacy_scenarios():
     invalid = """### MAKROPHASE
 Status: ÜBERGANG
-Phase: Frühzyklus
-Übergang nach: Frühzyklus
+Phase: Aufschwung
+Sonderzustand: KEINER
+Übergang nach: Aufschwung
 Kurzbegründung: Begründung aus aktuellen Daten.
 Stützende Evidenz: Messwert A, Zeitraum B, Quelle C.
 Gegenbelege: Gegenbeleg D.
@@ -491,7 +502,7 @@ def _compact_register_fallback_report(*, comparison_status="PASS", include_count
         "Marktregime: Restriktives Zinsregime mit selektiver defensiver Rotation.\n"
         "MAKROPHASE\n"
         "Status: EINDEUTIG\n"
-        "Phase: Mittlerer Zyklus\n"
+        "Phase: Aufschwung\nSonderzustand: KEINER\n"
         "Übergang nach: \n"
         "Kurzbegründung: Robustes Wachstum bei restriktiven Finanzierungsbedingungen.\n"
         "Stützende Evidenz: S&P 500 und Marktbreite 5/11 am gemeinsamen Datenstichtag.\n"
@@ -632,3 +643,48 @@ def test_market_first_uses_matching_verified_compact_register_when_prose_fields_
     )
 
     assert audit_market_first_content(report) == []
+
+
+def test_stagflation_is_an_overlapping_special_state_not_a_sixth_phase():
+    valid = """### MAKROPHASE
+Status: EINDEUTIG
+Phase: Hochkonjunktur
+Sonderzustand: STAGFLATION
+Übergang nach:
+Kurzbegründung: Hochkonjunktur bei zugleich stagnierendem Wachstum und anhaltendem Preisdruck.
+Stützende Evidenz: PMI und Inflationsdaten mit Zeitraum und Quelle.
+Gegenbelege: Keine belastbaren Gegenbelege.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+"""
+    assert validate_macro_phase_block(valid) == []
+    invalid = valid.replace("Phase: Hochkonjunktur", "Phase: Stagflation")
+    assert any("zulässige Phase" in error for error in validate_macro_phase_block(invalid))
+    invalid_overlay = valid.replace("Sonderzustand: STAGFLATION", "Sonderzustand: REZESSION")
+    assert any("Sonderzustand" in error for error in validate_macro_phase_block(invalid_overlay))
+
+
+def test_numeric_tips_evidence_requires_dfii10_source_and_observation_date():
+    block = """### MAKROPHASE
+Status: EINDEUTIG
+Phase: Hochkonjunktur
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Robustes Wachstum.
+Stützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).
+Gegenbelege: Keine belastbaren Gegenbelege.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+"""
+    errors = validate_macro_phase_block(block)
+    assert any("DFII10" in error for error in errors), errors
+    valid = block.replace(
+        "Quelle: US Treasury, Datenstand: 2026-10-21",
+        "Quelle: FRED DFII10, Datenstand: 2026-12-10",
+    )
+    assert validate_macro_phase_block(valid) == []
+    detached = valid.replace(
+        "Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)",
+        "Realzins 10Y TIPS bei 2.80 %; Quelle: FRED DFII10, Datenstand: 2026-12-10",
+    ).replace("2.80 %; Quelle:", "2.80 %; Quelle:")
+    assert any("unmittelbar angehängte Quelle" in error for error in validate_macro_phase_block(detached))

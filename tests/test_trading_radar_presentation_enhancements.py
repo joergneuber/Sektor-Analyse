@@ -321,3 +321,23 @@ def test_readable_report_cleanup_keeps_section9_and_replaces_machine_blocks():
     assert "9. Vollständige offene Positionen" in result
     assert "DHL Group (DHL.DE)" in result
     assert "Silber-ETC" in result
+
+
+def test_rotation_linking_reads_spy_relative_rs_suffixes():
+    report = (
+        "### 4. Assetklassenvergleich\n"
+        "Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21, 3M=63):\n"
+        "Gemeinsamer Datenstichtag: 2026-12-14\n"
+        "Sektoren (SPY-relative Verhältnis-RS):\n"
+        "- Technologie-ETF (XLK) 1M-RS -4.30%; 3M-RS -9.58%\n"
+        "- Finanz-ETF (XLF) 1M-RS +0.07%; 3M-RS +2.61%\n"
+        "Gewinner: Finanz-ETF (XLF)\nVerlierer: Technologie-ETF (XLK)\nDivergenz: 12.19 Prozentpunkte\n"
+        "### 5. Technische Kandidaten\n"
+        "- Asset/Ticker: Beispiel Tech (TECH) | Setup-ID: setup-tech | Quelle: Setups.csv\n"
+        "  - Sektor: Technologie\n  - Statusgruppe: AUF TRIGGER WARTEN\n"
+        "### 6. Portfolio & Risiko\nPortfolio.\n"
+    )
+    result = production._trading_radar_marktrotation_zu_kandidaten(report)
+    assert "Technologie-ETF (XLK): -9.58%" in result
+    assert "US-Sektor-ETF-Referenz: Technologie-ETF (XLK)" in result
+    assert "3M-Relative-Stärke: -9.58%" in result

@@ -282,6 +282,7 @@ def test_register_change_lists_reflect_new_update_unchanged_and_archive_transiti
     second = update_register(report(replacement), str(path))
     assert second["new_theses"] == ["macro-usd-002"]
     assert second["archived_theses"] == ["macro-usd-001"]
+    assert second["inactive_count"] == 1
     assert second["updated_theses"] == ["macro-usd-001"]
     assert second["unchanged_theses"] == []
     saved = json.loads(path.read_text())
@@ -301,6 +302,7 @@ def test_register_change_lists_reflect_new_update_unchanged_and_archive_transiti
     assert third["archived_theses"] == []
     assert third["updated_theses"] == ["macro-usd-002"]
     assert third["unchanged_theses"] == []  # archived history is retained, not re-emitted as current input
+    assert third["inactive_count"] == 1
 
 
 def test_omitted_active_thesis_is_carried_forward_unchanged_without_archiving(tmp_path):

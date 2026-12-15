@@ -244,7 +244,8 @@ def test_report_gate_requires_canonical_five_phase_block_not_legacy_scenario_tri
     without_phase_block = report.replace(
         "MAKROPHASE\n"
         "Status: EINDEUTIG\n"
-        "Phase: Mittlerer Zyklus\n"
+        "Phase: Aufschwung\n"
+        "Sonderzustand: KEINER\n"
         "Übergang nach: \n"
         "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
         "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"

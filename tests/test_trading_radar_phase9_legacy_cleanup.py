@@ -19,6 +19,7 @@ def _macro_block() -> str:
     return """### MAKROPHASE
 Status: GEMISCHT
 Phase:
+Sonderzustand: KEINER
 Übergang nach:
 Kurzbegründung: Wachstum und Inflation liefern widersprüchliche Hinweise.
 Stützende Evidenz: Quelle A mit Messwert B und Datenstichtag C.

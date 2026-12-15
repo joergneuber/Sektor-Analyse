@@ -54,8 +54,9 @@ def test_bold_macro_heading_is_canonicalized_without_changing_phase_fields():
     report = """1. Trading-Radar
 **MAKROPHASE**
 Status: ÜBERGANG
-Phase: Mittlerer Zyklus
-Übergang nach: Spätzyklus/Inflation
+Phase: Aufschwung
+Sonderzustand: KEINER
+Übergang nach: Hochkonjunktur
 Kurzbegründung: ISM signalisiert Expansion und Realzinsen sind erhöht.
 Stützende Evidenz: ISM Manufacturing PMI 55.4; Realzins 2.80 Prozent.
 Gegenbelege: Keine belastbaren Gegenbelege für den expansiven Status.
@@ -199,7 +200,8 @@ def test_macro_heading_with_mismatched_markdown_delimiters_is_not_rewritten():
     report = """1. Trading-Radar
 **MAKROPHASE__
 Status: ÜBERGANG
-Phase: Mittlerer Zyklus
+Phase: Aufschwung
+Sonderzustand: KEINER
 2. Thesen-Update
 """
     normalized = normalize_market_first_report_structure(report)

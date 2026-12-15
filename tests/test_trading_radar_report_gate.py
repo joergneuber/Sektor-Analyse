@@ -43,7 +43,7 @@ def report_fixture(*, quantity_line="", tab2_count=2, ohlcv_warning=True):
         "Index S&P 500: 1M +1,0%; 3M +2,0%.\nIndex Nasdaq: 1M +0,5%; 3M +1,5%.\n"
         "MAKROPHASE\n"
         "Status: EINDEUTIG\n"
-        "Phase: Mittlerer Zyklus\n"
+        "Phase: Aufschwung\nSonderzustand: KEINER\n"
         "Übergang nach: \n"
         "Kurzbegründung: Die vorliegenden Konjunktur- und Marktdaten stützen eine Einordnung in den mittleren Zyklus.\n"
         "Stützende Evidenz: S&P 500 1M +1,0% und 3M +2,0%; Datenstichtag 2026-10-30; Quelle: Testfixture.\n"
@@ -1026,6 +1026,7 @@ def test_m05_producer_writes_machine_checkable_before_after_comparison():
         assert "THESIS_ID: T-1" in report
         assert "REGISTER-VERSION: 2" in report
         assert "THESENREGISTER-VERGLEICH-ID:" in report
+        assert "NACHHER_INAKTIVE_THESEN: 0" in report
 
 
 def test_m05_bootstrap_snapshot_is_never_misreported_as_comparison_pass():
@@ -1947,7 +1948,7 @@ def test_phase4_gate_requires_canonical_macro_phase_block():
 
 def test_phase4_gate_rejects_unknown_phase_and_status_values():
     for old, new in (
-        ("Phase: Mittlerer Zyklus", "Phase: Expansion"),
+        ("Phase: Aufschwung", "Phase: Expansion"),
         ("Status: EINDEUTIG", "Status: SCHWEBE"),
     ):
         errors = gate.validate_report(report_fixture().replace(old, new, 1))
@@ -1957,8 +1958,8 @@ def test_phase4_gate_rejects_unknown_phase_and_status_values():
 def test_phase4_gate_rejects_noncanonical_macro_field_order():
     report = report_fixture()
     report = report.replace(
-        "Status: EINDEUTIG\nPhase: Mittlerer Zyklus",
-        "Phase: Mittlerer Zyklus\nStatus: EINDEUTIG",
+        "Status: EINDEUTIG\nPhase: Aufschwung\nSonderzustand: KEINER",
+        "Phase: Aufschwung\nSonderzustand: KEINER\nStatus: EINDEUTIG",
         1,
     )
     errors = gate.validate_report(report)
@@ -2478,3 +2479,13 @@ def test_extreme_spy_rs_and_breadth_divergence_do_not_change_operational_gate_re
         1,
     )
     assert gate.validate_report(divergent) == gate.validate_report(baseline)
+
+
+def test_m05_rejects_tampered_inactive_thesis_count_when_present():
+    text = report_fixture().replace(
+        "NACHHER_AKTIVE_THESEN: 1\n",
+        "NACHHER_AKTIVE_THESEN: 1\nNACHHER_INAKTIVE_THESEN: 1\n",
+        1,
+    )
+    errors = gate.validate_report(text)
+    assert any("NACHHER_INAKTIVE_THESEN widerspricht" in error for error in errors), errors
