@@ -1297,7 +1297,7 @@ def test_relative_strength_matrix_uses_common_cutoff_and_identical_21_63_day_win
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
-    index = pd.date_range("2026-05-01", periods=100, freq="B")
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
     columns = pd.MultiIndex.from_product([symbols, ["Close"]])
     data = pd.DataFrame({
         col: [100.0 + i * (0.1 + j * 0.001) for i in range(len(index))]
@@ -1334,7 +1334,7 @@ def test_live_snapshot_does_not_publish_a_second_treasury_conflict_record():
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
-    index = pd.date_range("2026-05-01", periods=100, freq="B")
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
     columns = pd.MultiIndex.from_product([symbols, ["Close"]])
     data = pd.DataFrame({col: [100.0] * len(index) for col in columns}, index=index)
     data[("^TNX", "Close")] = 4.99
@@ -1368,7 +1368,7 @@ def test_relative_strength_keeps_expected_session_when_one_core_ticker_is_stale(
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
-    index = pd.date_range("2026-05-01", periods=100, freq="B")
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
     columns = pd.MultiIndex.from_product([symbols, ["Close"]])
     data = pd.DataFrame(
         {col: [100.0 + i * 0.1 for i in range(len(index))] for col in columns},
@@ -4073,3 +4073,89 @@ def test_m02_retries_missing_spot_dxy_from_bulk_download_as_single_ticker():
     assert "108.90" in dollar_line
     assert "Quelle: Yahoo Finance (DX-Y.NYB)" in dollar_line
     assert f"Datenstichtag: {index[-1].date().isoformat()}" in dollar_line
+
+
+def test_live_market_snapshot_retries_missing_bulk_index_and_adjusted_sector_symbols_individually():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    complete = pd.DataFrame(
+        {col: [100.0 + i * 0.1 for i in range(len(index))] for col in columns},
+        index=index,
+    )
+    # Simulate Yahoo bulk-download partial omissions while the per-symbol
+    # endpoints still return valid observations for the exact expected date.
+    missing = ["^GSPC", "^IXIC", "^RUT", "XLB", "XLC", "SPY"]
+    bulk = complete.drop(columns=[(symbol, field) for symbol in missing for field in ("Close", "Adj Close")])
+    calls = []
+
+    def fetcher(requested):
+        calls.append(tuple(requested))
+        if len(requested) == 1:
+            symbol = requested[0]
+            return complete.loc[:, [(symbol, "Close"), (symbol, "Adj Close")]]
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nMarktregime: neutral.\n"
+        "Dollar/Liquidität/Volatilität: Daten werden geprüft.\n"
+        "### 2. Thesen-Update\nKeine neue These.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+    )
+    assert findings == []
+    assert all((symbol,) in calls for symbol in missing)
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
+    assert "S&P 500 (^GSPC) 1M +" in matrix
+    assert "XLB) 1M-RS +" in matrix
+    assert "1M NICHT VERFÜGBAR" not in matrix
+
+
+def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success():
+    """Bulk VIX/DXY success must use the same override registry as retries."""
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0 + i * 0.1 for i in range(len(index))] for col in columns},
+        index=index,
+    )
+    bulk[("^VIX", "Close")] = [20.0 + i * 0.1 for i in range(len(index))]
+    bulk[("DX-Y.NYB", "Close")] = [105.0 + i * 0.01 for i in range(len(index))]
+    calls = []
+
+    def fetcher(requested):
+        calls.append(tuple(requested))
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nMarktregime: neutral.\n"
+        "Dollar/Liquidität/Volatilität: Daten werden geprüft.\n"
+        "### 2. Thesen-Update\nKeine neue These.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+    )
+    assert findings == []
+    assert calls == [tuple(symbols)]
+    assert "VIX:" in result and "29.60" in result
+    assert "DXY: 105.96" in result
