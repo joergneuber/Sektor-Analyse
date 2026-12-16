@@ -1,0 +1,2 @@
+Fed Funds Effective Rate: 4.14 | Datenstand=2026-12-10 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Realzins 10Y TIPS: 2.80 | Datenstand=2026-12-10 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
