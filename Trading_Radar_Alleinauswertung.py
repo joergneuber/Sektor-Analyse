@@ -22043,6 +22043,10 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         return token
     text = re.sub(r"(?ms)^```[^\r\n]*\r?\n.*?^```[ \t]*$", _protect_fenced_block, text)
 
+    # Canonical macro vocabulary: report concepts, not company tickers.
+    # Kept explicit for the legacy-wrapper repair below as well.
+    macro_acronyms = ("BIP", "GDP", "NFP", "CPI", "PCE", "PMI", "ISM", "ADP")
+
     protected_words = {
         "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN", "SMA50",
         "BESTÄTIGTE", "SETUPS", "WATCHLIST", "KANDIDATEN", "VERWORFENE",
@@ -22117,6 +22121,11 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         if upper == "BLS" and (
             re.match(r"(?i)\s+(?:Report|Release|Daten|Data|Arbeitsmarkt|Employment|Statistics|Veröffentlichung|reported|released)\b", after)
             or re.search(r"(?i)Bureau\s+of\s+Labor\s+Statistics\s*$", before)
+            or re.search(
+                r"(?i)\b(?:FRED|GDP|BIP|NFP|CPI|VPI|PCE|PMI|ISM|ADP)\s*,\s*BLS\b|"
+                r"\bBLS\s*,\s*(?:FRED|GDP|BIP|NFP|CPI|VPI|PCE|PMI|ISM|ADP)\b",
+                source_line[max(0, match.start()-48):match.end()+64],
+            )
         ):
             return True
         if upper == "BIP" and (
@@ -22516,8 +22525,9 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         # Restore common macro abbreviations that an older normalizer may
         # already have wrapped as unresolved pseudo-tickers. These are metrics,
         # not company/security symbols.
+        macro_restore_pattern = "|".join(re.escape(token) for token in (*macro_acronyms, "VPI"))
         line = re.sub(
-            r"(?i)Name nicht aufgelöst \((BIP|GDP|NFP|CPI|VPI|PCE|PMI|ISM|ADP)\)",
+            rf"(?i)Name nicht aufgelöst \(({macro_restore_pattern})\)",
             lambda m: m.group(1).upper(), line,
         )
         # Restore ordinary macro abbreviations and candidate status vocabulary
