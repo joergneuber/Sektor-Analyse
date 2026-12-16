@@ -1,48 +1,16 @@
-Unabhängig erneut ausgeführte Tests auf einer sauberen Kopie der GitHub-Basis mit Overlay der ZIP-Dateien
+Run 49907762690 / Job 153812190173
+GitHub: 2770 passed, 299 subtests passed, 2 failed.
 
-GitHub-Basis:
-- Repository: joergneuber/Sektor-Analyse
-- main HEAD: 1bb174ae87fa931fec3b1baba88f14a3c8f42161
-- Code-Basis: f7ca32acd91521204316cdaac76e2efedc7d9598
-- GitHub Blob-Präfixe der drei Produktionsdateien: bc5dd49 / 8832bb5 / 1d529bd
-- Ausgangsdatei-SHA256 stimmen mit den Baseline-Werten aus dem Paket überein.
+Fehler 1: tests/test_trading_radar_finality_corrections.py::test_name_normalizer_preserves_etc_delta_header_and_fund_share_class
+Fehler 2: tests/test_trading_radar_data_contract.py::TradingRadarDataContractTests::test_unicode_word_boundary_does_not_split_german_verfuegbar_suffix
 
-Neue Replay-/Ticker-Regressionen:
-  pytest -q tests/test_trading_radar_run49828990419_repair.py
-  11 passed
+Nach V4:
+- py_compile Trading_Radar_Alleinauswertung.py: PASS
+- beide zuvor fehlgeschlagenen Tests: 2 passed
+- test_trading_radar_finality_corrections.py + test_trading_radar_data_contract.py: 112 passed, 19 subtests passed
+- tests -k 'name_normalizer or name_ticker_normalizer or macro_acronym or unicode_word_boundary': 19 passed, 2756 deselected
+- git apply --check: PASS
+- git apply + Bytevergleich: PASS
+- ZIP-Integrität: PASS
 
-Gezielte Radar-Regressionen:
-  pytest -q tests/test_trading_radar_run49828990419_repair.py tests/test_trading_radar_repair_contracts.py tests/test_trading_radar_market_summary_sync.py tests/test_trading_radar_market_first_markdown_normalization_regression.py tests/test_trading_radar_thesis_alternative_rendering_regression.py tests/test_trading_radar_placeholders.py tests/test_trading_radar_report_formatting.py tests/test_trading_radar_1275_regressions.py tests/test_trading_radar_20261102_regressions.py tests/test_trading_radar_finality_503_and_red_marker.py
-  135 passed, 80 subtests passed
-
-Run-Evidence und Report-Gate:
-  python -m unittest tests.test_trading_radar_run_evidence tests.test_trading_radar_report_gate
-  Ran 78 tests; OK
-
-Syntax/Compile:
-  python -m py_compile Trading_Radar_Alleinauswertung.py trading_radar_neuauswertung.py trading_radar_report_gate.py tests/test_trading_radar_run49828990419_repair.py tests/test_trading_radar_report_formatting.py
-  PASS
-  python -m compileall -q Trading_Radar_Alleinauswertung.py trading_radar_neuauswertung.py trading_radar_report_gate.py tests/test_trading_radar_run49828990419_repair.py tests/test_trading_radar_report_formatting.py
-  PASS
-
-Ticker-Ausnahmen:
-- 11 gezielte Replay-/Ticker-Tests bestanden.
-- Dual-use Einzel-Ticker werden nicht mehr global unterdrückt.
-- Kontextuelle Rechtsform-, Index-, Exchange-, Makro- und Relative-Strength-Verwendungen bleiben unmarkiert.
-- Quellbasierte Zuordnungen für DE, AG, SE, SPY, VNA, CME, ADP, BIP, BLS, DAX, MSCI und RS werden aufgelöst.
-- BTC/ETH werden zu BTC-USD/ETH-USD normalisiert.
-- Sector ETF symbols XLB..XLY bleiben in technischen Kennzahlen unverändert.
-- Die 35 OHLCV-Ausschlüsse entsprechen exakt `historical_ohlcv.EXCLUDED_TICKERS`; die früheren drei abweichenden statischen Kopien wurden entfernt.
-
-Patch-/Dateiprüfung:
-- `git apply --check` gegen die unveränderte GitHub-Basis: PASS (nach Generierung des aktualisierten Gesamtpatches erneut ausgeführt).
-- Nach Patch-Anwendung sind die geänderten Produktions- und Testdateien byteidentisch mit den ZIP-Dateien.
-- Der Gesamtpatch enthält die drei Produktionsdateien, den neuen Replay-/Ticker-Test, die beiden unveränderten Fixtures und die aktualisierte Report-Formatting-Regression.
-- `git diff --no-index --check` für geänderte Produktionsdateien und die bestehende Report-Formatting-Testdatei: keine Whitespace-Fehler. Der neue Test wurde ebenfalls ohne Whitespace-Fehler geprüft.
-- `git apply` gibt 24 Warnungen zu bereits im Originalbericht-Fixture vorhandenen abschließenden Leerzeichen aus; die Fixture wurde byteidentisch aus dem V2-Paket übernommen. Keine Produktionsdatei enthält solche Diff-Whitespace-Fehler.
-- ZIP-Integrität: wird nach Erstellung erneut mit `unzip -t` geprüft.
-
-Test-Umgebungshinweis:
-- Beim Python-Start erscheinen in einzelnen Run-Evidence-Tests erwartete FAIL-Ausgaben der Negativtestfälle; der unittest-Prozess endet mit Exitcode 0 und `OK`.
-- Die vollständige Repository-Suite wurde nicht als Freigabekriterium verwendet.
-- Kein GitHub-Hauptlauf wurde gestartet.
+Kein vollständiger Repo-Testlauf als bestanden behauptet.
