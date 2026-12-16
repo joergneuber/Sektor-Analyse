@@ -1548,48 +1548,68 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     # individually. This is a retrieval fallback, not a date fallback: every
     # accepted observation must still exist on the independently calculated
     # common VIX/ICE risk session below.
-    risk_series_overrides = {}
+    # Per-symbol overrides hold individually retried Yahoo responses. The
+    # bulk endpoint can return a partially populated MultiIndex frame without
+    # raising an exception; retrying only VIX/DXY left indices and ETFs stale
+    # or empty even when their individual endpoints were available.
+    series_overrides = {}
 
     def series_for(symbol):
         # Adj Close first preserves the former auto_adjust=True behavior while
         # allowing non-equity feeds without an adjusted-close field to retain
         # their ordinary Close series.
-        if symbol in risk_series_overrides:
-            return risk_series_overrides[symbol]
+        if symbol in series_overrides:
+            return series_overrides[symbol]
         return _series_for_fields(symbol, ("Adj Close", "Close"))
 
-    def _retry_risk_symbol_individually(symbol):
+    def _retry_symbol_individually(symbol, fields, expected_date):
+        """Retry one ticker only when its required observation is absent in bulk data."""
         try:
             single_data = fetcher([symbol])
         except Exception:
             return None
         if single_data is None or getattr(single_data, "empty", True):
             return None
-        # Risk indices/futures require the unadjusted daily close. Prefer
-        # Close so an incomplete Adj Close field cannot hide a valid close.
-        values = _series_for_fields(
-            symbol, ("Close", "Adj Close"), source_data=single_data
-        )
-        if values is None or values.empty:
+        values = _series_for_fields(symbol, fields, source_data=single_data)
+        if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
             return None
-        if pd.Timestamp(risk_session_cutoff) not in values.index:
-            return None
-        risk_series_overrides[symbol] = values
+        series_overrides[symbol] = values
         return values
+
+    def _retry_risk_symbol_individually(symbol):
+        # Risk indices/futures use the unadjusted daily close.
+        return _retry_symbol_individually(
+            symbol, ("Close", "Adj Close"), risk_session_cutoff
+        )
 
     # VIX is mandatory. For the dollar leg, retain the established priority:
     # spot DXY, ICE USDX future, then explicitly labelled UUP ETF proxy.
     bulk_vix = _series_for_fields("^VIX", ("Close", "Adj Close"))
-    if bulk_vix is not None and risk_session_cutoff in bulk_vix.index:
-        risk_series_overrides["^VIX"] = bulk_vix
+    if bulk_vix is not None and pd.Timestamp(risk_session_cutoff) in bulk_vix.index:
+        series_overrides["^VIX"] = bulk_vix
     else:
         _retry_risk_symbol_individually("^VIX")
     for risk_symbol in ("DX-Y.NYB", "DX=F", "UUP"):
         bulk_dollar = _series_for_fields(risk_symbol, ("Close", "Adj Close"))
-        if bulk_dollar is not None and risk_session_cutoff in bulk_dollar.index:
-            risk_series_overrides[risk_symbol] = bulk_dollar
+        if bulk_dollar is not None and pd.Timestamp(risk_session_cutoff) in bulk_dollar.index:
+            series_overrides[risk_symbol] = bulk_dollar
         else:
             _retry_risk_symbol_individually(risk_symbol)
+
+    # Retry all equity/index/ETF constituents whose bulk response lacks the
+    # exact completed XNYS observation. Sector breadth and sector RS remain
+    # strictly Adj-Close-only; no raw-Close substitution is introduced.
+    retry_symbols = [
+        "^GSPC", "^IXIC", "^RUT", "SPY", "VGK", "EEM", "EWJ",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
+        "XLU", "XLV", "XLY",
+    ]
+    for symbol in retry_symbols:
+        adjusted_only = symbol.startswith("X") or symbol == "SPY"
+        required_fields = ("Adj Close",) if adjusted_only else ("Adj Close", "Close")
+        bulk_values = _series_for_fields(symbol, required_fields)
+        if bulk_values is None or bulk_values.empty or pd.Timestamp(session_cutoff) not in bulk_values.index:
+            _retry_symbol_individually(symbol, required_fields, session_cutoff)
 
     _xnys_session_dates_cache = None
 
@@ -1597,7 +1617,11 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         # Strict contract: never substitute raw Close for a missing Adj Close.
         # Only actual XNYS sessions are eligible for sector RS and breadth.
         nonlocal _xnys_session_dates_cache
-        values = _series_for_fields(symbol, ("Adj Close",))
+        values = (
+            series_overrides[symbol]
+            if symbol in series_overrides
+            else _series_for_fields(symbol, ("Adj Close",))
+        )
         if values is None:
             return None
         numeric = pd.to_numeric(values, errors="coerce")
