@@ -2927,12 +2927,16 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     executive = _section_body(text, 1, SECTION_NAMES[0])
     live_lines = [line for line in executive.splitlines()
                   if re.search(r"(?i)\bIndex\b", line)]
-    comparable_index_rows = [
-        line for line in live_lines
-        if re.search(r"(?i)\b1M\b[^;\r\n]*[-+]?\d", line)
-        and re.search(r"(?i)\b3M\b[^;\r\n]*[-+]?\d", line)
-    ]
-    if len(comparable_index_rows) < 2:
+    # Executive summaries may pack several separately identified index
+    # observations into one semicolon-delimited line. Count observations, not
+    # physical lines, otherwise three valid index series are mistaken for one.
+    comparable_index_observations = sum(
+        len(re.findall(r"(?i)\bIndex\b", line))
+        for line in live_lines
+        if re.search(r"(?i)\b1M\b[^\r\n]*[-+]?\d", line)
+        and re.search(r"(?i)\b3M\b[^\r\n]*[-+]?\d", line)
+    )
+    if comparable_index_observations < 2:
         errors.append("M-04: Relative-Stärke-Vergleich benötigt mindestens zwei Indexreihen mit vergleichbaren 1M- und 3M-Werten oder explizit begründeten Datenlücken.")
     rotation = _section_body(text, 4, SECTION_NAMES[3])
     if not re.search(r"(?i)Relative[- ]Stärke[- ]Matrix", rotation):
@@ -3222,7 +3226,9 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             )
             unavailable = any(
                 re.search(
-                    r"(?i)NICHT VERFÜGBAR[^\r\n]*(?:Datenlücke|keine vergleichbaren Reihen|Daten fehlen|keine Vergleichsdaten)",
+                    r"(?i)NICHT VERFÜGBAR[^\r\n]*(?:Datenlücke|keine vergleichbaren Reihen|Daten fehlen|keine Vergleichsdaten|"
+                    r"kein aktueller gemeinsamer Adj-Close-Stichtag|Adj Close fehlt|"
+                    r"ungültige gemeinsame Adj-Close-Werte|weniger als \d+ vorherige gemeinsame Sitzungen)",
                     line,
                 )
                 for block in blocks for line in block
@@ -3808,7 +3814,11 @@ def validate_report(text: str) -> list[str]:
     risk_line = risk_lines[0] if risk_lines else ""
     if len(risk_lines) != 1:
         errors.append("M-02: kanonisches Dollar/Liquidität/Volatilität-Feld muss genau einmal vorkommen.")
-    vix_risk_values = re.findall(r"(?i)(?<![A-Z0-9])VIX\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)", risk_line)
+    vix_risk_values = re.findall(
+        r"(?i)(?<![A-Z0-9])(?:VIX|Cboe\s+Volatility\s+Index(?:\s*\(\^VIX\))?)"
+        r"\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
+        risk_line,
+    )
     dxy_risk_values = re.findall(
         r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
         risk_line,

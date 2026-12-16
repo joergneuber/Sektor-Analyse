@@ -1511,21 +1511,23 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     if data is None or getattr(data, "empty", True):
         return report_text, ["Markt-Snapshot fehlgeschlagen: keine Kursdaten geliefert"]
 
-    def _series_for_fields(symbol, fields):
+    def _series_for_fields(symbol, fields, source_data=None):
+        """Extract one ticker series from bulk or single-symbol yfinance frames."""
         try:
+            frame = data if source_data is None else source_data
             values = None
-            if isinstance(data.columns, pd.MultiIndex):
+            if isinstance(frame.columns, pd.MultiIndex):
                 for field in fields:
-                    if (symbol, field) in data.columns:
-                        values = data[(symbol, field)].dropna()
+                    if (symbol, field) in frame.columns:
+                        values = frame[(symbol, field)].dropna()
                         break
-                    if (field, symbol) in data.columns:
-                        values = data[(field, symbol)].dropna()
+                    if (field, symbol) in frame.columns:
+                        values = frame[(field, symbol)].dropna()
                         break
             else:
                 for field in fields:
-                    if field in data:
-                        values = data[field].dropna()
+                    if field in frame:
+                        values = frame[field].dropna()
                         break
             if values is None or len(values) < 2:
                 return None
@@ -1541,11 +1543,53 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
 
+    # A bulk yfinance request can omit otherwise available index tickers (or
+    # return an incomplete per-ticker block). Retry only missing risk symbols
+    # individually. This is a retrieval fallback, not a date fallback: every
+    # accepted observation must still exist on the independently calculated
+    # common VIX/ICE risk session below.
+    risk_series_overrides = {}
+
     def series_for(symbol):
         # Adj Close first preserves the former auto_adjust=True behavior while
         # allowing non-equity feeds without an adjusted-close field to retain
         # their ordinary Close series.
+        if symbol in risk_series_overrides:
+            return risk_series_overrides[symbol]
         return _series_for_fields(symbol, ("Adj Close", "Close"))
+
+    def _retry_risk_symbol_individually(symbol):
+        try:
+            single_data = fetcher([symbol])
+        except Exception:
+            return None
+        if single_data is None or getattr(single_data, "empty", True):
+            return None
+        # Risk indices/futures require the unadjusted daily close. Prefer
+        # Close so an incomplete Adj Close field cannot hide a valid close.
+        values = _series_for_fields(
+            symbol, ("Close", "Adj Close"), source_data=single_data
+        )
+        if values is None or values.empty:
+            return None
+        if pd.Timestamp(risk_session_cutoff) not in values.index:
+            return None
+        risk_series_overrides[symbol] = values
+        return values
+
+    # VIX is mandatory. For the dollar leg, retain the established priority:
+    # spot DXY, ICE USDX future, then explicitly labelled UUP ETF proxy.
+    bulk_vix = _series_for_fields("^VIX", ("Close", "Adj Close"))
+    if bulk_vix is not None and risk_session_cutoff in bulk_vix.index:
+        risk_series_overrides["^VIX"] = bulk_vix
+    else:
+        _retry_risk_symbol_individually("^VIX")
+    for risk_symbol in ("DX-Y.NYB", "DX=F", "UUP"):
+        bulk_dollar = _series_for_fields(risk_symbol, ("Close", "Adj Close"))
+        if bulk_dollar is not None and risk_session_cutoff in bulk_dollar.index:
+            risk_series_overrides[risk_symbol] = bulk_dollar
+        else:
+            _retry_risk_symbol_individually(risk_symbol)
 
     _xnys_session_dates_cache = None
 

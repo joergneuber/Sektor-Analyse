@@ -14754,6 +14754,17 @@ def _bereinige_ausgabe_und_formatiere(text):
     if not text:
         return text
 
+    # Canonical issuer spelling for FCX in generated prose. Preserve the
+    # machine-readable Tab-2 export byte-for-byte, including its digest.
+    tab2_marker = "10.5 Geschlossene Positionen"
+    tab2_pos = text.find(tab2_marker)
+    prose = text if tab2_pos < 0 else text[:tab2_pos]
+    tab2 = "" if tab2_pos < 0 else text[tab2_pos:]
+    prose = re.sub(
+        r"(?i)\bFreeport-MoRan( Inc\.)?\s*\(FCX\)",
+        "Freeport-McMoRan Inc. (FCX)", prose,
+    )
+    text = prose + tab2
     lines = text.splitlines()
 
     # 7.5: Edelmetalle gehören ausschließlich in Abschnitt 8. Nur eigenständige
