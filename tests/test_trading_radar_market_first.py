@@ -3977,3 +3977,99 @@ def test_compact_thesis_echo_is_rendered_as_one_canonical_readable_record():
     assert "Gegenbelege: Realzins 10Y TIPS 2.80 %" in normalized
     assert "Konfidenz: mittel" in normalized
     assert validate_thesis_ids_match_report(normalized, {"theses": [thesis]}) == []
+
+
+def test_m02_retries_missing_vix_from_bulk_download_as_single_ticker():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0 + i * 0.2 for i in range(len(index))] for col in columns},
+        index=index,
+    )
+    # The bulk response has a missing VIX close at the exact risk cutoff.
+    bulk.loc[index[-1], ("^VIX", "Close")] = float("nan")
+    single_calls = []
+
+    def fetcher(requested):
+        single_calls.append(tuple(requested))
+        if requested == ["^VIX"]:
+            return pd.DataFrame(
+                {"Close": [20.0 + i * 0.1 for i in range(len(index))]},
+                index=index,
+            )
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nMarktregime: neutral.\n"
+        "Dollar/Liquidität/Volatilität: Risikoblick.\n"
+        "### 2. Thesen-Update\nKeine neue These.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert ("^VIX",) in single_calls
+    vix_line = next(line for line in result.splitlines() if line.startswith("- Volatilität VIX:"))
+    assert "27.90" in vix_line
+    assert "Quelle: Yahoo Finance (^VIX)" in vix_line
+    assert f"Datenstichtag: {index[-1].date().isoformat()}" in vix_line
+
+
+def test_m02_retries_missing_spot_dxy_from_bulk_download_as_single_ticker():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0 + i * 0.2 for i in range(len(index))] for col in columns},
+        index=index,
+    )
+    bulk.loc[index[-1], ("DX-Y.NYB", "Close")] = float("nan")
+    # Yahoo can return a complete raw Close but an incomplete Adj Close field.
+    # The risk contract must prefer the actual daily Close for index feeds.
+    for symbol in symbols:
+        bulk[(symbol, "Adj Close")] = bulk[(symbol, "Close")].copy()
+    bulk.loc[index[-1], ("DX-Y.NYB", "Adj Close")] = float("nan")
+    single_calls = []
+
+    def fetcher(requested):
+        single_calls.append(tuple(requested))
+        if requested == ["DX-Y.NYB"]:
+            return pd.DataFrame(
+                {"Close": [101.0 + i * 0.1 for i in range(len(index))]},
+                index=index,
+            )
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nMarktregime: neutral.\n"
+        "Dollar/Liquidität/Volatilität: Risikoblick.\n"
+        "### 2. Thesen-Update\nKeine neue These.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert ("DX-Y.NYB",) in single_calls
+    dollar_line = next(line for line in result.splitlines() if line.startswith("- Dollar-Proxy DXY"))
+    assert "108.90" in dollar_line
+    assert "Quelle: Yahoo Finance (DX-Y.NYB)" in dollar_line
+    assert f"Datenstichtag: {index[-1].date().isoformat()}" in dollar_line

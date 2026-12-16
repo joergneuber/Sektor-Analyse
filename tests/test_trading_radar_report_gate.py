@@ -2505,3 +2505,37 @@ def test_m04_accepts_canonical_sector_rotation_spitzenreiter_nachzuegler_labels(
     errors = gate.validate_report(text)
 
     assert not any(item.startswith("M-04:") for item in errors), errors
+
+
+def test_m04_counts_multiple_index_observations_on_one_executive_line():
+    text = report_fixture()
+    text = text.replace(
+        "Index S&P 500: 1M +1,0%; 3M +2,0%.\nIndex Nasdaq: 1M +0,5%; 3M +1,5%.\n",
+        "Indizes: S&P 500 Index (^GSPC) 1M +1,0%, 3M +2,0%; "
+        "Nasdaq Composite Index (^IXIC) 1M +0,5%, 3M +1,5%.\n",
+        1,
+    )
+    errors = gate.validate_report(text)
+    assert not any("mindestens zwei Indexreihen" in item for item in errors), errors
+
+
+def test_m04_accepts_market_first_sector_gap_wording():
+    text = report_fixture().replace(
+        "Sektoren: 1M/3M NICHT VERFÜGBAR (Datenlücke: keine vergleichbaren Reihen).",
+        "Sektoren: XLB 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR "
+        "(kein aktueller gemeinsamer Adj-Close-Stichtag).",
+        1,
+    )
+    errors = gate.validate_report(text)
+    assert not any(item.startswith("M-04: Sektoren benötigen") for item in errors), errors
+
+
+def test_m02_accepts_full_cboe_vix_label_in_canonical_risk_field():
+    text = report_fixture().replace(
+        "Dollar/Liquidität/Volatilität: VIX: 18,00; DXY: 100,00; Liquiditätslage stabil.",
+        "Dollar/Liquidität/Volatilität: Cboe Volatility Index (^VIX): 18,00; "
+        "DXY: 100,00; Liquiditätslage stabil.",
+        1,
+    )
+    errors = gate.validate_report(text)
+    assert not any("numerische VIX-Beobachtung" in item for item in errors), errors

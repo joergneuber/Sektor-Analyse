@@ -1539,3 +1539,15 @@ def test_repeated_core_cpi_alias_with_same_value_is_one_metric_observation():
         "Kern-CPI 340.7320 Core CPI 340.7320"
     )
     assert metrics == [("CORE_CPI_INDEX", 340.732)]
+
+
+def test_fcx_generated_prose_uses_canonical_issuer_name_without_touching_tab2():
+    source = (
+        "1. Trading-Radar\n- Freeport-MoRan Inc. (FCX) ist schwach.\n"
+        "10.5 Geschlossene Positionen\nQuellzeile: 1 | Ticker: FCX | Name: Freeport-MoRan Inc.\n"
+        "TAB-2-EXPORT-SHA256=unchanged\n"
+    )
+    normalized = radar._bereinige_ausgabe_und_formatiere(source)
+    assert "Freeport-McMoRan Inc. (FCX) ist schwach." in normalized
+    assert "Name: Freeport-MoRan Inc." in normalized
+    assert "TAB-2-EXPORT-SHA256=unchanged" in normalized
