@@ -21129,16 +21129,126 @@ def _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text):
     return text[:section_match.start("body")] + body + text[section_match.end("body"):]
 
 
+
+def _trading_radar_sp500_delta_live_snapshot_synchronisieren(executive, index_metrics, cutoff):
+    """Separate a stale predecessor S&P value from the current live snapshot.
+
+    Only an explicitly UNVERÄNDERT S&P-500 delta line is rewritten, and only
+    when its displayed close/1M value differs from the deterministic snapshot.
+    The old report value is retained as Vorher; equal data dates are labelled
+    as a data correction rather than a new trading session.
+    """
+    if not isinstance(executive, str) or not executive or not isinstance(index_metrics, dict):
+        return executive
+    values = index_metrics.get("^GSPC")
+    if not isinstance(values, dict):
+        return executive
+    try:
+        live_close = float(values["close"])
+        live_one = float(values["one"])
+        cutoff_date = datetime.date.fromisoformat(str(cutoff))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return executive
+    if not (math.isfinite(live_close) and math.isfinite(live_one)):
+        return executive
+
+    start = re.search(r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", executive)
+    if not start:
+        return executive
+    tail = executive[start.end():]
+    end = re.search(r"(?im)^\s*Stärkste Belege\s*:", tail)
+    if not end:
+        return executive
+    block_start = start.end()
+    block_end = block_start + end.start()
+    block = executive[block_start:block_end]
+    changed = False
+    output = []
+    for original in block.splitlines(keepends=True):
+        content = original.rstrip("\r\n")
+        ending = original[len(content):]
+        if not re.search(r"(?i)\^GSPC", content) or not re.search(r"(?i)\[UNVERÄNDERT\]", content):
+            output.append(original)
+            continue
+        old_values = re.search(
+            r"(?i)letzten Schlusskurs von\s*(?P<close>[0-9]+(?:[.,][0-9]+)?)"
+            r"\s*bei einer 1M-Performance von\s*(?P<one>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+            content,
+        )
+        if not old_values:
+            output.append(original)
+            continue
+        try:
+            old_close = float(old_values.group("close").replace(",", "."))
+            old_one = float(old_values.group("one").replace(",", "."))
+        except (TypeError, ValueError, OverflowError):
+            output.append(original)
+            continue
+        if abs(old_close - live_close) <= 0.005 and abs(old_one - live_one) <= 0.005:
+            output.append(original)
+            continue
+        status = re.search(r"(?i)\[UNVERÄNDERT\]", content)
+        if not status:
+            output.append(original)
+            continue
+        prefix = content[:status.start()]
+        before_statement = content[status.end():].strip()
+        new_statement = (
+            f"Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von "
+            f"{live_close:.2f} bei einer 1M-Performance von {live_one:+.2f}% "
+            f"(Datenstand {cutoff_date.isoformat()})"
+        )
+        old_date_match = re.search(r"(?i)Datenstand\s+(20\d{2}-\d{2}-\d{2})", before_statement)
+        same_date = bool(old_date_match and old_date_match.group(1) == cutoff_date.isoformat())
+        note = (
+            "gleicher Datenstichtag: Abweichung ist eine Datenkorrektur, keine neue Handelssitzung"
+            if same_date else "Vorberichtswert und aktueller Live-Stand haben unterschiedliche Datenstände"
+        )
+        replacement = (
+            prefix + "[GEÄNDERT] " + new_statement
+            + f' (Vorher: "{before_statement}" → Nachher: "{new_statement}"; {note}).'
+        )
+        output.append(replacement + ending)
+        changed = True
+    if not changed:
+        return executive
+    return executive[:block_start] + "".join(output) + executive[block_end:]
+
+
+def _trading_radar_false_rs_entity_expansion_normalisieren(text):
+    """Undo only the known false entity expansion of compact RS tokens."""
+    if not isinstance(text, str) or not text:
+        return text
+    text = re.sub(
+        r"(?i)\b(1M|3M)\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        lambda match: match.group(1).upper() + "-RS",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\bVerhältnis\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        "Verhältnis-RS",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\bRelative[- ]Stärke\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        "Relative-Stärke-RS",
+        text,
+    )
+    return text
+
+
 def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     """Synchronize current executive prose with the deterministic live snapshot/matrix.
 
-    Only current summary claims are rewritten. Historical delta text and source
-    observations remain untouched. The snapshot and section-4 matrix are the
+    Current summary claims are rewritten. A stale UNVERÄNDERT S&P-500 claim is
+    converted to an explicit Vorher/Nachher data correction; the predecessor
+    value is preserved verbatim. The snapshot and section-4 matrix are the
     sole authorities; missing source values cause a no-op (the validation gate
     then remains responsible for blocking incomplete reports).
     """
     if not isinstance(text, str) or not text:
         return text
+    text = _trading_radar_false_rs_entity_expansion_normalisieren(text)
 
     sections = _trading_radar_report_sections(text)
     executive = sections.get(1, "")
@@ -21180,6 +21290,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         matrix_block,
     )
     if matrix_cutoff_match:
+        executive = _trading_radar_sp500_delta_live_snapshot_synchronisieren(
+            executive, index_metrics, matrix_cutoff_match.group(1)
+        )
         executive = _trading_radar_index_delta_datenstand_synchronisieren(
             executive, matrix_cutoff_match.group(1)
         )
@@ -21391,7 +21504,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 + body
                 + text[section4_match.end("body"):]
             )
-    return _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text)
+    return _trading_radar_false_rs_entity_expansion_normalisieren(
+        _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text)
+    )
 
 
 def _trading_radar_lesefassung_komprimieren(text):
@@ -22976,9 +23091,10 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
         r"(?i)(?P<label>(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
         r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y))"
+        r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
         r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
         r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
-        r"(?P<annotation>\s*(?:\(\s*Quelle\s*:[^)]*\)|,\s*Quelle\s*:[^;\n)]*)?)"
+        r"(?P<annotation>\s*(?:\([^()\r\n]*\)|,\s*Quelle\s*:[^;\n)]*)?)"
     )
 
     # Protect the historical predecessor section up to the next known current
@@ -23049,11 +23165,22 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
         r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
         r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y)"
+        r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
         r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     )
     claims = list(tips_claim.finditer(current_text))
     if not claims:
         return []
+
+    cutoff_match = re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", report_text
+    ) or re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Marktregime-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", report_text
+    )
+    try:
+        report_cutoff = datetime.date.fromisoformat(cutoff_match.group(1)) if cutoff_match else None
+    except ValueError:
+        report_cutoff = None
 
     source_line = next((line.strip() for line in str(makro_text or "").splitlines()
                         if re.match(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line)), None)
@@ -23080,6 +23207,16 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
                 source_value, source_date = candidate_value, candidate_date
 
     errors = []
+    if source_date is not None:
+        if report_cutoff is None:
+            errors.append("Bericht: 7-Tage-Frische der DFII10-Beobachtung ist ohne Daten-Cutoff nicht prüfbar.")
+        else:
+            age_days = (report_cutoff - source_date).days
+            if age_days < 0 or age_days > 7:
+                errors.append(
+                    "Bericht: DFII10-Beobachtung ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff "
+                    f"(Datenstand {source_date.isoformat()}, Cutoff {report_cutoff.isoformat()})."
+                )
     for match in claims:
         if source_value is None or source_date is None:
             errors.append(

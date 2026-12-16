@@ -388,6 +388,16 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
             readable_text = readable_text[:naked_marker.start()] + readable_text[naked_marker.end():]
     readable_text = re.sub(r"(?i)TRADING_RADAR_THESEN_JSON", "", readable_text)
 
+    # This explicitly labelled ID/version/status list is a diagnostic echo,
+    # not a second readable thesis record. The primary record is the section
+    # rendered above it; true duplicate primary records remain fail-closed.
+    duplicate_summary = re.search(
+        r"(?im)^[ \t]*Thesen-ID,\s*Version und Status je aktualisierter These\s*:",
+        readable_text,
+    )
+    if duplicate_summary:
+        readable_text = readable_text[:duplicate_summary.start()]
+
     # Register comparison evidence is a diagnostic appendix, not another
     # readable thesis record. Its THESIS_ID lines intentionally repeat the IDs
     # already represented in the JSON/compact register and must not be counted.
@@ -880,6 +890,180 @@ def _remove_legacy_scenario_artifacts(section_body: str) -> str:
     return "".join(kept)
 
 
+
+def _normalize_canonical_macro_phase_block(report: str) -> str:
+    """Normalize only unambiguous entity wrappers and fail closed on invalid phases.
+
+    The five canonical phases are never inferred from free-form model labels.
+    An invalid/ambiguous phase pair is downgraded to NICHT EINDEUTIG with empty
+    phase fields; STAGFLATION remains an overlapping special state, not a phase.
+    """
+    text = str(report or "")
+    heading = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$", text
+    )
+    if not heading:
+        return text
+    gate = re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Makro-Gate(?:\*\*)?[ \t]*:", text[heading.end():])
+    if not gate:
+        return text
+    block_start = heading.end()
+    block_end = heading.end() + gate.end()
+    block = text[block_start:block_end]
+
+    def field_match(label: str):
+        return re.search(
+            rf"(?im)^([ \t]*(?:[-*•][ \t]*)?(?:\*\*)?{re.escape(label)}(?:\*\*)?[ \t]*:[ \t]*)([^\r\n]*)$",
+            block,
+        )
+
+    matches = {label: field_match(label) for label in ("Status", "Phase", "Sonderzustand", "Übergang nach")}
+    if any(match is None for match in matches.values()):
+        return text
+
+    special = matches["Sonderzustand"].group(2).strip().strip("*` ")
+    wrapper = re.fullmatch(
+        r"(?i)Name\s+nicht\s+aufgel(?:ö|o)st\s*\(\s*(KEINER|STAGFLATION)\s*\)",
+        special,
+    )
+    if wrapper:
+        match = matches["Sonderzustand"]
+        block = block[:match.start(2)] + wrapper.group(1).upper() + block[match.end(2):]
+        matches = {label: field_match(label) for label in ("Status", "Phase", "Sonderzustand", "Übergang nach")}
+
+    phases = {"Aufschwung", "Hochkonjunktur", "Abschwung", "Tiefpunkt", "Erholung"}
+    statuses = {"EINDEUTIG", "ÜBERGANG", "GEMISCHT", "NICHT EINDEUTIG"}
+    status = matches["Status"].group(2).strip().strip("*` ").upper()
+    phase = matches["Phase"].group(2).strip().strip("*` ")
+    target = matches["Übergang nach"].group(2).strip().strip("*` ")
+    valid = status in statuses
+    if status == "EINDEUTIG":
+        valid = valid and phase in phases and not target
+    elif status == "ÜBERGANG":
+        valid = valid and phase in phases and target in phases and target != phase
+    elif status in {"GEMISCHT", "NICHT EINDEUTIG"}:
+        valid = valid and not phase and not target
+
+    if not valid:
+        replacements = {
+            "Status": "NICHT EINDEUTIG",
+            "Phase": "",
+            "Übergang nach": "",
+        }
+        ordered = sorted(
+            ((matches[label].start(2), matches[label].end(2), value)
+             for label, value in replacements.items()),
+            key=lambda item: item[0], reverse=True,
+        )
+        for start_pos, end_pos, value in ordered:
+            block = block[:start_pos] + value + block[end_pos:]
+    return text[:block_start] + block + text[block_end:]
+
+
+def _render_structured_thesis_records(report: str, structured_theses: list) -> str:
+    """Render canonical readable thesis records from a valid machine payload.
+
+    This repairs compact Gemini output only when the section is explicitly
+    marked as THESENKONTINUITÄT and has no canonical Thesis-ID records. The JSON
+    payload remains unchanged and is the sole source for the rendered fields.
+    """
+    text = str(report or "")
+    if not isinstance(structured_theses, list) or not structured_theses:
+        return text
+    section = re.search(
+        r"(?ims)^[ \t]*(?:#{1,6}[ \t]*)?2\s*[.·]\s*Thesen-Update[^\r\n]*\r?\n"
+        r"(.*?)(?=^[ \t]*(?:#{1,6}[ \t]*)?3\s*[.·]\s*Ereignisradar\b)",
+        text,
+    )
+    if not section:
+        return text
+    body = section.group(1)
+    fence = re.search(
+        r"(?ims)^[ \t]*```(?:TRADING_RADAR_THESEN_JSON|json)[ \t]*\r?\n.*?^[ \t]*```[ \t]*",
+        body,
+    )
+    if not fence:
+        return text
+    prefix = body[:fence.start()]
+    if re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Thesis[ \t]+ID(?:\*\*)?[ \t]*:", prefix):
+        return text
+    if not re.search(
+        r"(?im)^[ \t]*THESENKONTINUITÄT[ \t]*$|"
+        r"^[ \t]*Thesen-ID,\s*Version und Status je aktualisierter These\s*:",
+        prefix,
+    ):
+        return text
+
+    def scalar(value):
+        if isinstance(value, str):
+            return " ".join(value.split()).replace("|", "/")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return ""
+
+    def values(value):
+        if not isinstance(value, list):
+            return scalar(value)
+        return "; ".join(scalar(item) for item in value if scalar(item))
+
+    rendered = []
+    for item in structured_theses:
+        if not isinstance(item, dict):
+            return text
+        thesis_id = scalar(item.get("thesis_id"))
+        version = item.get("version")
+        status = scalar(item.get("status"))
+        required = {
+            "thesis_id": thesis_id,
+            "thesis": scalar(item.get("thesis")),
+            "horizon": scalar(item.get("horizon")),
+            "alternative": scalar(item.get("alternative")),
+            "counter_evidence": values(item.get("counter_evidence")),
+            "confirm_triggers": values(item.get("confirm_triggers")),
+            "invalidate_triggers": values(item.get("invalidate_triggers")),
+            "evidence": values(item.get("evidence")),
+            "confidence": scalar(item.get("confidence")),
+            "status": status,
+            "data_cutoff": scalar(item.get("data_cutoff")),
+            "updated_at": scalar(item.get("updated_at")),
+        }
+        if (
+            not thesis_id or type(version) is not int or version < 1
+            or any(not value or is_placeholder_value(value) for value in required.values())
+        ):
+            return text
+        lines = [
+            f"Thesis ID: {thesis_id}",
+            f"Version: {version}",
+            f"Status: {status}",
+            f"Thesen-Name: {required['thesis']}",
+            f"Horizont: {required['horizon']}",
+            f"Belege: {required['evidence']}",
+            f"Gegenbelege: {required['counter_evidence']}",
+            f"Alternative: {required['alternative']}",
+            f"Bestätigungstrigger: {required['confirm_triggers']}",
+            f"Invalidierungstrigger: {required['invalidate_triggers']}",
+            f"Konfidenz: {required['confidence']}",
+            f"Datenstichtag: {required['data_cutoff']}",
+            f"Aktualisiert: {required['updated_at']}",
+        ]
+        for label, field in (
+            ("Ereignisabhängigkeiten", "event_dependencies"),
+            ("Assetklassen", "asset_classes"),
+            ("Verknüpfte Kandidaten", "candidates"),
+        ):
+            value = values(item.get(field))
+            if value:
+                lines.append(f"{label}: {value}")
+        replaced_by = scalar(item.get("replaced_by"))
+        if replaced_by:
+            lines.append(f"Ersetzt durch: {replaced_by}")
+        rendered.append("\n".join(lines))
+
+    new_body = "\n\n".join(rendered) + "\n\n" + body[fence.start():]
+    return text[:section.start(1)] + new_body + text[section.end(1):]
+
+
 def normalize_market_first_report_structure(report: str) -> str:
     """Add explicit labels only when the report already contains the supporting evidence.
 
@@ -891,6 +1075,7 @@ def normalize_market_first_report_structure(report: str) -> str:
     reclassifies or discards a candidate record.
     """
     text = _collapse_exact_thesis_identity_echoes(str(report or ""))
+    text = _normalize_canonical_macro_phase_block(text)
 
     # Gemini sometimes emits the canonical block title as a bold paragraph
     # (**MAKROPHASE**) instead of a Markdown heading. Canonicalize only this
@@ -912,6 +1097,7 @@ def normalize_market_first_report_structure(report: str) -> str:
     except (ValueError, TypeError, AttributeError):
         structured_theses = []
     if isinstance(structured_theses, list):
+        text = _render_structured_thesis_records(text, structured_theses)
         thesis_section = re.search(
             r"(?ims)^[ \t]*(?:#{1,6}\s*)?2\s*[·.]\s*Thesen-Update[^\r\n]*\r?\n"
             r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?3\s*[·.]\s*Ereignisradar\b)",
@@ -1259,14 +1445,26 @@ def validate_macro_phase_block(section: str) -> list[str]:
         if not values[label] or is_placeholder_value(values[label]):
             errors.append(f"MAKROPHASE: Feld '{label}' fehlt oder enthält nur einen Platzhalter")
 
-    # Numerical TIPS claims require the exact FRED real-yield series and its observation date.
-    # No arbitrary freshness threshold is introduced here.
+    # Numerical TIPS claims require exact FRED DFII10 provenance and a
+    # maximum age of seven calendar days relative to the report's live cutoff.
+    cutoff_match = re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", text
+    ) or re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Marktregime-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", text
+    )
+    cutoff_date = None
+    if cutoff_match:
+        try:
+            cutoff_date = date.fromisoformat(cutoff_match.group(1))
+        except ValueError:
+            cutoff_date = None
     for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
         evidence_text = values[label]
         tips_claim_pattern = re.compile(
             r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
             r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
             r"TIPS[- ]Realrendite\s*10Y)"
+            r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
             r"\s*(?:bei|von|:|=)\s*[+-]?\d+(?:[.,]\d+)?\s*%"
         )
         tips_claims = list(tips_claim_pattern.finditer(evidence_text))
@@ -1281,6 +1479,21 @@ def validate_macro_phase_block(section: str) -> list[str]:
             if not annotation:
                 errors.append(
                     f"MAKROPHASE: numerischer TIPS-Beleg in '{label}' benötigt unmittelbar angehängte Quelle FRED DFII10 und Datenstand"
+                )
+                continue
+            observed = next((value for value in annotation.groups() if value), None)
+            if not cutoff_date or not observed:
+                errors.append(
+                    f"MAKROPHASE: 7-Tage-Frische des TIPS-Belegs in '{label}' ist ohne Daten-Cutoff nicht prüfbar"
+                )
+                continue
+            try:
+                age_days = (cutoff_date - date.fromisoformat(observed)).days
+            except ValueError:
+                age_days = 999999
+            if age_days < 0 or age_days > 7:
+                errors.append(
+                    f"MAKROPHASE: TIPS-Beleg in '{label}' ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff"
                 )
     if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
@@ -1854,7 +2067,7 @@ def save_thesis_register(payload: dict[str, Any], path: str | Path) -> None:
 
 
 # --- Deterministic data package and lifecycle helpers (specification v1.0) ---
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 import hashlib
 import time
 
@@ -1900,12 +2113,27 @@ def build_validated_data_manifest(input_files: dict[str, str | Path],
             "valid": not errors}
 
 def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
-    """Compare thesis IDs/status/versions and flag invalid lifecycle transitions."""
+    """Compare substantive thesis content and preserve inactive history.
+
+    Runtime timestamps/data cutoffs do not create a new thesis version. The
+    persistence layer computes the exact next version after strict validation,
+    so a changed record may still carry the previous version before that single
+    atomic write; any larger or regressive version jump remains invalid.
+    Archived identities are permanent history and must not be re-emitted or
+    reactivated under the same ID.
+    """
     old_list = previous.get("theses", []) if isinstance(previous, dict) else []
     new_list = current.get("theses", []) if isinstance(current, dict) else []
     old = {t.get("thesis_id"): t for t in old_list if isinstance(t, dict) and t.get("thesis_id")}
     new = {t.get("thesis_id"): t for t in new_list if isinstance(t, dict) and t.get("thesis_id")}
-    changes = {"new": [], "updated": [], "removed": [], "errors": []}
+    changes = {"new": [], "updated": [], "removed": [], "archived_preserved": [], "errors": []}
+    content_fields = (
+        "thesis", "expected_movement", "horizon", "time_horizon", "alternative",
+        "evidence", "counter_evidence", "confidence", "confirm_triggers",
+        "invalidate_triggers", "event_dependencies", "asset_classes",
+        "candidates", "status", "replaced_by", "metric_snapshot",
+    )
+    terminal_statuses = {"ARCHIVIERT", "INVALIDIERT", "ERSETZT"}
     for tid, thesis in new.items():
         if tid not in old:
             changes["new"].append(tid)
@@ -1915,16 +2143,42 @@ def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
                 changes["errors"].append(f"Neue These {tid} muss mit Version 1 beginnen")
             continue
         before = old[tid]
-        changed = any(before.get(k) != thesis.get(k) for k in thesis if k != "version")
+        if before.get("active", True) is False or str(before.get("status", "")).upper() in terminal_statuses:
+            changes["errors"].append(
+                f"Archivierte These {tid} darf nicht reaktiviert werden; Wiederkehr benötigt eine neue thesis_id"
+            )
+            continue
+        # Only fields actually supplied by the current record participate.
+        # update_register retains an omitted metric_snapshot from the baseline.
+        changed = any(
+            before.get(field) != thesis.get(field)
+            for field in content_fields if field in thesis
+        )
+        old_version = before.get("version", 0)
+        current_version = thesis.get("version")
         if changed:
             changes["updated"].append(tid)
-            if not isinstance(thesis.get("version"), int) or thesis.get("version") != before.get("version", 0) + 1:
-                changes["errors"].append(f"These {tid}: Änderung muss Version exakt um 1 erhöhen")
-        elif thesis.get("version") != before.get("version"):
+            if (
+                type(old_version) is not int or type(current_version) is not int
+                or current_version not in {old_version, old_version + 1}
+            ):
+                changes["errors"].append(
+                    f"These {tid}: Inhaltsänderung erfordert nach Persistierung exakt Version {old_version + 1}"
+                )
+        elif current_version != old_version:
             changes["errors"].append(f"These {tid}: Version geändert, obwohl Inhalte gleich sind")
-    changes["removed"] = sorted(set(old) - set(new))
-    for tid in changes["removed"]:
-        changes["errors"].append(f"These {tid} wurde entfernt; Status INVALIDIERT/ERSETZT und Historie erforderlich")
+    for tid, thesis in old.items():
+        if tid in new:
+            continue
+        if thesis.get("active", True) is False or str(thesis.get("status", "")).upper() in terminal_statuses:
+            changes["archived_preserved"].append(tid)
+            continue
+        changes["removed"].append(tid)
+        changes["errors"].append(
+            f"Aktive These {tid} fehlt im aktuellen JSON; sie muss unter derselben thesis_id fortgeführt werden"
+        )
+    changes["removed"].sort()
+    changes["archived_preserved"].sort()
     # ERSETZT must name the successor explicitly.
     for thesis in new_list:
         if isinstance(thesis, dict) and thesis.get("status") == "ERSETZT":
@@ -1932,6 +2186,7 @@ def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
             if not isinstance(successor, str) or not successor.strip():
                 changes["errors"].append(f"These {thesis.get('thesis_id')}: ERSETZT benötigt replaced_by")
     return changes
+
 
 def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     """Build the required thesis JSON from explicit report fields when Gemini omits it.

@@ -3171,8 +3171,13 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 errors.append(f"M-04: Vergleichsfenster {window} fehlt im Assetklassenvergleich.")
         if not re.search(r"(?i)(?:gemeinsamer\s+)?Datenstichtag\s*[:=]", rotation):
             errors.append("M-04: gemeinsamer Datenstichtag des Relative-Stärke-Vergleichs fehlt.")
-        for concept in ("Gewinner", "Verlierer", "Divergenz"):
-            if not re.search(rf"(?i){concept}", rotation):
+        rotation_concepts = {
+            "Gewinner": r"(?:Gewinner|Spitzenreiter)",
+            "Verlierer": r"(?:Verlierer|Nachzügler|Nachzuegler)",
+            "Divergenz": r"Divergenz",
+        }
+        for concept, aliases in rotation_concepts.items():
+            if not re.search(rf"(?i){aliases}", rotation):
                 errors.append(f"M-04: {concept} im vergleichbaren Rotationsbild nicht ausgewiesen.")
         group_aliases = {
             "Regionen": {"regionen", "region"},

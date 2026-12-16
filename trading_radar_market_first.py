@@ -1411,6 +1411,40 @@ def _xnys_reference_session_dates(current_session, lookbacks=(5, 10)):
     }
 
 
+def _rank_sector_rs_results(sector_rs_results, *, limit=3):
+    """Return up to three positive winners and negative laggards, deterministically ranked.
+
+    Positive 3M relative strength is required for the winner group and negative
+    3M relative strength for the laggard group. Groups are never padded with
+    zero/contrary observations. Exact numeric ties use the ticker as a stable
+    alphabetical fallback.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit muss eine positive ganze Zahl sein")
+    values = []
+    for raw_symbol, raw_values in (sector_rs_results or {}).items():
+        if not isinstance(raw_values, (tuple, list)) or len(raw_values) < 2:
+            continue
+        try:
+            value = float(raw_values[1])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(value):
+            continue
+        symbol = str(raw_symbol).strip().upper()
+        if symbol:
+            values.append((symbol, value))
+    winners = sorted(
+        ((symbol, value) for symbol, value in values if value > 0),
+        key=lambda item: (-item[1], item[0]),
+    )[:limit]
+    losers = sorted(
+        ((symbol, value) for symbol, value in values if value < 0),
+        key=lambda item: (item[1], item[0]),
+    )[:limit]
+    return winners, losers
+
+
 def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=None) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix."""
     import pandas as pd
@@ -2293,18 +2327,47 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         matrix_lines.extend(f"- {row}" for row in row_text)
 
     if sector_rs_results:
-        ranked = sorted(sector_rs_results.items(), key=lambda item: item[1][1])
+        winners, losers = _rank_sector_rs_results(sector_rs_results, limit=3)
+
         def display_matrix_symbol(symbol):
             label = SECTOR_ETF_LABELS.get(symbol)
             return f"{label} ({symbol})" if label else symbol
+
+        finite_values = []
+        for values in sector_rs_results.values():
+            if not isinstance(values, (tuple, list)) or len(values) < 2:
+                continue
+            try:
+                numeric_value = float(values[1])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(numeric_value):
+                finite_values.append(numeric_value)
+        if finite_values:
+            winner_text = (
+                ", ".join(
+                    f"{display_matrix_symbol(sym)} ({value:+.2f}% 3M-RS)"
+                    for sym, value in winners
+                )
+                if winners else "KEINE (keine positive 3M-RS)"
+            )
+            loser_text = (
+                ", ".join(
+                    f"{display_matrix_symbol(sym)} ({value:+.2f}% 3M-RS)"
+                    for sym, value in losers
+                )
+                if losers else "KEINE (keine negative 3M-RS)"
+            )
+            divergence_text = (
+                f"{max(finite_values)-min(finite_values):.2f} Prozentpunkte (3M-RS-Spannweite)"
+            )
+        else:
+            winner_text = loser_text = "NICHT VERFÜGBAR (Datenlücke)"
+            divergence_text = "NICHT VERFÜGBAR (Datenlücke)"
         matrix_lines.extend([
-            "Sektor-RS-Gewinner: " + ", ".join(
-                f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M-RS)" for sym, v in ranked[-3:]
-            ),
-            "Sektor-RS-Verlierer: " + ", ".join(
-                f"{display_matrix_symbol(sym)} ({v[1]:+.2f}% 3M-RS)" for sym, v in ranked[:3]
-            ),
-            f"Sektor-RS-Divergenz: {max(v[1] for v in sector_rs_results.values())-min(v[1] for v in sector_rs_results.values()):.2f} Prozentpunkte (3M-RS-Spannweite)",
+            "Sektor-RS-Gewinner: " + winner_text,
+            "Sektor-RS-Verlierer: " + loser_text,
+            "Sektor-RS-Divergenz: " + divergence_text,
         ])
     else:
         matrix_lines.extend([
