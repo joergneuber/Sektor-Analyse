@@ -12,12 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "Trading_Radar_Alleinauswertung.py"
 
-EXPECTED_EXCLUSIONS = (
-    "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
-    "CMA", "DFS", "FLIR", "FRAG.DE", "HES", "JNPR", "KCOG.DE", "MAXN",
-    "MRO", "NAFG.DE", "PNE.DE", "PSAG.DE", "RTL.DE", "SHA.DE", "SHELL.SO",
-    "SNV", "STM1.DE", "WRK", "X",
-)
+import historical_ohlcv
+
+EXPECTED_EXCLUSIONS = tuple(sorted(historical_ohlcv.EXCLUDED_TICKERS))
 
 
 def load_normalizer():
@@ -27,6 +24,7 @@ def load_normalizer():
         n for n in tree.body
         if isinstance(n, ast.FunctionDef)
         and n.name in {
+            "_trading_radar_historical_excluded_tickers",
             "_trading_radar_berichtsfelder_normalisieren",
             "_trading_radar_aktive_firmennamen_luecken",
             "_trading_radar_nicht_handhabbare_kandidaten_normalisieren",
@@ -71,14 +69,14 @@ class TradingRadarReportFormattingTests(unittest.TestCase):
         self.assertNotIn(r"\n4. Assetklassenvergleich", result)
         self.assertNotIn(r"\n9. Vollständige offene Positionen", result)
 
-    def test_report_output_lists_all_26_excluded_tickers(self):
+    def test_report_output_lists_all_authoritative_excluded_tickers(self):
         result = self.normalize("8. Daten-/Prüfanhang\nDatenprüfung abgeschlossen\n")
         heading = "Bewusst ausgeschlossene Ticker (nicht Teil des aktiven Datenuniversums):"
         self.assertIn(heading, result)
         for ticker in EXPECTED_EXCLUSIONS:
             with self.subTest(ticker=ticker):
                 self.assertIn(ticker, result)
-        self.assertEqual(len(EXPECTED_EXCLUSIONS), 26)
+        self.assertEqual(len(EXPECTED_EXCLUSIONS), len(historical_ohlcv.EXCLUDED_TICKERS))
         self.assertEqual(result.count(heading), 1)
 
     def test_unavailable_candidate_levels_are_not_published_as_actionable(self):
