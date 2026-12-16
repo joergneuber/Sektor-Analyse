@@ -3852,3 +3852,128 @@ def test_m02_replaces_stale_parenthesized_dxy_observation_with_current_live_valu
     assert "DXY (UUP): 105.51" in invalid_risk_line
     invalid_gate_findings = validate_report(invalid_result)
     assert any("unzulässigen Ticker/Proxy UUP" in finding for finding in invalid_gate_findings), invalid_gate_findings
+
+
+def test_sector_rs_ranking_requires_sign_and_does_not_pad_groups():
+    from trading_radar_market_first import _rank_sector_rs_results
+
+    results = {
+        "XLP": (1.0, 15.97),
+        "XLV": (1.0, 15.71),
+        "XLY": (1.0, 13.02),
+        "XLU": (1.0, 11.32),
+        "XLF": (1.0, 2.61),
+        "XLE": (1.0, -3.67),
+        "XLK": (1.0, -9.58),
+    }
+
+    winners, losers = _rank_sector_rs_results(results, limit=3)
+
+    assert winners == [("XLP", 15.97), ("XLV", 15.71), ("XLY", 13.02)]
+    assert losers == [("XLK", -9.58), ("XLE", -3.67)]
+    assert "XLF" not in {ticker for ticker, _ in losers}
+
+
+def test_sector_rs_ranking_uses_numeric_order_then_ticker_for_exact_ties():
+    from trading_radar_market_first import _rank_sector_rs_results
+
+    winners, losers = _rank_sector_rs_results(
+        {
+            "XLV": (None, 5.0),
+            "XLB": (None, 5.0),
+            "XLC": (None, 3.0),
+            "XLF": (None, -2.0),
+            "XLE": (None, -2.0),
+            "XLK": (None, -5.0),
+            "XLI": (None, 0.0),
+        },
+        limit=3,
+    )
+
+    assert winners == [("XLB", 5.0), ("XLV", 5.0), ("XLC", 3.0)]
+    assert losers == [("XLK", -5.0), ("XLE", -2.0), ("XLF", -2.0)]
+
+
+def test_sector_rs_ranking_excludes_zero_and_non_finite_values():
+    from trading_radar_market_first import _rank_sector_rs_results
+
+    winners, losers = _rank_sector_rs_results(
+        {"XLB": (None, 0.0), "XLE": (None, float("nan")), "XLK": (None, -1.0)}
+    )
+
+    assert winners == []
+    assert losers == [("XLK", -1.0)]
+
+
+def test_macro_phase_normalizer_fails_closed_and_keeps_stagflation_as_overlay():
+    from trading_radar_neuauswertung import (
+        _normalize_canonical_macro_phase_block, validate_macro_phase_block,
+    )
+
+    invalid = """### MAKROPHASE
+Status: ÜBERGANG
+Phase: Mittlerer Zyklus
+Sonderzustand: Name nicht aufgelöst (KEINER)
+Übergang nach: Spätzyklus/Inflation
+Kurzbegründung: Keine eindeutige Zuordnung aus den vorliegenden Indikatoren.
+Stützende Evidenz: PMI und Inflationsdaten mit Zeitraum und Quelle.
+Gegenbelege: Widersprüchliche Renditesignale.
+Datenlücken und Revisionen: Keine bekannten Revisionen.
+Makro-Gate: FREIGEGEBEN
+"""
+    normalized = _normalize_canonical_macro_phase_block(invalid)
+    assert "Status: NICHT EINDEUTIG" in normalized
+    assert "Phase: \n" in normalized
+    assert "Sonderzustand: KEINER" in normalized
+    assert "Übergang nach: \n" in normalized
+    assert validate_macro_phase_block(normalized) == []
+
+    canonical = invalid.replace(
+        "Status: ÜBERGANG\nPhase: Mittlerer Zyklus\nSonderzustand: Name nicht aufgelöst (KEINER)\nÜbergang nach: Spätzyklus/Inflation",
+        "Status: EINDEUTIG\nPhase: Erholung\nSonderzustand: STAGFLATION\nÜbergang nach:",
+    )
+    assert _normalize_canonical_macro_phase_block(canonical) == canonical
+
+
+def test_compact_thesis_echo_is_rendered_as_one_canonical_readable_record():
+    from trading_radar_neuauswertung import (
+        _render_structured_thesis_records, validate_thesis_ids_match_report,
+    )
+
+    thesis = {
+        "thesis_id": "makro_zins_infrastruktur_2026",
+        "version": 32,
+        "status": "BESTÄTIGT",
+        "thesis": "Infrastrukturinvestitionen bleiben strukturell gestützt.",
+        "horizon": "6-12 Monate",
+        "evidence": ["ISM Manufacturing PMI 55.4"],
+        "counter_evidence": ["Realzins 10Y TIPS 2.80 %"],
+        "alternative": "Investitionen verlangsamen sich bei steigenden Finanzierungskosten.",
+        "confirm_triggers": ["ISM PMI bleibt über 50"],
+        "invalidate_triggers": ["ISM PMI fällt unter 50"],
+        "confidence": "mittel",
+        "data_cutoff": "2026-12-15T18:57:00+00:00",
+        "updated_at": "2026-12-15T18:57:00+00:00",
+        "event_dependencies": [],
+        "asset_classes": ["Aktien"],
+        "candidates": [],
+    }
+    report = (
+        "2. Thesen-Update\nTHESENKONTINUITÄT\n"
+        "- makro_zins_infrastruktur_2026 | Version 32 | Status BESTÄTIGT\n"
+        "Gegenbelege: Realzins 10Y TIPS 2.80 %\n"
+        "Alternative: Investitionen verlangsamen sich.\n"
+        "Bestätigungstrigger: ISM PMI bleibt über 50\n"
+        "Invalidierungstrigger: ISM PMI fällt unter 50\n"
+        "Thesen-ID, Version und Status je aktualisierter These:\n"
+        "- Thesen-ID: makro_zins_infrastruktur_2026\n"
+        "```json\n" + json.dumps({"data_cutoff": thesis["data_cutoff"], "theses": [thesis]})
+        + "\n```\nTHESENREGISTER-VERGLEICH: NOT_UPDATED\n"
+        "3. Ereignisradar\n"
+    )
+    normalized = _render_structured_thesis_records(report, [thesis])
+    assert normalized.count("Thesis ID: makro_zins_infrastruktur_2026") == 1
+    assert "Thesen-ID, Version und Status je aktualisierter These" not in normalized
+    assert "Gegenbelege: Realzins 10Y TIPS 2.80 %" in normalized
+    assert "Konfidenz: mittel" in normalized
+    assert validate_thesis_ids_match_report(normalized, {"theses": [thesis]}) == []

@@ -1,5 +1,6 @@
 import ast
 import datetime
+import math
 import re
 import unittest
 from pathlib import Path
@@ -18,12 +19,14 @@ def load_correction_helpers():
         "_trading_radar_relative_staerke_matrix_kanonischen_block",
         "_trading_radar_thesenregister_nachweis_text",
         "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
+        "_trading_radar_sp500_delta_live_snapshot_synchronisieren",
+        "_trading_radar_false_rs_entity_expansion_normalisieren",
     }
     nodes = [
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in names
     ]
-    namespace = {"re": re, "datetime": datetime}
+    namespace = {"re": re, "datetime": datetime, "math": math}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(GENERATOR), "exec"), namespace)
     return namespace, {node.name: node for node in nodes}
 
@@ -259,6 +262,51 @@ Thesenstatus.
         self.assertIn("_trading_radar_index_delta_datenstand_synchronisieren", calls)
         self.assertIn("_trading_radar_relative_staerke_matrix_duplikate_bereinigen", calls)
         self.assertIn("_trading_radar_relative_staerke_matrix_kanonischen_block", calls)
+        self.assertIn("_trading_radar_sp500_delta_live_snapshot_synchronisieren", calls)
+        self.assertIn("_trading_radar_false_rs_entity_expansion_normalisieren", calls)
+
+
+
+    def test_sp500_delta_separates_stale_predecessor_value_from_live_snapshot(self):
+        helper = self.helpers["_trading_radar_sp500_delta_live_snapshot_synchronisieren"]
+        executive = (
+            "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+            "3. [UNVERÄNDERT] Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von "
+            "7066.17 bei einer 1M-Performance von -7.26% (Datenstand 2026-12-14).\n"
+            "Stärkste Belege: S&P 500 Index (^GSPC) bei 6984.58.\n"
+        )
+        metrics = {"^GSPC": {"close": 6984.58, "one": -8.01, "three": -9.12}}
+
+        updated = helper(executive, metrics, "2026-12-14")
+
+        assert "[GEÄNDERT]" in updated
+        assert "7066.17" in updated and "-7.26%" in updated
+        assert "6984.58" in updated and "-8.01%" in updated
+        assert "Datenkorrektur, keine neue Handelssitzung" in updated
+        assert helper(updated, metrics, "2026-12-14") == updated
+
+    def test_sp500_delta_is_unchanged_when_snapshot_values_match(self):
+        helper = self.helpers["_trading_radar_sp500_delta_live_snapshot_synchronisieren"]
+        executive = (
+            "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+            "1. [UNVERÄNDERT] Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von "
+            "6984.58 bei einer 1M-Performance von -8.01% (Datenstand 2026-12-14).\n"
+            "Stärkste Belege: Indexdaten.\n"
+        )
+        metrics = {"^GSPC": {"close": 6984.58, "one": -8.01, "three": -9.12}}
+        assert helper(executive, metrics, "2026-12-14") == executive
+
+    def test_false_rs_entity_expansion_is_fixed_without_changing_real_issuer_name(self):
+        helper = self.helpers["_trading_radar_false_rs_entity_expansion_normalisieren"]
+        report = (
+            "3M-Reliance, Inc. (RS) +15.7%; 1M-Reliance, Inc. (RS) -1.2%; "
+            "Verhältnis-Reliance, Inc. (RS).\n"
+            "Reliance, Inc. (RS) is an actual issuer reference.\n"
+        )
+        normalized = helper(report)
+        assert "3M-RS" in normalized and "1M-RS" in normalized
+        assert "Verhältnis-RS" in normalized
+        assert "Reliance, Inc. (RS) is an actual issuer reference." in normalized
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ _NAMES = {
     "_trading_radar_tips_real_yield_provenienz_synchronisieren",
     "_trading_radar_validate_tips_real_yield_against_macro_source",
     "_trading_radar_index_delta_datenstand_synchronisieren",
+    "_trading_radar_sp500_delta_live_snapshot_synchronisieren",
+    "_trading_radar_false_rs_entity_expansion_normalisieren",
 }
 _NODES = []
 for node in _TREE.body:
@@ -307,9 +309,10 @@ def test_tips_provenance_sync_uses_dfii10_and_preserves_predecessor_history():
     sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
     report = (
         "1. Trading-Radar\n"
+        "Datenstand UTC: 2026-12-15T18:57:00+00:00\n"
         "Wichtigste Veränderungen seit dem letzten Bericht:\n"
         "- Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21).\n"
-        "Stärkste Belege: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).\n"
+        "Stärkste Belege: Realzins 10Y TIPS (FRED: DFII10) bei 2.80 % (Datenstand: 2026-10-21, Quelle: US Treasury).\n"
         "Haupthese: Restriktives Umfeld (10Y TIPS bei 2.80 %, Quelle: US Treasury, Datenstand: 2026-10-21).\n"
         "MAKROPHASE\nStützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).\n"
     )
@@ -330,6 +333,7 @@ def test_tips_provenance_sync_uses_dfii10_and_preserves_predecessor_history():
 def test_tips_phase_evidence_is_checked_against_exact_current_macro_observation():
     validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
     report = """1. Trading-Radar
+Datenstand UTC: 2026-12-15T18:57:00+00:00
 ### MAKROPHASE
 Status: EINDEUTIG
 Phase: Hochkonjunktur
@@ -347,6 +351,8 @@ Makro-Gate: FREIGEGEBEN
         "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
     )
     assert validate_tips(report, macro) == []
+    stale_macro = macro.replace("2026-12-10", "2026-12-01")
+    assert any("älter als 7 Kalendertage" in item for item in validate_tips(report, stale_macro))
     wrong_value = report.replace("2.80 %", "2.70 %")
     assert any("weicht von der aktuellen" in item for item in validate_tips(wrong_value, macro))
     wrong_date = report.replace("2026-12-10", "2026-10-21")

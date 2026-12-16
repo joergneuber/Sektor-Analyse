@@ -2489,3 +2489,19 @@ def test_m05_rejects_tampered_inactive_thesis_count_when_present():
     )
     errors = gate.validate_report(text)
     assert any("NACHHER_INAKTIVE_THESEN widerspricht" in error for error in errors), errors
+
+
+def test_m04_accepts_canonical_sector_rotation_spitzenreiter_nachzuegler_labels():
+    text = report_fixture().replace(
+        "Gewinner: NICHT VERFÜGBAR",
+        "Sektor-RS-Spitzenreiter: NICHT VERFÜGBAR",
+        1,
+    ).replace(
+        "Verlierer: NICHT VERFÜGBAR",
+        "Sektor-RS-Nachzügler: NICHT VERFÜGBAR",
+        1,
+    )
+
+    errors = gate.validate_report(text)
+
+    assert not any(item.startswith("M-04:") for item in errors), errors

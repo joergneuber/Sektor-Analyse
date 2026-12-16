@@ -940,3 +940,70 @@ def test_production_prompt_requires_source_bound_snapshot_for_new_theses():
     assert r'\"metric_snapshot\"' in source
     assert "Jede NEU-These benötigt zwingend ein nichtleeres metric_snapshot" in source
     assert "data_cutoff" in source and "ISO-8601-Zeitstempel mit Zeitzone" in source
+
+
+def test_register_comparison_preserves_archived_history_and_ignores_runtime_metadata():
+    from trading_radar_neuauswertung import compare_thesis_registers
+
+    active = payload()["theses"][0]
+    active.update({"version": 32, "updated_at": "2026-12-14T18:00:00+00:00", "data_cutoff": "2026-12-14T18:00:00+00:00"})
+    archived = [
+        {
+            "thesis_id": f"archived-{index:02d}", "version": 2,
+            "status": "ARCHIVIERT", "active": False,
+            "thesis": f"Historische These {index}",
+        }
+        for index in range(36)
+    ]
+    current = dict(active)
+    current["updated_at"] = "2026-12-15T18:57:00+00:00"
+    current["data_cutoff"] = "2026-12-15T18:57:00+00:00"
+
+    result = compare_thesis_registers(
+        {"theses": [active, *archived]},
+        {"theses": [current]},
+    )
+
+    assert result["errors"] == []
+    assert result["updated"] == []
+    assert result["removed"] == []
+    assert result["archived_preserved"] == [f"archived-{index:02d}" for index in range(36)]
+
+
+def test_register_comparison_detects_content_change_but_allows_pending_exact_version_bump():
+    from trading_radar_neuauswertung import compare_thesis_registers
+
+    old = payload()["theses"][0]
+    old.update({"version": 32, "status": "BESTÄTIGT"})
+    changed = dict(old)
+    changed["evidence"] = ["Korrigierte FRED DFII10-Beobachtung 2.80 %"]
+
+    pending = compare_thesis_registers({"theses": [old]}, {"theses": [changed]})
+    assert pending["updated"] == [old["thesis_id"]]
+    assert pending["errors"] == []
+
+    changed["version"] = 33
+    persisted = compare_thesis_registers({"theses": [old]}, {"theses": [changed]})
+    assert persisted["updated"] == [old["thesis_id"]]
+    assert persisted["errors"] == []
+
+
+def test_register_comparison_requires_new_id_when_archived_thesis_reappears():
+    from trading_radar_neuauswertung import compare_thesis_registers
+
+    archived = dict(payload()["theses"][0])
+    archived.update({"status": "ARCHIVIERT", "active": False, "version": 4})
+    reappeared = dict(archived)
+    reappeared.update({"status": "NEU", "active": True, "version": 1})
+
+    result = compare_thesis_registers({"theses": [archived]}, {"theses": [reappeared]})
+    assert any("Wiederkehr benötigt eine neue thesis_id" in error for error in result["errors"]), result
+
+
+def test_register_comparison_rejects_missing_active_thesis():
+    from trading_radar_neuauswertung import compare_thesis_registers
+
+    active = payload()["theses"][0]
+    result = compare_thesis_registers({"theses": [active]}, {"theses": []})
+    assert result["removed"] == [active["thesis_id"]]
+    assert any("muss unter derselben thesis_id fortgeführt werden" in error for error in result["errors"]), result

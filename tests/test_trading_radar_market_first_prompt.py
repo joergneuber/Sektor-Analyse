@@ -665,7 +665,8 @@ Makro-Gate: FREIGEGEBEN
 
 
 def test_numeric_tips_evidence_requires_dfii10_source_and_observation_date():
-    block = """### MAKROPHASE
+    block = """Datenstand UTC: 2026-12-15T18:57:00+00:00
+### MAKROPHASE
 Status: EINDEUTIG
 Phase: Hochkonjunktur
 Sonderzustand: KEINER
@@ -683,6 +684,8 @@ Makro-Gate: FREIGEGEBEN
         "Quelle: FRED DFII10, Datenstand: 2026-12-10",
     )
     assert validate_macro_phase_block(valid) == []
+    stale = valid.replace("Datenstand: 2026-12-10", "Datenstand: 2026-12-01")
+    assert any("älter als 7 Kalendertage" in error for error in validate_macro_phase_block(stale)), validate_macro_phase_block(stale)
     detached = valid.replace(
         "Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)",
         "Realzins 10Y TIPS bei 2.80 %; Quelle: FRED DFII10, Datenstand: 2026-12-10",
