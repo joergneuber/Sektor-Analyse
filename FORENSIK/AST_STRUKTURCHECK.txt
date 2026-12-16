@@ -1,0 +1,58 @@
+AST-/Strukturprüfung gegen den exakten GitHub-Ausgangsstand
+
+Basis: joergneuber/Sektor-Analyse, main HEAD 1bb174ae87fa931fec3b1baba88f14a3c8f42161.
+Die betroffenen GitHub-Dateien sind blob-identisch mit Commit f7ca32acd91521204316cdaac76e2efedc7d9598.
+
+Trading_Radar_Alleinauswertung.py
+- Top-Level-Funktionen neu:
+  _trading_radar_kanonische_us10y_zeile_normalisieren
+  _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren
+  _trading_radar_effr_provenienz_synchronisieren
+  _trading_radar_historical_excluded_tickers
+- Bestehende Top-Level-Funktionen geändert:
+  _trading_radar_sync_current_index_summary_line
+  _trading_radar_validate_current_index_summary_line
+  _trading_radar_name_ticker_normalisieren
+  _trading_radar_berichtsfelder_normalisieren
+  _trading_radar_tips_real_yield_provenienz_synchronisieren
+  _trading_radar_validate_tips_real_yield_against_macro_source
+  _trading_radar_makrophase_us10y_narrative_sperren
+  _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren
+  speichere_ergebnis
+- Innerhalb _trading_radar_name_ticker_normalisieren neu:
+  contextual_non_ticker (lokale/nested helper function; keine neue Top-Level-Funktion).
+- Top-Level-Funktionen/Klassen entfernt: keine.
+- Importänderungen: keine.
+
+trading_radar_neuauswertung.py
+- Bestehende Top-Level-Funktionen geändert:
+  normalize_market_first_report_structure
+  validate_macro_phase_block
+  audit_market_first_content
+- Top-Level-Funktionen/Klassen neu oder entfernt: keine.
+- Importänderungen: keine.
+
+trading_radar_report_gate.py
+- Bestehende Top-Level-Funktion geändert: _validate_m05_m10
+- Top-Level-Funktionen/Klassen neu oder entfernt: keine.
+- Importänderungen: keine.
+
+Kontrollfluss-/Pipelineänderungen:
+- EFFR-Provenienzsynchronisierung wird an beiden bestehenden Treasury-/Makro-Prüfpunkten aufgerufen.
+- Snapshot-Synchronisierungen laufen nach Einfügen und Struktur-Normalisierung des Live-Snapshots.
+- Der Report-Finalitätsprozess behält seine bestehenden Gates; keine Gate-Abschwächung oder Entfernen eines Gates.
+- Die TIPS-/EFFR-Quellenprüfung ist fail-closed, sobald ein numerischer EFFR-Beleg im aktuellen Bericht steht.
+- Ticker-Normalisierung führt vor der generischen Unresolved-Erkennung eine eng begrenzte Kontextprüfung aus. Die Prüfung gilt sowohl für quellbekannte Ticker-Ersetzungen als auch für die Markierung nicht aufgelöster Ticker.
+- BTC/ETH werden zu den im Projekt verwendeten BTC-USD-/ETH-USD-Instrumenten kanonisiert; die vollständigen Symbole werden vom Ticker-Regex als eine Einheit erkannt.
+- Die drei früher duplizierten OHLCV-Ausschlusslisten (Report-Offenlegung, Unresolved-Ticker-Filter, Firmennamen-Qualitätsprüfung) beziehen ihre Werte jetzt aus einem gemeinsamen Helper, der `historical_ohlcv.EXCLUDED_TICKERS` liest.
+
+Ticker-Ausnahmelisten (AST-/Literalprüfung):
+- protected_words: 77 Einträge, keine Duplikate.
+- non_ticker_acronyms: 101 Einträge, keine Duplikate.
+- excluded_tickers: keine lokale Literal-Kopie mehr; 35 Einträge aus `historical_ohlcv.EXCLUDED_TICKERS`.
+- Kontextsensitiv behandelte Dual-use-Symbole: AG, SE, INC, CORP, LLC, DE, DAX, CME, MSCI, ADP, BLS, BIP, RS.
+- Als echte Wertpapier-/Instrumenten-Symbole nicht mehr global ausgenommen: AG, SE, DE, SPY, DAX, VNA, CME, MSCI, RS, ADP, BIP, BLS.
+- BTC und ETH werden in die Projekt-USD-Symbole überführt.
+- Sektor-ETF-Ticker XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY bleiben absichtlich geschützt und werden in technischen Kennzahlen nicht ausgeschrieben.
+
+Unabhängige AST-Parse-Prüfung: PASS für alle geänderten Python-Dateien einschließlich beider Regressionstestdateien.

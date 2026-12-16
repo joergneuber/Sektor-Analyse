@@ -1,0 +1,85 @@
+FORENSISCHER AUDIT – TICKER-AUSNAHMELISTEN
+
+Repository: joergneuber/Sektor-Analyse
+Branch: main
+GitHub HEAD: 1bb174ae87fa931fec3b1baba88f14a3c8f42161
+Code-Basis: f7ca32acd91521204316cdaac76e2efedc7d9598
+Datei: Trading_Radar_Alleinauswertung.py
+Funktion: _trading_radar_name_ticker_normalisieren
+
+1. Die drei tatsächlich vorhandenen Listen
+
+A) protected_words (77 Einträge)
+Zweck: Verhindert, dass Berichtsvokabular und ausdrücklich geschützte Kürzel aus Quelltabellen als Firmen-/Ticker-Namensmapping übernommen werden. Die sektoralen ETF-Kürzel XLB, XLC, XLE, XLF, XLI, XLK, XLP, XLRE, XLU, XLV, XLY bleiben absichtlich enthalten, weil technische Kennzahlen diese Kürzel unverändert benötigen.
+
+B) non_ticker_acronyms (101 Einträge)
+Zweck: Unterdrückt die generische Markierung üblicher Berichtswörter, Indikatoren, Makroabkürzungen und ausdrücklich geschützter Sektor-ETF-Ticker als ungelöste Wertpapiere.
+
+C) excluded_tickers (keine lokale Kopie mehr; 35 Einträge aus der Quelle)
+Zweck: Separater Out-of-Scope-Filter für bekannte Symbole, die bewusst nicht Teil des aktiven Datenuniversums sind. Das ist keine allgemeine Akronym-Liste. Die Funktion bezieht die Liste nun direkt und sortiert aus `historical_ohlcv.EXCLUDED_TICKERS`.
+
+Alle drei Sets haben nach Bereinigung keine doppelten Einträge. Der Eintrag `X` bleibt erhalten, weil er Bestandteil der autoritativen historischen OHLCV-Ausschlussmenge ist, auch wenn der generische Ticker-Regex ein einzelnes `X` nicht als Prosa-Ticker erfasst.
+
+2. Kritische Dual-use-Symbole, die vorher global unterdrückt wurden
+
+Diese Symbole wurden aus den allgemeinen Ausnahmen entfernt:
+- AG – unter anderem NYSE-Ticker First Majestic Silver; zugleich deutsche Rechtsform.
+- SE – NYSE-Ticker Sea Limited; zugleich europäische Rechtsform.
+- DE – NYSE-Ticker Deere & Company; zugleich Ländercode Deutschland.
+- SPY – SPDR S&P 500 ETF Trust.
+- DAX – Global X DAX Germany ETF; zugleich DAX-Indexbezeichnung.
+- VNA – Vonovia-Ticker.
+- CME – CME Group; zugleich Chicago Mercantile Exchange.
+- MSCI – MSCI Inc.; zugleich Indexanbieter/-familie.
+- RS – Reliance, Inc.; zugleich Relative-Strength-Kürzel.
+- ADP – Automatic Data Processing; zugleich ADP-Arbeitsmarktbericht.
+- BIP – Brookfield Infrastructure Partners; zugleich deutsches Bruttoinlandsprodukt.
+- BLS – BLS International Services; zugleich Bureau of Labor Statistics.
+- SP – aus der globalen Ausnahme entfernt; das übliche `S&P 500`-Schreibbild wird durch die Tickergrenzen ohnehin nicht als `SP`-Ticker erfasst.
+- NV/NXP – bleiben aus der vorherigen V2-Korrektur entfernt; die legalen NV-Suffixe und NXP-Firmennamen werden weiterhin über die quellgestützte Namensauflösung geschützt.
+
+Wirkung: Wenn ein solches Symbol in einer strukturierten Eingabe als Ticker mit Firmenname vorkommt, kann es nun quellenbasiert aufgelöst werden. Wenn keine Zuordnung vorliegt und kein eindeutiger Nicht-Ticker-Kontext greift, wird es sichtbar als `Name nicht aufgelöst (TICKER)` markiert statt stillschweigend übergangen.
+
+3. Kontextregeln anstelle globaler Ausnahmen
+
+- AG, SE, INC, CORP, LLC: aus der globalen Ausnahmeliste entfernt; werden als Rechtsform-Suffix nur toleriert, wenn sie nach einem Namensfragment unmittelbar vor einem anderen parenthesisierten Ticker stehen. Ein eigenständiges `AG`/`SE` bleibt tickerprüfbar.
+- DE: wird als Ländercode nur in klaren Formen wie `Deutschland (DE)`, `Germany (DE)` oder `Land: DE` toleriert. Ein eigenständiges `DE` bleibt tickerprüfbar.
+- DAX: wird in klaren Index-/Marktbewegungskontexten toleriert (`DAX Index`, `DAX verliert`, `DAX bei ...`). Ein eigenständiges `DAX` bleibt tickerprüfbar.
+- CME: wird in Exchange-Kontexten (`CME Futures`, `CME Exchange`, `CME Globex`, `CME Clearing`) toleriert. Ein eigenständiges `CME` bleibt tickerprüfbar.
+- MSCI: wird in Indexfamilien-Kontexten (`MSCI World`, `MSCI ACWI`, `MSCI EAFE` usw.) toleriert. Ein eigenständiges `MSCI` bleibt tickerprüfbar.
+- ADP/BLS: werden in eindeutig bezeichneten Employment-/Payroll-/Arbeitsmarkt-/BLS-Release-Kontexten toleriert. Eigenständige Symbole bleiben tickerprüfbar.
+- BIP: wird in klaren makroökonomischen BIP-Sätzen toleriert (`Deutsches BIP-Wachstum`, `BIP wächst`). Ein eigenständiges `BIP` bleibt tickerprüfbar.
+- RS: wird bei `Relative Strength`, `Relative Stärke`, `Sektor-RS` und entsprechenden Verfügbarkeits-/Indikatorformulierungen toleriert. Ein eigenständiges `RS` bleibt tickerprüfbar.
+
+Die Kontextregeln werden vor beiden kritischen Schritten angewandt: vor der Expansion bekannter Ticker und vor der Markierung unbekannter tickerartiger Tokens. Damit wird sowohl das falsche Überschreiben eines Rechtsform-Suffixes durch einen gleichlautenden bekannten Ticker als auch das stille Unterdrücken eines eigenständigen Tickers verhindert.
+
+4. Crypto-Symbole
+
+- `BTC` wird in `Bitcoin USD (BTC-USD)` überführt.
+- `ETH` wird in `Ethereum USD (ETH-USD)` überführt.
+- `BTC-USD` und `ETH-USD` werden im Ticker-Regex als vollständige Symbole erkannt. Kein Teilstring `BTC`/`ETH` darf mehr innerhalb des vollständigen Symbols als ungelöster Ticker markiert werden.
+
+5. Bewusst beibehaltene Sektor-ETF-Ausnahmen
+
+`XLB`, `XLC`, `XLE`, `XLF`, `XLI`, `XLK`, `XLP`, `XLRE`, `XLU`, `XLV`, `XLY` bleiben in protected_words und non_ticker_acronyms. Diese Symbole sind im Trading-Radar eine feste technische Sektorvergleichsreihe. Eine bestehende Regression verlangt, dass beispielsweise `SOWIE XLK 3M` nicht in einen Firmen-/Fondsnamen umgeschrieben wird. Das ist eine bewusste fachliche Ausnahme, kein versehentlich übersehener normaler Einzelticker.
+
+6. Korrigierte dritte Ausschlussmenge
+
+Die bisher drei statischen Kopien enthielten 26 Symbole und waren untereinander nicht identisch. Der Ticker-Resolver enthielt `SHA`, während Report-Offenlegung und Qualitätsfilter `SHA.DE` enthielten. Gegenüber `historical_ohlcv.EXCLUDED_TICKERS` fehlten in allen drei Kopien neun Symbole: `ACT.DE`, `AVB`, `EA`, `EQR`, `KVUE`, `PSKY`, `QRVO`, `WBS`, `WBD`. Die drei Kopien wurden durch `_trading_radar_historical_excluded_tickers()` ersetzt. Der Helper liefert exakt die 35 autoritativen Werte in stabiler Sortierung. Bei Importfehlern liefert er eine leere Menge, sodass kein Symbol stillschweigend ausgeschlossen wird.
+
+7. Verbleibende Wartungsgrenze
+
+Die autoritative `historical_ohlcv.EXCLUDED_TICKERS`-Menge bleibt ein bewusster Out-of-Scope-Filter. Sobald ein Symbol in das aktive Universum aufgenommen wird, muss es dort entfernt werden. Die Report-Offenlegung, Unresolved-Ticker-Prüfung und Firmennamen-Qualitätsprüfung können jetzt nicht mehr auseinanderlaufen.
+
+Autoritative 35 Symbole: `10O.DE`, `1TRA.DE`, `ABB`, `ACT.DE`, `ANSS`, `ARND.DE`, `ASTA.DE`, `AUM.DE`, `AVB`, `CMA`, `DFS`, `EA`, `EQR`, `FLIR`, `FRAG.DE`, `HES`, `JNPR`, `KCOG.DE`, `KVUE`, `MAXN`, `MRO`, `NAFG.DE`, `PNE.DE`, `PSAG.DE`, `PSKY`, `QRVO`, `RTL.DE`, `SHA.DE`, `SHELL.SO`, `SNV`, `STM1.DE`, `WBD`, `WBS`, `WRK`, `X`.
+
+8. Regressionstest-Abdeckung
+
+Die neuen Tests prüfen:
+- 12 dual-use Ticker als eigenständige Tokens werden nicht mehr global unterdrückt.
+- Rechtsform-, Index-, Exchange-, Macro- und Relative-Strength-Kontexte bleiben ohne falsche Unresolved-Markierung.
+- Quellbasierte Auflösung der Dual-use-Symbole einschließlich `AG`/`SE`-Rechtsform-Suffixkollisionen.
+- BTC/ETH werden zu den Projektinstrumenten kanonisiert.
+- Sektor-ETF-Symbole bleiben in technischen Kennzahlen unverändert.
+
+Ergebnis der Freigabeschranke: 11 Replay-/Reparaturtests bestanden; 135 gezielte Radar-Regressionen bestanden (80 Subtests); 78 Run-Evidence-/Report-Gate-Unittests bestanden.
