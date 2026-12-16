@@ -424,9 +424,15 @@ def _trading_radar_index_snapshot_metrics(snapshot):
 
 def _trading_radar_sync_current_index_summary_line(line, metrics):
     """Synchronize only the current Indizes/Marktbreite summary to live metrics."""
-    if not isinstance(line, str) or not re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line):
+    if not isinstance(line, str):
         return line
     tickers = list(metrics)
+    is_canonical_summary = bool(re.search(r"(?i)\bIndizes(?:/|\s+und\s+)Marktbreite\s*:", line))
+    is_complete_index_narrative = bool(tickers) and all(
+        re.search(re.escape(ticker), line, re.I) for ticker in tickers
+    )
+    if not (is_canonical_summary or is_complete_index_narrative):
+        return line
     updated = line
     for ticker, values in metrics.items():
         match = re.search(re.escape(ticker), updated, re.I)
@@ -459,12 +465,12 @@ def _trading_radar_sync_current_index_summary_line(line, metrics):
             values["close"], segment,
         )
         segment = replace_number(
-            r"(\b1M\s+)([+-]?[0-9]+(?:[.,][0-9]+)?)(\s*%)",
+            r"(\b1M\s*:?\s*)([+-]?[0-9]+(?:[.,][0-9]+)?)(\s*%)",
             values["one"], segment,
         )
         three_pattern = (
             r"((?:Gewinner\s*)?\(\s*3M\s*\)\s*|"
-            r"\b3M(?:[- ]Performance)?(?:\s+von)?\s*)"
+            r"\b3M(?:[- ]Performance)?(?:\s+von)?\s*:?\s*)"
             r"([+-]?[0-9]+(?:[.,][0-9]+)?)(\s*%)"
         )
         segment = replace_number(three_pattern, values["three"], segment)
@@ -492,8 +498,8 @@ def _trading_radar_validate_current_index_summary_line(line, metrics):
         segment = line[match.end():segment_end]
         fields = (
             ("Schlussstand", r"\bbei\s+([0-9]+(?:[.,][0-9]+)?)(?=\s+Punkten\b|\s*[,;(]|$)", "close"),
-            ("1M-Performance", r"\b1M\s+([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "one"),
-            ("3M-Performance", r"(?:Gewinner\s*)?\(\s*3M\s*\)\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%|\b3M(?:[- ]Performance)?(?:\s+von)?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "three"),
+            ("1M-Performance", r"\b1M\s*:?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "one"),
+            ("3M-Performance", r"(?:Gewinner\s*)?\(\s*3M\s*\)\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%|\b3M(?:[- ]Performance)?(?:\s+von)?\s*:?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", "three"),
         )
         for label, pattern, key in fields:
             value_match = re.search(pattern, segment, re.I)
@@ -19960,6 +19966,25 @@ def _gemini_report_bereichsstatus(report_text):
 
 
 
+def _trading_radar_historical_excluded_tickers():
+    """Return the canonical historical OHLCV exclusion universe in stable order.
+
+    This is the single source of truth for report disclosure, ticker-resolution
+    exemptions and missing-name quality checks. Import failure returns an empty
+    tuple (fail-closed: no symbol is silently exempted).
+    """
+    try:
+        import historical_ohlcv
+        values = getattr(historical_ohlcv, "EXCLUDED_TICKERS", ())
+    except Exception:
+        return ()
+    return tuple(sorted({
+        str(value).strip().upper()
+        for value in values
+        if str(value).strip()
+    }))
+
+
 def _trading_radar_berichtsfelder_normalisieren(text):
     """Ergaenzt fehlende M-06/M-08-Pflichtfelder explizit, ohne Werte zu erfinden."""
     if not isinstance(text, str) or not text.strip():
@@ -20257,18 +20282,13 @@ def _trading_radar_berichtsfelder_normalisieren(text):
         + match.group("header"),
         text,
     )
-    # Keep the unchanged historical_ohlcv exclusion universe visible in the
-    # report so intentionally excluded tickers are not misreported as active
-    # universe/company-name resolution failures.
-    excluded_tickers = (
-        "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
-        "CMA", "DFS", "FLIR", "FRAG.DE", "HES", "JNPR", "KCOG.DE", "MAXN",
-        "MRO", "NAFG.DE", "PNE.DE", "PSAG.DE", "RTL.DE", "SHA.DE", "SHELL.SO",
-        "SNV", "STM1.DE", "WRK", "X",
-    )
+    # Keep the authoritative historical_ohlcv exclusion universe visible in
+    # the report. Never maintain a second, drifting ticker list here.
+    exclusion_source = globals().get("_trading_radar_historical_excluded_tickers")
+    excluded_tickers = exclusion_source() if callable(exclusion_source) else ()
     exclusion_heading = "Bewusst ausgeschlossene Ticker (nicht Teil des aktiven Datenuniversums):"
     exclusion_line = exclusion_heading + " " + ", ".join(excluded_tickers)
-    if exclusion_heading not in text:
+    if excluded_tickers and exclusion_heading not in text:
         section9 = re.search(r"(?m)^[ \t]*(?:#{1,6}[ \t]*)?9[.][ \t]+Vollständige offene Positionen", text)
         if section9:
             insert_at = section9.start()
@@ -21248,6 +21268,202 @@ def _trading_radar_false_rs_entity_expansion_normalisieren(text):
     return text
 
 
+def _trading_radar_kanonische_us10y_zeile_normalisieren(text):
+    """Keep one US-10Y label and one source identity in the canonical rate row."""
+    if not isinstance(text, str) or not text:
+        return text
+    pattern = re.compile(r"(?im)^([ \t]*Zinsen/Renditen[ \t]*:[^\r\n]*)$")
+
+    def clean(match):
+        line = match.group(1)
+        line = re.sub(
+            r"(?i)\s*\(\s*US 10Y Treasury Yield\s*\(\^TNX\)\s*\)",
+            "", line,
+        )
+        line = re.sub(
+            r"(?i)Quelle\s*:\s*Yahoo Finance\s*\(\s*US 10Y Treasury Yield\s*\(\^TNX\)\s*\)",
+            "Quelle: Yahoo Finance (^TNX)", line,
+        )
+        line = re.sub(
+            r"(?i)Quelle\s*:\s*Yahoo Finance(?!\s*\(\s*\^TNX\s*\))",
+            "Quelle: Yahoo Finance (^TNX)", line,
+        )
+        return line
+
+    return pattern.sub(clean, text, count=1)
+
+
+def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
+    """Synchronize current VIX, DXY and TLT prose to the embedded live snapshot.
+
+    Only the current executive summary and the TLT evidence sentence in section 4
+    are touched. The predecessor-delta block and dated historical observations
+    elsewhere in the report remain unchanged.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    sections = _trading_radar_report_sections(text)
+    executive = sections.get(1, "")
+    asset = sections.get(4, "")
+    if not executive:
+        return text
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", executive,
+    )
+    if not snapshot_match:
+        return text
+    snapshot = snapshot_match.group(1)
+
+    def read_value(pattern):
+        match = re.search(pattern, snapshot, re.I | re.M)
+        return match.group(1).strip() if match else None
+
+    vix = read_value(r"^\s*-\s*Volatilität\s+VIX\s*:\s*([+-]?\d+(?:[.,]\d+)?)")
+    dxy = read_value(r"^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\)\s*:\s*([+-]?\d+(?:[.,]\d+)?)")
+    tlt = read_value(r"^\s*-\s*Anleihe-ETF\s+TLT\s+1M\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*%")
+    breadth_10s = re.search(
+        r"(?i)10S aktuell\s+(?P<current>\d+/\d+)\s*\((?P<current_pct>\d+(?:[.,]\d+)?)%\)"
+        r"\s*vs\.\s*Referenz\s+(?P<reference>\d+/\d+)\s*\((?P<reference_pct>\d+(?:[.,]\d+)?)%\)"
+        r"\s*;\s*Δ\s*(?P<delta>[+-]?\d+/\d+)\s*\((?P<delta_pct>[+-]?\d+(?:[.,]\d+)?)\s*Prozentpunkte",
+        snapshot,
+    )
+    breadth_date_match = re.search(
+        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})", snapshot
+    )
+    breadth_date = breadth_date_match.group(1) if breadth_date_match else None
+    date_match = re.search(
+        r"(?im)^\s*-\s*Volatilität\s+VIX[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    ) or re.search(
+        r"(?im)^\s*-\s*Dollar-Proxy\s+DXY[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    cutoff = date_match.group(1) if date_match else None
+    if not any((vix, dxy, tlt)):
+        return text
+
+    history_start = re.search(
+        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", executive
+    )
+    if history_start:
+        tail = executive[history_start.end():]
+        boundary = re.search(r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", tail)
+        if boundary:
+            split_at = history_start.end() + boundary.start()
+            before, protected, after = executive[:history_start.start()], executive[history_start.start():split_at], executive[split_at:]
+        else:
+            before, protected, after = executive, "", ""
+    else:
+        before, protected, after = executive, "", ""
+
+    def update_current(fragment):
+        lines = []
+        for original in fragment.splitlines(keepends=True):
+            ending = "\r\n" if original.endswith("\r\n") else "\n" if original.endswith("\n") else ""
+            line = original[:-len(ending)] if ending else original
+            if vix:
+                vix_match = re.search(
+                    r"(?i)(Cboe Volatility Index\s*\(\^VIX\)[^\r\n]*?\b(?:bei|mit)\s*)"
+                    r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten)", line,
+                )
+                if vix_match:
+                    line = line[:vix_match.start(2)] + vix + line[vix_match.end(2):]
+                    point_end = vix_match.end(3) + (len(vix) - len(vix_match.group(2)))
+                    if cutoff:
+                        suffix = line[point_end:]
+                        annotation_prefix = re.match(r"(?i)(\s*)\(Quelle:\s*Yahoo Finance", suffix)
+                        if annotation_prefix:
+                            open_pos = annotation_prefix.end(1)
+                            depth = 0
+                            close_pos = None
+                            for pos in range(open_pos, len(suffix)):
+                                if suffix[pos] == "(":
+                                    depth += 1
+                                elif suffix[pos] == ")":
+                                    depth -= 1
+                                    if depth == 0:
+                                        close_pos = pos + 1
+                                        break
+                            if close_pos is not None:
+                                suffix = suffix[:open_pos] + f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix[close_pos:]
+                        else:
+                            suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
+                        line = line[:point_end] + suffix
+            if dxy:
+                dxy_match = re.search(
+                    r"(?i)(US-Dollar-Index\s*\(DX-Y\.NYB\)\s*bei\s*)"
+                    r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten\s+notiert)", line,
+                )
+                if dxy_match:
+                    line = line[:dxy_match.start(2)] + dxy + line[dxy_match.end(2):]
+                    point_end = dxy_match.end(3) + (len(dxy) - len(dxy_match.group(2)))
+                    suffix = line[point_end:]
+                    if cutoff and not re.search(r"(?i)Quelle:\s*Yahoo Finance\s*\(DX-Y\.NYB\)", suffix[:250]):
+                        suffix = f" (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {cutoff})" + suffix
+                    line = line[:point_end] + suffix
+            if breadth_10s and re.search(r"(?i)vor\s+10\s+Sitzungen", line):
+                current_num, current_den = breadth_10s.group("current").split("/")
+                line = re.sub(
+                    r"(?i)Lediglich\s+\d+\s+von\s+\d+\s+Sektoren\s*\(\d+(?:[.,]\d+)?%\)",
+                    f"Lediglich {current_num} von {current_den} Sektoren ({breadth_10s.group('current_pct')}%)",
+                    line, count=1,
+                )
+                delta_pct = float(breadth_10s.group("delta_pct").replace(",", "."))
+                if delta_pct > 0:
+                    delta_phrase = f"einen Anstieg um {delta_pct:.1f} Prozentpunkte"
+                elif delta_pct < 0:
+                    delta_phrase = f"einen Rückgang um {abs(delta_pct):.1f} Prozentpunkte"
+                else:
+                    delta_phrase = "keine Veränderung (0.0 Prozentpunkte)"
+                line = re.sub(
+                    r"(?i)Referenzwert von\s+\d+/\d+\s*\([^)]*\)\s*vor\s+10\s+Sitzungen\s+"
+                    r"(?:einen\s+(?:Rückgang|Anstieg)\s+um\s+[+-]?\d+(?:[.,]\d+)?\s+Prozentpunkte|"
+                    r"keine\s+Veränderung(?:\s*\([^)]*\))?)",
+                    lambda _m: (
+                        f"Referenzwert von {breadth_10s.group('reference')} "
+                        f"({breadth_10s.group('reference_pct')}%) vor 10 Sitzungen {delta_phrase}"
+                    ),
+                    line, count=1,
+                )
+                if breadth_date:
+                    line = re.sub(
+                        r"(?i)(Datenstichtag\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda m: m.group(1) + breadth_date, line, count=1,
+                    )
+            if tlt and re.search(r"(?i)iShares 20\+ Year Treasury Bond ETF\s*\(TLT\)", line):
+                line = re.sub(
+                    r"(?i)(Der Anleihe-ETF\s+iShares 20\+ Year Treasury Bond ETF\s*\(TLT\)\s+"
+                    r"verzeichnete auf Monatssicht\s+(?:eine Gegenbewegung von\s*)?)"
+                    r"[+-]?\d+(?:[.,]\d+)?\s*%",
+                    lambda m: m.group(1) + tlt + "%" + (f" (Quelle: Yahoo Finance, Datenstichtag: {cutoff})" if cutoff else ""),
+                    line, count=1,
+                )
+            lines.append(line + ending)
+        return "".join(lines)
+
+    executive = update_current(before) + protected + update_current(after)
+    if asset and tlt:
+        asset = re.sub(
+            r"(?im)^([ \t]*\*Gegenargumente:\*[ \t]*)Leichte Erholung bei US-Anleihen[^\r\n]*$",
+            lambda m: m.group(1) + "Leichte Erholung bei US-Anleihen: iShares 20+ Year Treasury Bond ETF (TLT) mit "
+            + tlt + "% 1M" + (f" (Quelle: Yahoo Finance, Datenstichtag: {cutoff})" if cutoff else "") + ".",
+            asset,
+            count=1,
+        )
+
+    matches = list(_SECTION_RE.finditer(text))
+    replacements = {1: executive, 4: asset}
+    for index in range(len(matches) - 1, -1, -1):
+        number = int(matches[index].group("number"))
+        if number not in replacements:
+            continue
+        start = matches[index].end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        text = text[:start] + replacements[number] + text[end:]
+    return text
+
+
 def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     """Synchronize current executive prose with the deterministic live snapshot/matrix.
 
@@ -21333,12 +21549,28 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     if index_match or index_metrics:
         updated = []
         in_current_summary = False
+        in_predecessor_delta = False
         for original in executive.splitlines(keepends=True):
             content = original.rstrip("\r\n")
             ending = original[len(content):]
-            if re.match(r"(?i)^\s*Stärkste Belege\s*:", content):
+            if re.match(r"(?i)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", content):
+                in_predecessor_delta = True
+            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", content):
                 in_current_summary = True
+                in_predecessor_delta = False
+            if matrix_cutoff_match and not in_predecessor_delta and re.search(r"(?i)SMA50|50-Tage-Durchschnitt", content):
+                content = re.sub(
+                    r"(?i)(Datenstichtag|Stichtag)\s*:\s*2026-12-14\b",
+                    lambda match: match.group(1) + ": " + matrix_cutoff_match.group(1),
+                    content,
+                )
             if in_current_summary:
+                if matrix_cutoff_match and all(re.search(re.escape(ticker), content, re.I) for ticker in index_metrics):
+                    content = re.sub(
+                        r"(?i)(Schlusskurse\s+)20\d{2}-\d{2}-\d{2}",
+                        lambda match: match.group(1) + matrix_cutoff_match.group(1),
+                        content,
+                    )
                 content = _trading_radar_sync_current_index_summary_line(content, index_metrics)
                 if index_match and re.search(r"(?i)S&P 500 Index\s*\(\^GSPC\)", content):
                     content = re.sub(
@@ -21359,7 +21591,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
 
     # Sector-relative-strength prose is synchronized only after the current
     # evidence section begins; predecessor delta/history is deliberately kept.
-    executive_start = re.search(r"(?im)^\s*Stärkste Belege\s*:", executive)
+    executive_start = re.search(
+        r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", executive
+    )
     if executive_start:
         current_lines = executive[executive_start.start():].splitlines(keepends=True)
         updated_lines = []
@@ -21810,15 +22044,15 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     text = re.sub(r"(?ms)^```[^\r\n]*\r?\n.*?^```[ \t]*$", _protect_fenced_block, text)
 
     protected_words = {
-        "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN",
+        "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN", "SMA50",
         "BESTÄTIGTE", "SETUPS", "WATCHLIST", "KANDIDATEN", "VERWORFENE",
         "VERWERFEN", "INVALIDIERT", "HANDELBAR", "PRÜFEN", "EREIGNIS",
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
         "DX-Y.NYB",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
-        "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR",
-        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
-        "PCE", "PMI", "ISM", "ADP", "DXY", "VIX", "TIPS", "NFCI", "FX",
+        "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR", "KEINER",
+        "FOMC", "FOMC_DECISION", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
+        "PCE", "PMI", "ISM", "DXY", "VIX", "TIPS", "NFCI", "FX",
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         # German prose headings/instructions are not security identifiers.
@@ -21839,6 +22073,64 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "^VIX": "CBOE Volatility Index",
         "^TNX": "US 10Y Treasury Yield",
     }
+    corporate_suffix_tokens = {"AG", "SE", "INC", "CORP", "LLC"}
+
+    def contextual_non_ticker(token, match, source_line):
+        """Suppress dual-use tokens only in a narrow, recognizable prose context."""
+        before = source_line[:match.start()]
+        after = source_line[match.end():]
+        upper = token.upper()
+        if upper in corporate_suffix_tokens:
+            pair = re.match(r"\s*[,.]?\s*\(\s*([A-Z0-9.^=-]{1,20})\s*\)", after)
+            if pair and pair.group(1).upper() != upper and re.search(r"[A-Za-zÄÖÜäöüß]{2}", before):
+                return True
+        if upper == "DE":
+            if re.search(r"(?i)\b(?:Deutschland|Germany)\s*$", before) and re.match(r"\s*\)", after):
+                return True
+            if re.search(r"(?i)\b(?:Land|Country|Staat)\s*[:=]\s*$", before):
+                return True
+        if upper == "DAX" and re.match(
+            r"(?i)\s+(?:Index|Indexstand|Punkte|Performance|Futures?|notiert|liegt|steigt|sinkt|"
+            r"verliert|gewinnt|fällt|faellt|rutscht|schließt|schliesst|schloss|bei|über|ueber|unter|heute|gestern)\b",
+            after,
+        ):
+            return True
+        if upper == "CME" and re.match(
+            r"(?i)\s+(?:Futures?|Exchange|Globex|Clearing)\b", after
+        ):
+            return True
+        if upper == "MSCI" and (
+            re.match(
+                r"(?i)[\s-]+(?:World|ACWI|EAFE|Emerging\s+Markets|Frontier\s+Markets|"
+                r"Europe|USA|Japan|China|India|Pacific|World\s+ex\s+USA|"
+                r"World\s+Small\s+Cap|World\s+Quality|New\s+Energy|All\s+Country)(?:\b|$)",
+                after,
+            )
+            or re.match(r"(?i)\s+(?:sind\s+Kontextbegriffe|ist\s+ein\s+Kontextbegriff)\b", after)
+        ):
+            return True
+        if upper == "ADP" and re.match(
+            r"(?i)\s+(?:Employment|Payrolls?|Jobs|National\s+Employment|Report|Daten|Arbeitsmarkt|Beschäftigungsdaten)\b",
+            after,
+        ):
+            return True
+        if upper == "BLS" and (
+            re.match(r"(?i)\s+(?:Report|Release|Daten|Data|Arbeitsmarkt|Employment|Statistics|Veröffentlichung|reported|released)\b", after)
+            or re.search(r"(?i)Bureau\s+of\s+Labor\s+Statistics\s*$", before)
+        ):
+            return True
+        if upper == "BIP" and (
+            re.search(r"(?i)\b(?:deutsches?|Bruttoinlandsprodukt)\s*$", before)
+            or re.match(r"(?i)\s+(?:Wachstum|Rückgang|Daten|Jahresrate|Quartalsrate|wächst|waechst|sinkt|steigt|schrumpft)\b", after)
+        ):
+            return True
+        if upper == "RS" and (
+            re.search(r"(?i)\b(?:Relative\s+Strength|Relative\s+Stärke|Sektor)[- ]$", before)
+            or re.match(r"(?i)\s+(?:Linie|Rating|Indikator|nicht\s+verfügbar|nicht\s+verfuegbar)\b", after)
+        ):
+            return True
+        return False
+
     # Resolve symbols from the actual structured inputs supplied to this run.
     import csv as _csv
     source_names_by_ticker = {}
@@ -21917,6 +22209,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "underperformance gegenüber dem", "name nicht aufgelöst",
         "starke sektor-reliance", "aktien/etfs", "gold futures",
         "stärkste sektoren", "staerkste sektoren",
+        "relative stärke defensiver sektoren gegenüber dem spdr s&p 500 etf trust",
         "anleihe-etf us-anleihen",
     }
     for match in re.finditer(
@@ -21985,7 +22278,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     legacy_non_ticker_tokens = (
         "OAS|ODER|UND|SOWIE|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|"
         "HTTP|UTC|LIVE_VERIFIZIERT|NICHT_FINAL|JOLTS|ID|RS|MACD|EMA|VORHER|USA|KEIN|"
-        "ETC|AUS|DER|DELTA|LISTE|ANLEITUNG|NEUE|FOMC_DECISION|BLS|DE|VPI"
+        "ETC|AUS|DER|DELTA|LISTE|ANLEITUNG|NEUE|FOMC_DECISION|BLS|DE|VPI|SMA50"
     )
     text = re.sub(
         rf"(?i)Name nicht aufgelöst \(({legacy_non_ticker_tokens})\)",
@@ -22043,40 +22336,35 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     # Unicode-aware boundaries are essential: ASCII-only boundaries treated
     # the suffix GBAR in the German word VERFÜGBAR as a standalone ticker.
     tickerish = re.compile(
-        r"(?<![\w])(?:DX-Y\.NYB|\^[A-Z0-9][A-Z0-9._=/-]{1,20}|"
+        r"(?<![\w])(?:BTC-USD|ETH-USD|DX-Y\.NYB|\^[A-Z0-9][A-Z0-9._=/-]{1,20}|"
         r"[A-Z][A-Z0-9]{1,15}_[A-Z0-9_]{1,20}|"
         r"[A-Z0-9]{1,12}\.[A-Z]{1,3}|"
         r"[A-Z]{2,6}(?:\.[A-Z]{1,3})?)(?![\w.=^/])",
         flags=re.UNICODE,
     )
     non_ticker_acronyms = {
-        "FOMC", "FOMC_DECISION", "BLS", "DE", "JOLTS", "MSCI", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
+        "FOMC", "FOMC_DECISION", "JOLTS", "USD", "EUR", "SMA", "OHLCV", "ETF", "ETFS",
         "DXY", "DX-Y.NYB",
         "TP1", "TP2", "CRV", "API", "CSV", "JSON", "SHA", "SHA256",
-        "REAL", "LIVE", "TAB", "LONG", "SHORT", "AG", "SE", "INC",
-        "CORP", "LLC", "NASDAQ", "SP", "US", "EU", "UK", "WTI", "BTC",
-        "ETH", "SPY", "VNA", "DAX", "EUR", "YTD", "WKN", "OS",
-        "NICHT", "VERF", "VERFÜGBAR", "KEINE", "CME", "UCITS", "SPDR",
-        "CRUDE", "OIL", "INDEX", "FUTURES", "FUTURE", "USD", "TIPS",
+        "REAL", "LIVE", "TAB", "LONG", "SHORT", "NASDAQ", "US", "EU", "UK", "WTI",
+        "YTD", "WKN", "OS",
+        "NICHT", "VERF", "VERFÜGBAR", "KEINE", "UCITS", "SPDR",
+        "CRUDE", "OIL", "INDEX", "FUTURES", "FUTURE", "TIPS",
         "SYSTEM", "FINAL", "PASS", "FAIL", "WORLD", "MARKET", "SOURCE",
         "NEU", "BESTAETIGT", "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT",
         "UNKLAR", "OFFICIAL", "FX", "NFCI",
-        # Macro/economic abbreviations are not security tickers.
-        "BIP", "GDP", "NFP", "CPI", "PCE", "PMI", "ISM", "ADP",
+        # Macro/economic abbreviations that are not dual-use listed symbols.
+        "GDP", "NFP", "CPI", "PCE", "PMI", "ISM",
         "VPI",
         "FRED", "KGV", "OPEC", "JETZT", "AUF", "TRIGGER", "WARTEN",
         "OAS", "ODER", "UND", "SOWIE", "XLB", "XLC", "XLE", "XLF", "XLI",
         "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "ID", "RS", "MACD", "EMA", "VORHER", "USA", "KEIN",
+        "ID", "MACD", "EMA", "VORHER", "USA", "KEIN",
         # German prose headings and fund-type abbreviations are not tickers.
         "ETC", "AUS", "DER", "DELTA", "LISTE", "ANLEITUNG",
     }
-    excluded_tickers = {
-        "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
-        "CMA", "DFS", "FLIR", "FRAG.DE", "HES", "JNPR", "KCOG.DE", "MAXN",
-        "MRO", "NAFG.DE", "PNE.DE", "PSAG.DE", "RTL.DE", "SHA", "SHELL.SO",
-        "SNV", "STM1.DE", "WRK", "X",
-    }
+    exclusion_source = globals().get("_trading_radar_historical_excluded_tickers")
+    excluded_tickers = set(exclusion_source() if callable(exclusion_source) else ())
 
     def normalize_prose_line(line):
         # Abschnitts-/Markdown-Ueberschriften sind Struktur und niemals
@@ -22113,6 +22401,10 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         )
         for paired_pattern, paired_display in paired_aliases:
             line = re.sub(paired_pattern, paired_display, line, flags=re.IGNORECASE)
+        # Bare BTC/ETH are common crypto symbols. Canonicalize them to the
+        # project's USD instruments instead of globally exempting them.
+        line = re.sub(r"(?<![\w(])BTC(?![\w./=-])", "Bitcoin USD (BTC-USD)", line, flags=re.I)
+        line = re.sub(r"(?<![\w(])ETH(?![\w./=-])", "Ethereum USD (ETH-USD)", line, flags=re.I)
 
         # First normalize known symbols. Use boundaries and avoid duplicating an
         # already complete Name (TICKER) pair.
@@ -22125,8 +22417,15 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
             )
             def replace_known(match):
                 start_pos, end_pos = match.span()
-                before = line[max(0, start_pos - 120):start_pos]
+                if contextual_non_ticker(ticker, match, line):
+                    return match.group(0)
+                before = line[max(0, start_pos - 160):start_pos]
                 after = line[end_pos:end_pos + 2]
+                # Do not expand a source-backed ticker inside an already
+                # malformed issuer pair awaiting the legal-suffix repair below.
+                if name.casefold().endswith(" nv"):
+                    if re.search(r"(?i)Name nicht aufgelöst\s*\(\s*NV\s*\)\s*$", before) and after.startswith(")"):
+                        return match.group(0)
                 # A short ticker can also be a legal company-name suffix
                 # (notably SE, AG, SA or NV). Do not expand it when the
                 # preceding words form the suffix of another source-backed
@@ -22238,7 +22537,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
             lambda m: m.group(1).upper(), line,
         )
         line = re.sub(
-            r"(?i)Name nicht aufgelöst \((ID|RS|MACD|EMA|VORHER|USA|KEIN)\)",
+            r"(?i)Name nicht aufgelöst \((ID|RS|MACD|EMA|VORHER|USA|KEINER|KEIN)\)",
             lambda m: m.group(1).upper(), line,
         )
         # F-01: ticker-like symbols that remain unresolved are made explicit.
@@ -22246,6 +22545,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         def mark_unresolved(match):
             token = match.group(0)
             if token in name_by_ticker or token in protected_words or token in non_ticker_acronyms or token in excluded_tickers:
+                return token
+            if contextual_non_ticker(token, match, line):
                 return token
             # Existing parenthesized ticker pairs are already resolved, even
             # when the company name itself contains a nested legal suffix.
@@ -22267,6 +22568,47 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         for ticker, names in source_names_by_ticker.items()
         if len(names) == 1
     }
+    # The generic ticker resolver can misclassify the legal suffix "NV" as
+    # an unresolved ticker inside the canonical issuer name. Restore it only
+    # when the source inventory proves the exact issuer/ticker association.
+    for ticker, canonical_name in unambiguous_source_names.items():
+        canonical_name = str(canonical_name).strip()
+        if canonical_name.casefold().endswith(" nv"):
+            base_name = canonical_name[:-3].rstrip()
+            # Repair an earlier false ticker extraction from an uppercase first
+            # word (e.g. NXP in NXP Semiconductors) only when this source row
+            # proves the complete canonical issuer name for the paired ticker.
+            parts = base_name.split(maxsplit=1)
+            if len(parts) == 2 and parts[0].isupper() and len(parts[0]) >= 2:
+                false_prefix = re.compile(
+                    r"(?i)Name nicht aufgelöst\s*\(\s*" + re.escape(parts[0])
+                    + r"\s*\)\s+" + re.escape(parts[1])
+                )
+                normalized = false_prefix.sub(base_name, normalized)
+            malformed = re.compile(
+                r"(?i)\b" + re.escape(base_name)
+                + r"\s+Name nicht aufgelöst\s*\(\s*NV\s*\)\s*"
+                + r"\(\s*" + re.escape(str(ticker)) + r"\s*\)"
+                + r"\)?"
+            )
+            normalized = malformed.sub(f"{canonical_name} ({ticker})", normalized)
+    uup_name = unambiguous_source_names.get("UUP")
+    if uup_name and "us dollar index bullish fund" in str(uup_name).casefold():
+        malformed_uup = re.compile(
+            r"(?i)US-10-Jahres-Rendite\s*\(.*?\bUUP\b.*?"
+            r"(?P<performance>[+-]?\d+(?:[.,]\d+)?\s*%\s*3M-Performance)"
+        )
+        normalized = malformed_uup.sub(
+            lambda match: f"US-Dollar-Proxy: {str(uup_name).strip()} (UUP) {match.group('performance')}",
+            normalized,
+        )
+        nested_uup = re.compile(
+            r"(?i)Invesco\s+Name nicht aufgelöst\s*\(DB\)\s+"
+            r"US Dollar Index Bullish Fund\s*\(\s*"
+            r"(?:Invesco\s+DB\s+US Dollar Index Bullish Fund\s*)?"
+            r"\(?\s*UUP\s*\)?\s*\)"
+        )
+        normalized = nested_uup.sub(f"{str(uup_name).strip()} (UUP))", normalized)
     _TRADING_RADAR_NAME_TICKER_FINDINGS = (
         _trading_radar_name_ticker_kombinations_findings(
             normalized, unambiguous_source_names
@@ -23117,9 +23459,9 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
         tail = text[history_start.end():]
         boundaries = [
             match.start() for pattern in (
-                r"(?im)^\s*Stärkste Belege\s*:",
-                r"(?im)^\s*Stärkste Gegenbelege\s*:",
-                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Stärkste Gegenbelege(?:\*\*|__)?\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Wichtigste Gegenbelege(?:\*\*|__)?\s*:",
                 r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
             )
             for match in [re.search(pattern, tail)] if match
@@ -23160,9 +23502,9 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
         tail = report_text[history_start.end():]
         boundaries = [
             match.start() for pattern in (
-                r"(?im)^\s*Stärkste Belege\s*:",
-                r"(?im)^\s*Stärkste Gegenbelege\s*:",
-                r"(?im)^\s*Wichtigste Gegenbelege\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Stärkste Gegenbelege(?:\*\*|__)?\s*:",
+                r"(?im)^\s*(?:\*\*|__)?Wichtigste Gegenbelege(?:\*\*|__)?\s*:",
                 r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
             )
             for match in [re.search(pattern, tail)] if match
@@ -23180,8 +23522,6 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
         r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     )
     claims = list(tips_claim.finditer(current_text))
-    if not claims:
-        return []
 
     cutoff_match = re.search(
         r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", report_text
@@ -23240,9 +23580,9 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
             errors.append("Bericht: numerischer TIPS-Beleg ist nicht parsebar.")
             continue
         annotation_match = re.match(
-            r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+            r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
             r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
-            r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+            r",\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
             r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
             current_text[match.end():],
         )
@@ -23255,8 +23595,132 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
                 "Bericht: numerischer TIPS-Beleg weicht von der aktuellen FRED-DFII10-Beobachtung ab "
                 f"(erwartet {source_value:.2f} %, Datenstand {source_date.isoformat()})."
             )
+
+    # EFFR is validated against the same REAL macro-source record used by the
+    # synchronizer. Freshness alone is insufficient: value and date must match.
+    effr_claim = re.compile(
+        r"(?i)(?:Leitzins\s*\(\s*)?Fed Funds Effective Rate\)?\s+bei\s*"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+    )
+    effr_claims = list(effr_claim.finditer(current_text))
+    if effr_claims:
+        source_line = next((line.strip() for line in str(makro_text or "").splitlines()
+                            if re.match(r"(?i)^\s*Fed Funds Effective Rate\s*:", line)), None)
+        effr_value = effr_date = None
+        if source_line:
+            value_match = re.match(
+                r"(?i)^Fed Funds Effective Rate\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*%?\s*\|",
+                source_line,
+            )
+            date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
+            status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
+            provider_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
+            if value_match and date_match and status_match and provider_match:
+                try:
+                    candidate_value = float(value_match.group(1).replace(",", "."))
+                    candidate_date = datetime.date.fromisoformat(date_match.group(1))
+                except (TypeError, ValueError, OverflowError):
+                    candidate_value = candidate_date = None
+                if (
+                    candidate_value is not None and math.isfinite(candidate_value)
+                    and 0.0 <= candidate_value <= 30.0
+                    and status_match.group(1).strip().upper() == "REAL"
+                    and "stlouisfed.org/fred/series/observations" in provider_match.group(1).casefold()
+                ):
+                    effr_value, effr_date = candidate_value, candidate_date
+        if effr_value is None or effr_date is None:
+            errors.append(
+                "Bericht: numerischer Fed-Funds-Beleg kann nicht gegen eine plausible REAL-FRED-DFF-Quelle geprüft werden."
+            )
+        elif report_cutoff is None:
+            errors.append("Bericht: 7-Tage-Frische der FRED-DFF-Beobachtung ist ohne Daten-Cutoff nicht prüfbar.")
+        else:
+            age_days = (report_cutoff - effr_date).days
+            if age_days < 0 or age_days > 7:
+                errors.append(
+                    "Bericht: FRED-DFF-Beobachtung ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff "
+                    f"(Datenstand {effr_date.isoformat()}, Cutoff {report_cutoff.isoformat()})."
+                )
+        for claim in effr_claims:
+            if effr_value is None or effr_date is None:
+                continue
+            try:
+                displayed_value = float(claim.group("value").replace(",", "."))
+            except (TypeError, ValueError, OverflowError):
+                errors.append("Bericht: numerischer Fed-Funds-Beleg ist nicht parsebar.")
+                continue
+            annotation = re.match(
+                r"(?i)\s*\(Quelle:\s*FRED\s+DFF,\s*Datenstand:\s*"
+                r"(20\d{2}-\d{2}-\d{2})\s*\)",
+                current_text[claim.end():],
+            )
+            observed_date = annotation.group(1) if annotation else None
+            if abs(displayed_value - effr_value) > 0.005 or observed_date != effr_date.isoformat():
+                errors.append(
+                    "Bericht: numerischer Fed-Funds-Beleg weicht von der aktuellen FRED-DFF-Beobachtung ab "
+                    f"(erwartet {effr_value:.2f} %, Datenstand {effr_date.isoformat()})."
+                )
+
     return errors
 
+
+
+def _trading_radar_effr_provenienz_synchronisieren(text, makro_text=""):
+    """Bind current EFFR prose to the exact REAL observation in Makro_Briefing."""
+    if not isinstance(text, str) or not text or not isinstance(makro_text, str) or not makro_text:
+        return text
+    source_line = next((line.strip() for line in makro_text.splitlines()
+                        if re.match(r"(?i)^\s*Fed Funds Effective Rate\s*:", line)), None)
+    if not source_line:
+        return text
+    value_match = re.match(
+        r"(?i)^Fed Funds Effective Rate\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*%?\s*\|", source_line
+    )
+    date_match = re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", source_line)
+    status_match = re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", source_line)
+    source_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
+    if not (value_match and date_match and status_match and source_match):
+        return text
+    if status_match.group(1).strip().upper() != "REAL":
+        return text
+    if "stlouisfed.org/fred/series/observations" not in source_match.group(1).casefold():
+        return text
+    try:
+        value = float(value_match.group(1).replace(",", "."))
+        observed = datetime.date.fromisoformat(date_match.group(1))
+    except (TypeError, ValueError, OverflowError):
+        return text
+    # Reject malformed or implausible source values even when STATUS=REAL.
+    if not math.isfinite(value) or not 0.0 <= value <= 30.0:
+        return text
+    claim = re.compile(
+        r"(?i)(?P<prefix>(?:Leitzins\s*\(\s*)?Fed Funds Effective Rate\)?\s+bei\s+)"
+        r"[+-]?\d+(?:[.,]\d+)?\s*%"
+        r"(?:\s*\(Quelle:\s*(?:Federal Reserve|FRED(?:\s+DFF)?)[^)]*\))?"
+    )
+    history_start = re.search(
+        r"(?im)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", text
+    )
+    if history_start:
+        tail = text[history_start.end():]
+        boundaries = [m.start() for pattern in (
+            r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:",
+            r"(?im)^\s*(?:\*\*|__)?Stärkste Gegenbelege(?:\*\*|__)?\s*:",
+            r"(?im)^\s*(?:\*\*|__)?Wichtigste Gegenbelege(?:\*\*|__)?\s*:",
+            r"(?im)^\s*(?:#{1,6}\s*)?2\s*[.)·]\s*Thesen-Update\b",
+        ) for m in [re.search(pattern, tail)] if m]
+        protected_end = history_start.end() + min(boundaries) if boundaries else len(text)
+        before = text[:history_start.start()]
+        protected = text[history_start.start():protected_end]
+        after = text[protected_end:]
+    else:
+        before, protected, after = text, "", ""
+    def replace(fragment):
+        return claim.sub(
+            lambda match: match.group("prefix") + f"{value:.2f} % (Quelle: FRED DFF, Datenstand: {observed.isoformat()})",
+            fragment,
+        )
+    return replace(before) + protected + replace(after)
 
 
 def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedateien=None):
@@ -25350,9 +25814,38 @@ def _trading_radar_makrophase_us10y_narrative_sperren(text):
         r"[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)(?!\w)"
     )
     cleaned = us10y_numeric.sub("erhöhte Nominalrendite", macro_block)
-    if cleaned == macro_block and macro_block == original_macro_block:
-        return text
-    updated_section = section_text[:macro.end()] + cleaned + section_text[macro_end:]
+    updated_section = (
+        section_text[:macro.end()] + cleaned + section_text[macro_end:]
+        if cleaned != macro_block or macro_block != original_macro_block
+        else section_text
+    )
+    # Outside the canonical Zinsen/Renditen field, a numeric ^TNX/US-10Y
+    # narrative observation is a duplicate competing value. Keep the prose but
+    # direct readers to the fully source-stamped canonical observation.
+    narrative_lines = []
+    in_snapshot = False
+    for original in updated_section.splitlines(keepends=True):
+        ending = "\r\n" if original.endswith("\r\n") else "\n" if original.endswith("\n") else ""
+        content = original[:-len(ending)] if ending else original
+        if "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START" in content:
+            in_snapshot = True
+        if (
+            not in_snapshot
+            and not re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*|__)?Zinsen/Renditen(?:\*\*|__)?\s*:", content)
+            and re.search(r"(?i)Die Rendite der 10-jährigen US-Staatsanleihen", content)
+            and re.search(r"(?i)verharrt bei\s*[+-]?\d+(?:[.,]\d+)?\s*%", content)
+        ):
+            content = re.sub(
+                r"(?i)Die Rendite der 10-jährigen US-Staatsanleihen.*?verharrt bei\s*[+-]?\d+(?:[.,]\d+)?\s*%"
+                r"\s*\(Quelle: Yahoo Finance,[^)]*\)",
+                "Die Rendite der 10-jährigen US-Staatsanleihen wird in der kanonischen Zinsen/Renditen-Zeile ausgewiesen",
+                content,
+                count=1,
+            )
+        narrative_lines.append(content + ending)
+        if "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END" in content:
+            in_snapshot = False
+    updated_section = "".join(narrative_lines)
     return text[:section.start()] + updated_section + text[section_end:]
 
 
@@ -25623,12 +26116,7 @@ def speichere_ergebnis(text, eingabedateien=None):
             # Diese Ausschlussmenge muss mit historical_ohlcv.EXCLUDED_TICKERS
             # uebereinstimmen; ausgeschlossene Symbole sind kein aktiver
             # Firmennamen-Aufloesungsfehler.
-            excluded_tickers_for_quality = (
-                "10O.DE", "1TRA.DE", "ABB", "ANSS", "ARND.DE", "ASTA.DE", "AUM.DE",
-                "CMA", "DFS", "FLIR", "FRAG.DE", "HES", "JNPR", "KCOG.DE", "MAXN",
-                "MRO", "NAFG.DE", "PNE.DE", "PSAG.DE", "RTL.DE", "SHA.DE", "SHELL.SO",
-                "SNV", "STM1.DE", "WRK", "X",
-            )
+            excluded_tickers_for_quality = _trading_radar_historical_excluded_tickers()
             missing_names = _trading_radar_aktive_firmennamen_luecken(
                 name_cache, excluded_tickers_for_quality
             )
@@ -25788,6 +26276,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 text, makro_text, eingabedateien
             )
             text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
+            text = _trading_radar_effr_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
         except (OSError, ValueError, TypeError) as treasury_exc:
@@ -25801,7 +26290,9 @@ def speichere_ergebnis(text, eingabedateien=None):
             text, market_snapshot_findings = append_live_market_snapshot(text)
             validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
             text = normalize_market_first_report_structure(text)
+            text = _trading_radar_kanonische_us10y_zeile_normalisieren(text)
             text = _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
+            text = _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text)
             text = _trading_radar_unprovenanzierte_treasury_narrative_sperren(text)
         except Exception as snapshot_exc:
             validation_errors.append(
@@ -25930,6 +26421,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 text, makro_text, eingabedateien
             )
             text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
+            text = _trading_radar_effr_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
             text = _trading_radar_makrophase_us10y_narrative_sperren(text)
             print(

@@ -1076,6 +1076,46 @@ def normalize_market_first_report_structure(report: str) -> str:
     """
     text = _collapse_exact_thesis_identity_echoes(str(report or ""))
     text = _normalize_canonical_macro_phase_block(text)
+    # Remove only the duplicated comparative fragment seen in generated
+    # market-breadth prose; the underlying numerator/denominator and date stay.
+    text = re.sub(
+        r"(?i)\büber\s+ihrem\s+notieren\s+über\s+ihrem\b",
+        "notieren über ihrem", text,
+    )
+    text = re.sub(
+        r"(?i)(\d+(?:[.,]\d+)?%)\s+über\s+notieren\s+über\s+ihrem\b",
+        r"\1 der Sektor-ETFs notieren über ihrem", text,
+    )
+    text = re.sub(
+        r"(?i)(\b\d+\s*/\s*\d+\s+ETFs)\s+über\s+notieren\s+über\s+ihrem\b",
+        r"\1 notieren über ihrem", text,
+    )
+    text = re.sub(
+        r"(?i)\büber\s+notieren\s+über\s+ihrem\b",
+        "notieren über ihrem", text,
+    )
+    # A non-canonical extra-rates line occasionally receives the entire main
+    # thesis instead of rate observations. Drop that malformed duplicate only;
+    # the canonical Zinsen/Renditen field immediately above remains untouched.
+    text = re.sub(
+        r"(?im)^[ \t]*Weitere Zins- und Renditeindikatoren[ \t]*:[ \t]*"
+        r"(?:\*\*|__)?(?:Hauptthese|Hauptaussage|Haupthese)\b[^\r\n]*(?:\r?\n|$)",
+        "", text,
+    )
+    # If the Marketregime field is populated with a bolded copy of the main
+    # thesis, replace it with the first sentence of the report's own regime
+    # diagnosis; no new classification or market data is inferred.
+    regime_sentence = re.search(
+        r"(?ims)^####[ \t]+Gesamtmarkt[ \t]*&[ \t]*Regime-Diagnose[ \t]*\r?\n"
+        r"(?P<sentence>[^\r\n.!?]+[.!?])", text,
+    )
+    if regime_sentence:
+        text = re.sub(
+            r"(?im)^([ \t]*Marktregime[ \t]*:[ \t]*)\*\*?[ \t]*Ein expansiver Einkaufsmanagerindex[^\r\n]*$",
+            lambda match: match.group(1) + regime_sentence.group("sentence").strip(),
+            text,
+            count=1,
+        )
 
     # Gemini sometimes emits the canonical block title as a bold paragraph
     # (**MAKROPHASE**) instead of a Markdown heading. Canonicalize only this
@@ -1470,9 +1510,9 @@ def validate_macro_phase_block(section: str) -> list[str]:
         tips_claims = list(tips_claim_pattern.finditer(evidence_text))
         for claim in tips_claims:
             annotation = re.match(
-                r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+                r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
                 r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
-                r",\s*Quelle\s*:\s*FRED\s+DFII10\s*,\s*"
+                r",\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
                 r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
                 evidence_text[claim.end():],
             )
@@ -1494,6 +1534,35 @@ def validate_macro_phase_block(section: str) -> list[str]:
             if age_days < 0 or age_days > 7:
                 errors.append(
                     f"MAKROPHASE: TIPS-Beleg in '{label}' ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff"
+                )
+        effr_claims = list(re.finditer(
+            r"(?i)(?:Leitzins\s*\(\s*)?Fed Funds Effective Rate\)?\s+bei\s*"
+            r"[+-]?\d+(?:[.,]\d+)?\s*%", evidence_text
+        ))
+        for claim in effr_claims:
+            annotation = re.match(
+                r"(?i)\s*\(Quelle:\s*FRED\s+DFF,\s*Datenstand:\s*"
+                r"(20\d{2}-\d{2}-\d{2})\s*\)",
+                evidence_text[claim.end():],
+            )
+            if not annotation:
+                errors.append(
+                    f"MAKROPHASE: numerischer Fed-Funds-Beleg in '{label}' benötigt unmittelbar Quelle FRED DFF und Datenstand"
+                )
+                continue
+            observed = annotation.group(1)
+            if not cutoff_date:
+                errors.append(
+                    f"MAKROPHASE: 7-Tage-Frische des Fed-Funds-Belegs in '{label}' ist ohne Daten-Cutoff nicht prüfbar"
+                )
+                continue
+            try:
+                age_days = (cutoff_date - date.fromisoformat(observed)).days
+            except ValueError:
+                age_days = 999999
+            if age_days < 0 or age_days > 7:
+                errors.append(
+                    f"MAKROPHASE: Fed-Funds-Beleg in '{label}' ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff"
                 )
     if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
@@ -1548,12 +1617,33 @@ def audit_market_first_content(report: str) -> list[str]:
         # explicitly limited to M-05 thesis fields; M-09 keeps its prior rules.
         match = re.search(
             rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
-            rf"(?:{label_pattern})(?:\*\*|__|\*)?[ \t]*[:=][ \t]*([^\r\n]+)",
+            rf"(?:{label_pattern})(?:\*\*|__|\*)?[ \t]*[:=][ \t]*([^\r\n]*)",
             block,
         )
         if not match:
             return False
         value = match.group(1).strip().strip("*` ")
+        # Gemini sometimes places the value on the next non-empty line. Accept
+        # that layout only until another recognized field label begins.
+        if not value:
+            next_field = re.compile(
+                r"(?i)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
+                r"(?:Thesen-ID|These-ID|Thesis-ID|Status|These|Horizont|"
+                r"Gegenbelege|Gegenbeleg|Alternative(?:szenario)?|"
+                r"Bestätigungstrigger|Bestaetigungstrigger|Invalidierungstrigger|"
+                r"Belege|Datenstichtag|Aktualisiert|Ereignisabhängigkeiten|"
+                r"Assetklassen|Verknüpfte Kandidaten|Trigger|Gegenargumente?|"
+                r"Regel-/Datenstatus|Statusgruppe|Asset/Ticker|Ticker|Asset)"
+                r"(?:\*\*|__|\*)?[ \t]*[:=]"
+            )
+            for line in block[match.end():].splitlines():
+                candidate = line.strip().strip("*` ")
+                if not candidate:
+                    continue
+                if next_field.match(line):
+                    break
+                value = candidate
+                break
         if shared_placeholders:
             return bool(value) and not is_placeholder_value(value)
         return bool(value) and not re.fullmatch(

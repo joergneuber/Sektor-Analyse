@@ -3192,7 +3192,7 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
         category_heading = re.compile(
             r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?"
             r"(Regionen|Region|Indizes|Index|Sektoren|Sektor|Anlageklassen|Assetklassen)"
-            r"(?:\*\*)?\s*(?:\([^()\r\n]*\)\s*)?[:：]\s*(.*)$"
+            r"(?:\*\*)?\s*(?:\([^\r\n]*\)\s*)?[:：]\s*(.*)$"
         )
         headings = []
         for line_no, line in enumerate(rotation.splitlines()):
