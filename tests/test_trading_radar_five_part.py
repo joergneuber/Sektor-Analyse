@@ -341,6 +341,9 @@ def test_fallback_prompt_and_public_section_contract_are_synchronized():
     assert "letzten zehn tatsächlichen Handelstagen" in fallback.REPORT_WRITING_SPEC
     assert "numerischen oder erfundenen Wahrscheinlichkeiten" in fallback.REPORT_WRITING_SPEC
     assert "Chancen außerhalb des Portfolios müssen sichtbar bleiben" in fallback.REPORT_WRITING_SPEC
+    assert "nachfolgende fünfteilige" in fallback.FALLBACK_INSTRUCTION
+    assert "dürfen die fünf Hauptabschnitte nicht" in fallback.FALLBACK_INSTRUCTION
+    assert "hat Vorrang vor älteren" in fallback.REPORT_WRITING_SPEC
 
 
 def test_closed_position_duplicate_detection_uses_trade_row_identity():
