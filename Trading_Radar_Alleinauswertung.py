@@ -25905,7 +25905,24 @@ def speichere_ergebnis(text, eingabedateien=None):
     global _TRADING_RADAR_FINALITY_FINDINGS
     _TRADING_RADAR_FINALITY_FINDINGS = []
     heute = datetime.date.today().isoformat()
+    # Preserve every canonical chapter heading supplied by the report. Later
+    # deterministic rewrites may replace section bodies, but must never erase
+    # the user's/report's original chapter structure.
+    original_chapter_headings = []
     if isinstance(text, str):
+        canonical_heading_titles = {
+            "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
+            "4. Assetklassenvergleich", "5. Technische Kandidaten",
+            "6. Portfolio & Risiko", "7. MSCI-Vergleich",
+            "8. Daten-/Prüfanhang", "8.1 Unterkapitel", "9. Risikohinweise",
+            "10.5 Geschlossene Positionen (Quelle: Tab 2 / Geschlossene Positionen)",
+            "11. Methodische Hinweise",
+            "9. Vollständige offene Positionen (Quelle: Offene Positionen+Check.csv)",
+        }
+        for original_line in text.splitlines():
+            normalized_line = re.sub(r"^[ \t]*#{1,6}[ \t]*", "", original_line).strip()
+            if normalized_line in canonical_heading_titles:
+                original_chapter_headings.append(original_line.strip())
         text = _trading_radar_mscivergleich_ueberschrift_normalisieren(text)
     if globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE"):
         text = _trading_radar_benchmark_live_bericht_einsetzen(text, eingabedateien)
@@ -26560,6 +26577,37 @@ def speichere_ergebnis(text, eingabedateien=None):
                 text, vorheriger_vorbericht_text
             )
         )
+
+        # Restore original canonical headings if any text-only cleanup removed
+        # one. This is a structure-preservation repair only: it never invents
+        # section content and does not change any validation/finality rule.
+        if original_chapter_headings:
+            final_lines = text.splitlines()
+            def _chapter_key(line):
+                return re.sub(r"^[ \t]*#{1,6}[ \t]*", "", line).strip()
+            for heading_index, original_heading in enumerate(original_chapter_headings):
+                if original_heading in final_lines:
+                    continue
+                original_key = _chapter_key(original_heading)
+                equivalent_index = next(
+                    (idx for idx, line in enumerate(final_lines)
+                     if _chapter_key(line) == original_key),
+                    None,
+                )
+                if equivalent_index is not None:
+                    final_lines[equivalent_index] = original_heading
+                    continue
+                later_keys = {
+                    _chapter_key(item)
+                    for item in original_chapter_headings[heading_index + 1:]
+                }
+                insertion_index = next(
+                    (idx for idx, line in enumerate(final_lines)
+                     if _chapter_key(line) in later_keys),
+                    len(final_lines),
+                )
+                final_lines.insert(insertion_index, original_heading)
+            text = "\n".join(final_lines) + ("\n" if text.endswith("\n") else "")
 
         # Re-run the authoritative report gate on the exact final text after
         # scenario, identity, event, and predecessor-delta normalization.
