@@ -1,7 +1,7 @@
 {
   "cache_version": "1.4",
   "cache_created_at": null,
-  "cache_updated_at": "2026-12-16T15:38:46+00:00",
+  "cache_updated_at": "2026-12-17T04:48:09+00:00",
   "OECD_STAN": {
     "value_added": {
       "source": "OECD",
@@ -11,8 +11,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:29+00:00",
-      "last_successful_update": "2026-12-16T15:37:29+00:00",
+      "retrieved_at": "2026-12-17T04:47:04+00:00",
+      "last_successful_update": "2026-12-17T04:47:04+00:00",
       "data": {
         "USA|C26": {
           "reference_area": "USA",
@@ -18607,8 +18607,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:30+00:00",
-      "last_successful_update": "2026-12-16T15:37:30+00:00",
+      "retrieved_at": "2026-12-17T04:47:05+00:00",
+      "last_successful_update": "2026-12-17T04:47:05+00:00",
       "data": {
         "FRA|_T": {
           "reference_area": "FRA",
@@ -35714,8 +35714,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:31+00:00",
-      "last_successful_update": "2026-12-16T15:37:31+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "data": {
         "GBR|C26": {
           "reference_area": "GBR",
@@ -65400,8 +65400,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:31+00:00",
-      "last_successful_update": "2026-12-16T15:37:31+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "series_count": 10,
       "observation_count": 498,
       "data": {
@@ -70956,8 +70956,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2024",
-      "retrieved_at": "2026-12-16T15:37:32+00:00",
-      "last_successful_update": "2026-12-16T15:37:32+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "series_count": 10,
       "observation_count": 235,
       "data": {
@@ -73622,8 +73622,8 @@
       "status": "REAL",
       "unit": "USD billion",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:32+00:00",
-      "last_successful_update": "2026-12-16T15:37:32+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "data": {
         "2025": {
           "value": 581.7,
@@ -73645,8 +73645,8 @@
       "status": "REAL",
       "unit": "percent of surveyed organizations",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:32+00:00",
-      "last_successful_update": "2026-12-16T15:37:32+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "data": {
         "2025": {
           "value": 88.0,
@@ -73668,8 +73668,8 @@
       "status": "REAL",
       "unit": "million H100-equivalents",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:37:32+00:00",
-      "last_successful_update": "2026-12-16T15:37:32+00:00",
+      "retrieved_at": "2026-12-17T04:47:06+00:00",
+      "last_successful_update": "2026-12-17T04:47:06+00:00",
       "data": {
         "2025": {
           "value": 17.1,
@@ -73692,9 +73692,9 @@
       "frequency": "monthly",
       "status": "REAL",
       "unit": "GWH",
-      "data_period": "2026-09",
-      "retrieved_at": "2026-12-16T15:37:34+00:00",
-      "last_successful_update": "2026-12-16T15:37:34+00:00",
+      "data_period": "2026-10",
+      "retrieved_at": "2026-12-17T04:47:09+00:00",
+      "last_successful_update": "2026-12-17T04:47:09+00:00",
       "data": {
         "DE": {
           "reference_area": "DE",
@@ -75274,6 +75274,13 @@
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "DE"
+            },
+            {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 40899.701,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "geo": "DE"
             }
           ]
         },
@@ -76375,63 +76382,63 @@
             },
             {
               "TIME_PERIOD": "2026-01",
-              "OBS_VALUE": 269583.366,
+              "OBS_VALUE": 269583.41,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-02",
-              "OBS_VALUE": 236857.993,
+              "OBS_VALUE": 236858.482,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-03",
-              "OBS_VALUE": 240802.961,
+              "OBS_VALUE": 240804.681,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-04",
-              "OBS_VALUE": 212967.851,
+              "OBS_VALUE": 212970.591,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-05",
-              "OBS_VALUE": 210594.913,
+              "OBS_VALUE": 210598.431,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-06",
-              "OBS_VALUE": 213983.626,
+              "OBS_VALUE": 213988.23,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-07",
-              "OBS_VALUE": 228375.31,
+              "OBS_VALUE": 228383.079,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-08",
-              "OBS_VALUE": 219381.326,
+              "OBS_VALUE": 219380.649,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 210963.305,
+              "OBS_VALUE": 211048.908,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "geo": "EU27_2020"
@@ -76446,7 +76453,7 @@
         "Eurostat source flags are preserved per observation."
       ],
       "series_count": 2,
-      "observation_count": 390
+      "observation_count": 391
     },
     "electricity_balance": {
       "source": "Eurostat",
@@ -76455,9 +76462,9 @@
       "frequency": "monthly",
       "status": "REAL",
       "unit": "GWH",
-      "data_period": "2026-09",
-      "retrieved_at": "2026-12-16T15:37:41+00:00",
-      "last_successful_update": "2026-12-16T15:37:41+00:00",
+      "data_period": "2026-10",
+      "retrieved_at": "2026-12-17T04:47:19+00:00",
+      "last_successful_update": "2026-12-17T04:47:19+00:00",
       "data": {
         "DE": {
           "reference_area": "DE",
@@ -78264,6 +78271,14 @@
               "geo": "DE"
             },
             {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 4652.958,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "IMP",
+              "geo": "DE"
+            },
+            {
               "TIME_PERIOD": "2017-01",
               "OBS_VALUE": 2641.708,
               "OBS_FLAG": "",
@@ -79194,6 +79209,14 @@
             {
               "TIME_PERIOD": "2026-09",
               "OBS_VALUE": 3708.676,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "IMP_FROM_EU",
+              "geo": "DE"
+            },
+            {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 3907.715,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "IMP_FROM_EU",
@@ -81000,6 +81023,14 @@
               "geo": "DE"
             },
             {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 5539.565,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "EXP",
+              "geo": "DE"
+            },
+            {
               "TIME_PERIOD": "2017-01",
               "OBS_VALUE": 5394.168,
               "OBS_FLAG": "",
@@ -81930,6 +81961,14 @@
             {
               "TIME_PERIOD": "2026-09",
               "OBS_VALUE": 4605.697,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "EXP_TO_EU",
+              "geo": "DE"
+            },
+            {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 4724.952,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "EXP_TO_EU",
@@ -83736,6 +83775,14 @@
               "geo": "DE"
             },
             {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 825.155,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "TI_EHG_EPS",
+              "geo": "DE"
+            },
+            {
               "TIME_PERIOD": "2017-01",
               "OBS_VALUE": 2988.481,
               "OBS_FLAG": "",
@@ -84666,6 +84713,14 @@
             {
               "TIME_PERIOD": "2026-09",
               "OBS_VALUE": 2215.354,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "DL",
+              "geo": "DE"
+            },
+            {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 2453.982,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "DL",
@@ -86470,6 +86525,14 @@
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
               "geo": "DE"
+            },
+            {
+              "TIME_PERIOD": "2026-10",
+              "OBS_VALUE": 36733.957,
+              "OBS_FLAG": "",
+              "OBS_STATUS": "",
+              "nrg_bal": "AIM",
+              "geo": "DE"
             }
           ]
         },
@@ -87983,7 +88046,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 35672.232,
+              "OBS_VALUE": 35668.441,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "IMP",
@@ -88919,7 +88982,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 29435.64,
+              "OBS_VALUE": 29431.849,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "IMP_FROM_EU",
@@ -90431,7 +90494,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 36145.575,
+              "OBS_VALUE": 36138.244,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "EXP",
@@ -91367,7 +91430,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 29227.031,
+              "OBS_VALUE": 29219.699,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "EXP_TO_EU",
@@ -92303,7 +92366,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 4259.79,
+              "OBS_VALUE": 4259.774,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "TI_EHG_EPS",
@@ -94535,7 +94598,7 @@
             },
             {
               "TIME_PERIOD": "2026-01",
-              "OBS_VALUE": 244873.726,
+              "OBS_VALUE": 244873.771,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94543,7 +94606,7 @@
             },
             {
               "TIME_PERIOD": "2026-02",
-              "OBS_VALUE": 214958.236,
+              "OBS_VALUE": 214958.725,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94551,7 +94614,7 @@
             },
             {
               "TIME_PERIOD": "2026-03",
-              "OBS_VALUE": 217477.873,
+              "OBS_VALUE": 217479.593,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94559,7 +94622,7 @@
             },
             {
               "TIME_PERIOD": "2026-04",
-              "OBS_VALUE": 192674.039,
+              "OBS_VALUE": 192676.78,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94567,7 +94630,7 @@
             },
             {
               "TIME_PERIOD": "2026-05",
-              "OBS_VALUE": 190353.723,
+              "OBS_VALUE": 190357.241,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94575,7 +94638,7 @@
             },
             {
               "TIME_PERIOD": "2026-06",
-              "OBS_VALUE": 197294.217,
+              "OBS_VALUE": 197298.821,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94583,7 +94646,7 @@
             },
             {
               "TIME_PERIOD": "2026-07",
-              "OBS_VALUE": 208812.4,
+              "OBS_VALUE": 208820.17,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94591,7 +94654,7 @@
             },
             {
               "TIME_PERIOD": "2026-08",
-              "OBS_VALUE": 201205.57,
+              "OBS_VALUE": 201204.893,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94599,7 +94662,7 @@
             },
             {
               "TIME_PERIOD": "2026-09",
-              "OBS_VALUE": 195389.845,
+              "OBS_VALUE": 195450.491,
               "OBS_FLAG": "",
               "OBS_STATUS": "",
               "nrg_bal": "AIM",
@@ -94616,7 +94679,7 @@
         "Eurostat source flags are preserved per observation."
       ],
       "series_count": 14,
-      "observation_count": 2267
+      "observation_count": 2274
     }
   },
   "SIPRI_DEFENCE": {
@@ -94628,8 +94691,8 @@
       "status": "REAL",
       "unit": "constant 2024 USD",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:38:46+00:00",
-      "last_successful_update": "2026-12-16T15:38:46+00:00",
+      "retrieved_at": "2026-12-17T04:48:09+00:00",
+      "last_successful_update": "2026-12-17T04:48:09+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
@@ -129229,8 +129292,8 @@
       "status": "REAL",
       "unit": "% GDP",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:38:46+00:00",
-      "last_successful_update": "2026-12-16T15:38:46+00:00",
+      "retrieved_at": "2026-12-17T04:48:09+00:00",
+      "last_successful_update": "2026-12-17T04:48:09+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
@@ -164249,8 +164312,8 @@
       "status": "REAL",
       "unit": "% government expenditure",
       "data_period": "2025",
-      "retrieved_at": "2026-12-16T15:38:46+00:00",
-      "last_successful_update": "2026-12-16T15:38:46+00:00",
+      "retrieved_at": "2026-12-17T04:48:09+00:00",
+      "last_successful_update": "2026-12-17T04:48:09+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
