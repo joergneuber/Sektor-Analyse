@@ -1,5 +1,8 @@
 import os
 import json
+import hashlib
+import re
+from pathlib import Path
 
 print(f"Aktuelles Arbeitsverzeichnis: {os.getcwd()}")
 print("Gefundene Dateien im Ordner:")
@@ -104,7 +107,51 @@ def validierter_trading_radar_report(status, fachlich_final, report_path, report
     name = os.path.basename(report_path)
     if not name.startswith("Trading_Radar(") or not name.endswith(").txt"):
         return None
+    try:
+        with open(report_path, "r", encoding="utf-8-sig") as handle:
+            report_text = handle.read()
+        from trading_radar_five_part import FIVE_SECTION_NAMES, FIVE_HEADER_RE, validate_five_part_structure
+        # Historical reports retain their former release path. The current
+        # production entrypoint marks an incomplete five-part conversion
+        # NICHT_FINAL, so this compatibility branch cannot bypass the new gate.
+        is_five_part = bool(FIVE_HEADER_RE.search(report_text))
+        if is_five_part:
+            if validate_five_part_structure(report_text):
+                return None
+            if not validierter_trading_radar_annex(report_path):
+                return None
+    except Exception:
+        return None
     return report_path
+
+def validierter_trading_radar_annex(report_path):
+    """Return the report-referenced annex only after hash and manifest gates pass."""
+    try:
+        with open(report_path, "r", encoding="utf-8-sig") as handle:
+            report_text = handle.read()
+        name_match = re.search(
+            r"(?im)^Datei:\s*(Trading_Radar_Anlage\([^\r\n]+\)\.zip)\s*$",
+            report_text,
+        )
+        hash_match = re.search(r"(?im)^SHA-256:\s*([0-9a-f]{64})\s*$", report_text)
+        if not name_match or not hash_match:
+            return None
+        annex_path = os.path.join(os.path.dirname(os.path.abspath(report_path)), name_match.group(1))
+        if not os.path.isfile(annex_path):
+            return None
+        digest = hashlib.sha256()
+        with open(annex_path, "rb") as annex_handle:
+            for chunk in iter(lambda: annex_handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != hash_match.group(1):
+            return None
+        from trading_radar_five_part import validate_technical_annex
+        if validate_technical_annex(Path(annex_path), hash_match.group(1)):
+            return None
+        return annex_path
+    except Exception:
+        return None
+
 
 def upload_file(filename, folder_id, service):
     from googleapiclient.http import MediaFileUpload
@@ -205,9 +252,24 @@ if __name__ == '__main__':
     )
     if verified_report:
         filename = os.path.basename(verified_report)
-        print(f"Lade verifizierten Trading-Radar-Bericht '{filename}' hoch...")
-        upload_file(verified_report, FOLDER_ID, drive_service)
-        found = True
+        with open(verified_report, "r", encoding="utf-8-sig") as report_handle:
+            report_text = report_handle.read()
+        from trading_radar_five_part import FIVE_SECTION_NAMES, FIVE_HEADER_RE
+        is_five_part = bool(FIVE_HEADER_RE.search(report_text))
+        if is_five_part:
+            annex_path = validierter_trading_radar_annex(verified_report)
+            if not annex_path:
+                print("Trading-Radar-Upload gesperrt: technische Anlage fehlt oder Integritäts-/Vollständigkeitsprüfung nicht bestanden.")
+            else:
+                print(f"Lade referenzierte technische Anlage '{os.path.basename(annex_path)}' hoch...")
+                upload_file(annex_path, FOLDER_ID, drive_service)
+                print(f"Lade verifizierten Trading-Radar-Bericht '{filename}' hoch...")
+                upload_file(verified_report, FOLDER_ID, drive_service)
+                found = True
+        else:
+            print(f"Lade verifizierten Legacy-Trading-Radar-Bericht '{filename}' hoch (Bestandskompatibilität)...")
+            upload_file(verified_report, FOLDER_ID, drive_service)
+            found = True
     else:
         print("Trading-Radar-Upload gesperrt: kein gültiger/verifizierter aktueller Bericht.")
 

@@ -16,6 +16,15 @@ RADAR_SECTIONS = (
     "4 · Assetklassenvergleich", "5 · Technische Kandidaten",
     "6 · Portfolio & Risiko", "7 · MSCI-Vergleich", "8 · Daten-/Prüfanhang",
 )
+# Public output contract. The legacy tuple above is retained for the internal
+# validation/normalization pipeline; the final renderer emits these five chapters.
+PUBLIC_RADAR_SECTIONS = (
+    "1 · Gesamtmarkt und Marktregime",
+    "2 · Relative Stärke und Kapitalrotation",
+    "3 · Thesen, Szenarien und Vorschau",
+    "4 · Technische Kandidaten und Trading",
+    "5 · Portfolio-Auswirkung",
+)
 # Canonical status vocabulary is imported from the persistence contract.
 REQUIRED = {"thesis_id", "version", "updated_at", "data_cutoff", "thesis", "horizon", "alternative", "evidence",
             "counter_evidence", "confidence", "confirm_triggers", "invalidate_triggers",
@@ -46,7 +55,7 @@ FELDKONSISTENZ:
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
 - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
 Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen.
 """
 

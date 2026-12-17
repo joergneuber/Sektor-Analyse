@@ -26,8 +26,10 @@ DATA_PATTERNS = [
     "Trade_Story_Setup_Rohuniversum(*).csv",
     "Trade_Story_Bitcoin(*).json",
     "Performance(*).csv", "Performance_EU(*).csv",
-    "Offene Positionen+Check.csv", "Offene_Positionen.csv",
-    "Offene_Positionen(*).csv",
+    "Offene Positionen+Check.csv", "Offene Positionen+Check.xlsx",
+    "Offene_Positionen.csv", "Offene_Positionen(*).csv", "Offene_Positionen.xlsx",
+    "Geschlossene Positionen_Tab2.csv",
+    "NICHT_HANDELBAR_168*.csv", "NICHT_HANDELBAR_168*.json",
     "Trendwende_Setups(*).csv", "Trendwende_Briefing(*).txt",
     "Short_Setups(*).csv", "Short_Briefing(*).txt",
     "Einzel_Check_Aufstiege(*).txt", "Einzel_Check_A_Meldungen(*).txt",
@@ -67,12 +69,10 @@ FELDKONSISTENZ:
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
 - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
 Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen."""
 
-FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT.replace(
-    "Gib in Abschnitt 1", "Gib in Abschnitt 2"
-)
+FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT
 
 MARKET_AXIS_CONTRACT = r"""UNABHÄNGIGE ANALYSEACHSEN: SPY-RELATIVE SEKTORSTÄRKE UND MARKTBREITE
 
@@ -197,147 +197,126 @@ Eine Zeile "Handelstag (Datenstand dieser Auswertung): ..." und eine Zeile
 "Erstellt am: ..." nur übernehmen, wenn sie in den Eingabedateien ausdrücklich
 vorhanden sind. Nicht aus Dateizeitstempeln oder Kursdaten ableiten.
 
-BLICK AUF WICHTIGE INDIZES
-Europa, USA und Asien getrennt aufführen. Jeden in der Quelle vorhandenen Index
-einzeln mit Datenstand, letztem Handelstag und YTD-Wert wiedergeben.
-Keine Regionaldurchschnitte bilden. Keine fehlenden Punktestände, Zeitpunkte
-oder Datenstände ergänzen. Laufende Tageswerte klar von abgeschlossenen
-Schlusskursen unterscheiden.
+VERBINDLICHE FÜNFTEILIGE BERICHTSSTRUKTUR
 
-LIVE-PERFORMANCE VS. MSCI WORLD
-Nur erstellen, wenn Benchmark_Live.txt im Paket vorhanden ist.
-Die dortigen Kennzahlen und Bezeichnungen wörtlich übernehmen.
-EUNL.DE nicht als eigene Systemposition einrechnen. Out-/Underperformance
-als Prozentpunkte kennzeichnen. Fehlt die Datei, diesen Block vollständig
-weglassen und nicht aus anderen Dateien rekonstruieren.
+Gib exakt diese fünf nummerierten Hauptabschnitte in dieser Reihenfolge aus.
+Keine weiteren nummerierten Hauptabschnitte. Der Dokumentenkopf darf vor Abschnitt 1 stehen.
 
-KURZ-ZUSAMMENFASSUNG
-Immer in dieser Reihenfolge:
-SOFORT BEACHTEN:
-Nur unmittelbar relevante, in den Quelldateien belegte Fakten nennen, darunter
-Stop-/TP-Ereignisse, Positionen nahe am Stop, Earnings bei bestehenden
-Positionen/Setups und außergewöhnliche Marktbewegungen. Ereignis und betroffene
-offene Position direkt miteinander verknüpfen, wenn die Daten das belegen.
-Keine Handlungsempfehlung.
+1. GESAMTMARKT UND MARKTREGIME
+Indizes, Marktbreite, Volatilität, nominale/reale Renditen, Dollar, Liquidität,
+Konjunktur-/Makrophase und relevante Ereignisse zu einem quellengebundenen
+Marktbild verbinden. Die Makrophase folgt dem vollständig eingefügten Fünf-Phasen-
+Reportvertrag. Ereignisse heute/morgen in einem klar abgegrenzten Subblock ausgeben;
+diesen Subblock mit exakt [[TRADING_RADAR_EVENTS_BEGIN]] und
+[[TRADING_RADAR_EVENTS_END]] begrenzen. Der Event-Normalizer darf nur diesen
+Subblock verarbeiten, nicht den gesamten Abschnitt 1. Keine Ereigniswerte erfinden.
 
-WATCHLIST:
-Nur die nach Master-Spezifikation zulässigen manuellen Watchlists und
-Beinahe-Kandidaten aufnehmen. Höchstgrenzen, Reihenfolge und Ausnahmen der
-Master-Spezifikation beachten. Keine eigene Rangfolge oder Bewertung erzeugen.
-Neue valide Setups je Kategorie nennen; auch eine Anzahl von 0 ausdrücklich
-ausweisen. Bereits offene Positionen zählen nicht als neue Setups.
+2. RELATIVE STÄRKE UND KAPITALROTATION
+Eine vergleichbare RS-Matrix für Märkte, Regionen, Sektoren und Assetklassen
+mit identischem Stichtag und den verfügbaren Zeitfenstern ausgeben. Zunehmende
+Stärke, Divergenzen, Gewinner/Verlierer und mögliche Trendwechsel mit konkreten
+Messwerten und Gegenargumenten erläutern. Keine Scores und keine künstlichen
+Rangfolgen ohne Datenbasis.
 
-RISIKO-WATCH
-Die vier in der Master-Spezifikation definierten Prüfungen durchführen:
-Sektorkonzentration, ungeschützte Positionen, Fast-Stop-Positionen und
-Event-Häufung innerhalb des vorgegebenen Zeitfensters.
-Nur belegte Treffer konkret nennen. Wenn keine Prüfung einen akuten Punkt ergibt,
-den vorgeschriebenen Satz "Risiko-Watch: keine akuten Punkte" ausgeben.
-Keine neue Kennzahl oder Handlungsempfehlung erfinden.
+3. THESEN, SZENARIEN UND VORSCHAU
+Wahrscheinlichstes Szenario und belastbare Alternativen beschreiben; kein fixes
+Base/Bull/Bear-Schema und keine erfundenen Wahrscheinlichkeiten. Profiteure und
+Verlierer, Zeithorizont, Belege/Gegenbelege sowie konkrete Bestätigungs- und
+Invalidierungsauslöser nennen. Bestehende Thesen-IDs/Versionen gemäß Register
+fortführen. Der strukturierte TRADING_RADAR_THESEN_JSON-Block muss vollständig
+und valide enthalten sein.
 
-WOCHENAUSBLICK
-Die in der Master-Spezifikation festgelegten 3–5 relevanten Termine aus den
-vorhandenen Daten nennen. FOMC- und Earnings-Termine nur übernehmen, wenn sie
-in den Quelldateien stehen und in das definierte Zeitfenster fallen.
-Langfrist-Bewertung nur erwähnen, wenn der entsprechende aktuelle Abschnitt
-tatsächlich beigefügt ist. Wenn keine bekannten Termine vorliegen, den in der
-Master-Spezifikation vorgeschriebenen Leersatz verwenden.
+4. TECHNISCHE KANDIDATEN UND TRADING
+Scanner-Ergebnisse und Chancen außerhalb des Portfolios unabhängig prüfen.
+Chancen außerhalb des Portfolios müssen sichtbar bleiben; das Portfolio darf
+Suchraum und Kandidatenliste nicht begrenzen. Alle vier Statusgruppen ausdrücklich und getrennt ausgeben: JETZT TECHNISCH
+PRÜFEN, AUF TRIGGER WARTEN, EREIGNIS ABWARTEN und NICHT HANDELBAR. Watchlist
+klar von bestätigten Setups trennen. Jeder Kandidat benötigt Identität, Quelle,
+Status/Begründung, Trigger und Gegenargument. Einstieg, Stop, TP1, TP2 und CRV
+nur übernehmen, wenn sie aus den Originalquellen belegt oder nach unveränderter
+bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Die 168 NICHT-HANDELBAR-Datensätze des
+Hebeltrader-Bereichs sind Nicht-A-Kandidaten und keine fehlenden A-Kandidaten.
+Wenn sie im aktuellen Tagesbericht unter NICHT HANDELBAR einzeln mit Asset/Ticker,
+Setup-ID, Quelle, Quellzeile und Statusgruppe ausgewiesen sind, müssen genau diese
+168 Datensätze unverändert als aktuelle Berichtsevidenz in die technische Anlage
+übernommen werden. Sie dürfen nicht allein wegen ihrer Statusgruppe das
+Vollständigkeits-Gate sperren und dürfen niemals zu handelbaren Kandidaten
+hochgestuft werden. Nicht aus älteren Berichten rekonstruieren. Nur wenn der
+aktuelle Bericht diese 168 eindeutig identifizierbaren Datensätze nicht vollständig
+enthält, die konkrete Vollständigkeitslücke benennen.
 
-HAUPTAUSWERTUNG
-Die Hauptabschnitte fortlaufend und ohne Nummernlücken in genau dieser Reihenfolge
-ausgeben:
+INHALTLICHE PFLICHTEN AUS DER UNVERÄNDERTEN MASTER-SPEZIFIKATION
+Die folgenden bisherigen Master-Bausteine bleiben inhaltlich erhalten, sind
+aber keine zusätzlichen Hauptkapitel. Die Zeichenfolgen dienen nur als
+Inhalts-/Prüfreferenz und dürfen im Bericht nicht als zusätzliche nummerierte
+Hauptüberschriften ausgegeben werden. Ihre Inhalte werden an passender Stelle
+in die fünf öffentlichen Hauptabschnitte integriert:
+- DOKUMENTENKOPF
+- BLICK AUF WICHTIGE INDIZES
+- LIVE-PERFORMANCE VS. MSCI WORLD
+- KURZ-ZUSAMMENFASSUNG
+- RISIKO-WATCH
+- WOCHENAUSBLICK
+- 1. MARKTUMFELD & GLOBALE RISIKOLAGE
+- 2. MAKROPHASE UND PHASENENTWICKLUNG
+- 3. TRENDFOLGE-SETUPS
+- 4. TRENDWENDE-SETUPS
+- 5. HEBELTRADER-SETUPS
+- 6. SHORT-SETUPS
+- 7. EDELMETALLE-SETUPS
+- OFFENE POSITIONEN
+- GESCHLOSSENE POSITIONEN
+- METHODIK & LESEHILFE
+Die bisherigen Inhalte werden nicht gestrichen oder in ihrer fachlichen
+Bedeutung geändert. Sie werden nur den fünf neuen Hauptabschnitten zugeordnet;
+keine alten Masterdateien werden hierfür verändert.
 
-1. MARKTUMFELD & GLOBALE RISIKOLAGE
-Markt-, Index-, Zins-, Volatilitäts-, FX-, Rohstoff- und Makrokontext anhand der
-vorhandenen Daten. Relevante Zusammenhänge und Gegenargumente nur aus den
-beigefügten Quellen darstellen. Keine Werte aus anderen Abschnitten stillschweigend
-übertragen, wenn deren Datenstand abweicht.
+5. PORTFOLIO-AUSWIRKUNG
+Erst nach der unabhängigen Markt-/Thesen-/Kandidatenanalyse alle offenen
+Positionen aus der autoritativen Quelle vollständig aufführen. Geschlossene
+Positionen nur aus den letzten zehn tatsächlichen Handelstagen bis zum
+Reportstichtag aufführen; Börsenkalender/Datenbasis je Instrument verwenden,
+keine zehn Kalendertage. Benchmark- und Performancevergleich hier als
+nachgelagerte Portfolioauswirkung integrieren. Das Portfolio darf Marktuniversum,
+Thesen oder Kandidaten nicht begrenzen. Keine Positionswerte aus der sekundären
+Backend-Datei über die führende Drive-Checkquelle überschreiben.
 
-2. MAKROPHASE UND PHASENENTWICKLUNG
+TECHNISCHE ANLAGE
+Die vollständige maschinenprüfbare Anlage wird durch den Python-Lauf erzeugt.
+Sie umfasst die vollständigen offenen und geschlossenen Positionen, Kandidaten-
+und Rohuniversumsquellen, vorhandene OHLCV-/Datenqualitäts-/Provenienzbelege,
+Original-Trade-Story-JSON/CSV sowie Run-/Commit-/Hash-/Count-Manifest. Die
+Originalquellen bleiben bytegetreu. Eine fehlende Originalquelle bleibt eine
+explizite Lücke und sperrt den Vollständigkeitsnachweis. Im Bericht keine
+Anlagen-Hashes, Datensatzanzahlen oder Vollständigkeit erfinden.
+
+FÜNF-PHASEN-REPORTVERTRAG
 __FIVE_PHASE_REPORT_CONTRACT__
 
 __MARKET_AXIS_CONTRACT__
 
-Das bestehende Makro-Szenario-Gate aus dem aktuellen Makro-Datenpaket ist
-alleinige Quelle für das Feld Makro-Gate. ADP berücksichtigen, sofern vorhanden.
-Lithium TE nur mit dem tatsächlich gelieferten Wert, Datum und Einheit aufführen;
-niemals mit dem LIT-Proxy gleichsetzen. Keine fehlenden Reihen oder Werte
-rekonstruieren. Keine Base-Case-Prognose, Szenario-Matrix oder alternativen
-Makro-Szenarien ergänzen.
+NAMENSREGEL (VERBINDLICH, GLOBAL): Bei jeder Erwähnung eines konkreten
+Unternehmens, ETF, Rohstoffinstruments, Indexinstruments oder Kryptoassets
+immer vollständiger Name (Ticker) verwenden. Bei nicht auflösbarem Namen:
+"Name nicht aufgelöst (TICKER)" und Datenlücke benennen.
 
-3. TRENDFOLGE-SETUPS
-Nur die nach Master-Spezifikation validen Setups ausgeben.
-Setup-Karten und Werte exakt aus den zugehörigen Dateien übernehmen.
-ACHTUNG-Watchlist, Beinahe-Kandidaten und Funnel-Engstellen entsprechend den
-dort definierten Regeln einordnen. Offene Positionen nicht als Neueinstieg zählen.
-
-4. TRENDWENDE-SETUPS
-Nur die nach Master-Spezifikation gültigen Trendwende-Setups ausgeben.
-Divergenz-Watchlist und CRV-Beinahe-Kandidaten sind unterschiedliche Stufen
-und dürfen nicht zusammengelegt oder verwechselt werden. Fehlende TP-/Stop-Werte
-nicht ergänzen, wenn die Quelle sie strukturell nicht liefert.
-
-5. HEBELTRADER-SETUPS
-Die eigenständige Hebeltrader-Logik und die in der Quelle angegebene Schwelle
-beachten. Alle gelieferten Kriterien einschließlich erfüllter und nicht
-erfüllter Kriterien ausweisen. Die Einzel-Check-Beobachtungsliste ausschließlich
-aus ihrer eigenen JSON-Datei übernehmen. Statuswerte sind keine Handelsfreigabe.
-
-6. SHORT-SETUPS
-Nur valide Short-Setups nach den bestehenden Scanner-Regeln ausgeben.
-Short-spezifische Daten und Watchlists nicht mit Long-Setups vermischen.
-
-7. EDELMETALLE-SETUPS
-Gold, Silber, Platin und Palladium anhand der gelieferten Daten und der
-Master-Regeln getrennt behandeln. Trendfolge- und Short-Logik nicht vermischen.
-Bei Engstellen die in der Quelle genannten Metallnamen statt bloßer Anzahlen
-verwenden, sofern die Master-Spezifikation dies verlangt.
-
-8. LANGFRIST-BEWERTUNG
-Nur aufnehmen, wenn die aktuelle Langfrist-Datei bzw. der zugehörige
-Langfrist-Abschnitt tatsächlich im Paket vorhanden ist. Andernfalls vollständig
-weglassen; keine Laufzeit oder Aktualität vermuten.
-
-OFFENE POSITIONEN
-Die vorhandene Positionsquelle unverändert als Datenbasis behandeln.
-Den Positionsabgleich im FALLBACK_MANIFEST.txt beachten:
-- Drive-Checkquelle und Backend-CSV bleiben getrennte Quellen.
-- Bei Abweichungen keinen Bestand stillschweigend als aktuell festlegen.
-- Bei fehlender Backend-CSV ausdrücklich "NICHT VERGLEICHBAR" berücksichtigen.
-- Keine Positionen aus beiden Quellen zu einem künstlichen Mischbestand
-  zusammenführen.
-- Die im ZIP enthaltene Original-Drive-Check-CSV nicht verändern.
-Der Abgleich verwendet den vereinfachten eindeutigen Positionsschlüssel der
-normalen Positionsverwaltung: normalisierter Name, Ticker, numerisch
-normalisierter Einstieg und Einstiegsdatum. Gezählt werden ausschließlich
-Zeilen mit Status "Offen". Gleiche Ticker mit unterschiedlichen Einstiegsdaten
-bleiben getrennte Positionen. Identische doppelte Positionsschlüssel führen
-wie in der normalen Verarbeitung zu einem Sicherheitsabbruch.
-
-GESCHLOSSENE POSITIONEN (LETZTE 10 WERKTAGE)
-Nur die im bereitgestellten Positions-/Historienmaterial belegten Abgänge im
-von der Master-Spezifikation definierten Zeitraum ausgeben. Automatisch
-gestoppte und manuell verkaufte Positionen entsprechend der Quelldaten
-unterscheiden. Keine fehlenden Ausstiegsdaten rekonstruieren.
-
-METHODIK & LESEHILFE
-Als letzten, unnummerierten Abschnitt ausgeben.
-Datenqualität, Quellenstatus, Reichweitenhinweis, Glossar und die in der
-Master-Spezifikation verlangten methodischen Hinweise aufnehmen.
-Keine neue Quelle oder neue Kennzahl ergänzen.
+QUALITÄTSREGEL: Fakten, Interpretation und Hypothesen sichtbar trennen.
+Fehlende Werte bleiben fehlend. Keine Schätzungen, Imputation, Forward-Fills,
+Interpolation oder Look-ahead. Keine Handelsregeln oder Portfolioverwaltung
+ändern. Keine automatische Kauf-/Verkaufsfreigabe.
 
 ABSCHLUSSPRÜFUNG VOR AUSGABE
 Vor dem Ausgeben den vollständigen Bericht gegen die Master-Spezifikation prüfen:
-1. Reihenfolge und alle Pflichtabschnitte korrekt?
-2. Optionale Abschnitte nur bei tatsächlich vorhandenen Eingabedaten?
+1. Genau fünf Hauptabschnitte in der verbindlichen Reihenfolge?
+2. Ereignis-Subblock in Abschnitt 1 mit beiden Markern abgegrenzt?
 3. Alle Zahlen, Kurse, Datenstände, Einheiten, Namen und Ticker quellengetreu?
 4. Keine Werte aus unterschiedlichen Datenständen vermischt?
 5. Keine fehlenden Werte ergänzt oder erfunden?
 6. Setup-Status und Discovery strikt getrennt?
 7. Watchlist-Grenzen, Reihenfolgen und Ausnahmen eingehalten?
-8. Positionsabgleich korrekt und ohne stillschweigende Bestandsauswahl dargestellt?
-9. Klartextformat ohne Markdown eingehalten?
-10. Risikohinweis, Methodik, Glossar und Reichweitenhinweis gemäß Master enthalten?
+8. Alle offenen Positionen vollständig und geschlossene nur aus den letzten zehn tatsächlichen Handelstagen?
+9. Chancen außerhalb des Portfolios sichtbar und Kandidatenstatus korrekt getrennt?
+10. Fehlende Originalquellen und Datenlücken ausdrücklich benannt?
 
 AUSGABE
 Gib ausschließlich den vollständigen Bericht als Klartext aus.

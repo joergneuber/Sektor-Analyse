@@ -3499,6 +3499,37 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     If the section is not parseable, it is left intact and a finding is returned.
     """
     import re
+    events_begin = "[[TRADING_RADAR_EVENTS_BEGIN]]"
+    events_end = "[[TRADING_RADAR_EVENTS_END]]"
+    if events_begin in report_text or events_end in report_text:
+        if report_text.count(events_begin) != 1 or report_text.count(events_end) != 1:
+            return report_text, ["Markierter Ereignis-Subblock ist nicht eindeutig"]
+        marker_start = report_text.index(events_begin) + len(events_begin)
+        marker_end = report_text.index(events_end)
+        if marker_end < marker_start:
+            return report_text, ["Markierter Ereignis-Subblock ist falsch angeordnet"]
+        event_body = report_text[marker_start:marker_end]
+        # Reuse the established event normalizer on an isolated legacy-shaped
+        # event section. No text from the surrounding market-regime section is
+        # passed to the normalizer.
+        isolated = "3. Ereignisradar\n" + event_body + "\n4. Assetklassenvergleich\n"
+        normalized, findings = normalize_event_section(
+            isolated,
+            forexfactory_requester=forexfactory_requester,
+            fomc_requester=fomc_requester,
+            fed_speaker_requester=fed_speaker_requester,
+            ecb_requester=ecb_requester,
+            bls_jolts_requester=bls_jolts_requester,
+            today=today,
+        )
+        match = re.search(
+            r"(?is)^3[ \t]*[.·][ \t]*Ereignisradar[ \t]*\r?\n(.*?)\r?\n4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*\r?\n\Z",
+            normalized,
+        )
+        if not match:
+            return report_text, findings + ["Isolierter Ereignis-Subblock konnte nicht zurückgeführt werden"]
+        return report_text[:marker_start] + match.group(1) + report_text[marker_end:], findings
+
     headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*Ereignisradar[ \t]*$", report_text))
     if len(headings) != 1:
         return report_text, [f"Ereignisradar-Abschnitt nicht eindeutig auffindbar (Anzahl={len(headings)})"]

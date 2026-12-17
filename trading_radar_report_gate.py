@@ -3962,6 +3962,16 @@ def validate_thesis_version_consistency(text: str) -> list[str]:
     return errors
 
 
+def validate_five_part_report(text: str) -> list[str]:
+    """Validate the public five-part report after legacy pipeline checks pass.
+
+    The internal eight-section validator remains available for the pre-render
+    compatibility representation; this gate validates the exact final artifact.
+    """
+    from trading_radar_five_part import validate_five_part_structure
+    return validate_five_part_structure(str(text or ""))
+
+
 def validate_report(text: str) -> list[str]:
     errors: list[str] = []
     if not text.strip():
