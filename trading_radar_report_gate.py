@@ -3766,9 +3766,24 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
                     )
                     break
 
-    matrix_cutoff_match = re.search(
-        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(\d{4}-\d{2}-\d{2})", snapshot.group(1)
-    ) if snapshot else None
+    # The section-4 matrix cutoff is authoritative. Prefer the date inside
+    # the explicit Relative-Stärke-Matrix block; earlier section-4 narratives
+    # can contain historical scenario dates and must not become the matrix date.
+    matrix_date_pattern = (
+        r"(?i)(?:gemeinsamer(?: abgeschlossener)?\s+)?Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})"
+    )
+    matrix_header = re.search(r"(?i)Relative-Stärke-Matrix", asset)
+    matrix_cutoff_match = (
+        re.search(matrix_date_pattern, asset[matrix_header.end():])
+        if matrix_header else None
+    )
+    if not matrix_cutoff_match:
+        matrix_cutoff_match = re.search(matrix_date_pattern, asset)
+    if not matrix_cutoff_match and snapshot:
+        matrix_cutoff_match = re.search(
+            r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(\d{4}-\d{2}-\d{2})",
+            snapshot.group(1),
+        )
     matrix_cutoff = matrix_cutoff_match.group(1) if matrix_cutoff_match else None
 
     def sector_values(section: str, ticker: str, label: str, *, default_date: str | None = None):
@@ -3786,18 +3801,42 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
             ),
         )
         observations = []
-        for pattern in patterns:
-            for match in pattern.finditer(section):
-                line_start = section.rfind("\n", 0, match.start()) + 1
-                line_end = section.find("\n", match.end())
-                line = section[line_start:len(section) if line_end < 0 else line_end]
-                date_match = re.search(r"(?i)Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})", line)
-                observed_date = date_match.group(1) if date_match else default_date
-                try:
-                    value = float(match.group(1).replace(",", "."))
-                except (TypeError, ValueError):
-                    continue
-                observations.append((value, observed_date))
+        for line in section.splitlines():
+            line_date_match = re.search(
+                r"(?i)(?:gemeinsamer(?: abgeschlossener)?\s+)?Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})",
+                line,
+            )
+            # Scenario conditions contain threshold statements such as
+            # "XLE ... über 0,00%". Those are not observed market values.
+            # Only the explicit Indikatoren clause in a scenario line is
+            # eligible; ordinary standalone market-observation lines remain
+            # eligible as before.
+            indicator_match = re.search(r"(?i)\bIndikatoren\s*:", line)
+            if indicator_match:
+                observation_text = line[indicator_match.end():]
+            elif re.search(
+                r"(?i)\b(?:Eintrittsbedingung|Bestätigungstrigger|Invalidierungstrigger)\s*:",
+                line,
+            ):
+                continue
+            else:
+                observation_text = line
+            for pattern in patterns:
+                for match in pattern.finditer(observation_text):
+                    date_match = re.search(
+                        r"(?i)(?:gemeinsamer(?: abgeschlossener)?\s+)?Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})",
+                        observation_text[match.end():],
+                    )
+                    observed_date = (
+                        date_match.group(1) if date_match
+                        else line_date_match.group(1) if line_date_match
+                        else default_date
+                    )
+                    try:
+                        value = float(match.group(1).replace(",", "."))
+                    except (TypeError, ValueError):
+                        continue
+                    observations.append((value, observed_date))
         return observations
 
     for ticker, label in (("XLE", "Energie-ETF"), ("XLV", "Gesundheit-ETF")):

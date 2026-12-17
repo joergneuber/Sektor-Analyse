@@ -20905,7 +20905,7 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
     )
     executive_match = re.search(
         r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1\s*[.·]\s*Trading-Radar[^\r\n]*\r?\n)"
-        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2(?:\s*[.·](?!\d)|\s+)|\Z)",
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update\s*$|\Z)",
         text,
     )
     if executive_match:
