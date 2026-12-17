@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from scripts.create_trading_radar_diagnostics import create_diagnostics
@@ -66,6 +67,28 @@ class TradingRadarDiagnosticsTests(unittest.TestCase):
             self.assertEqual(len(manifest["missing_files"]), 4)
             self.assertTrue((output / "manifest.json").is_file())
 
+
+    def test_records_technical_annex_integrity_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            output = root / "diagnostics"
+            source.mkdir()
+            annex = source / "Trading_Radar_Anlage(2026-12-12).zip"
+            with zipfile.ZipFile(annex, "w") as archive:
+                archive.writestr("manifest.json", json.dumps({
+                    "schema_version": 1,
+                    "completeness_status": "INCOMPLETE",
+                    "record_counts": {"open_positions": 19, "closed_positions_full_history": 53},
+                    "missing_sources": ["168 NICHT HANDELBAR original source"],
+                }))
+            manifest = create_diagnostics(
+                run_date="2026-12-12", run_id="123", commit_sha="abc",
+                source_dir=source, output_dir=output,
+            )
+            self.assertEqual(manifest["technical_annex"]["status"], "INCOMPLETE")
+            self.assertEqual(manifest["technical_annex"]["record_counts"]["open_positions"], 19)
+            self.assertEqual(len(manifest["technical_annex"]["sha256"]), 64)
 
     def test_refuses_to_replace_source_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

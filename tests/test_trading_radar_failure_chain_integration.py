@@ -200,10 +200,10 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                 self.assertLess(report_spec.index("WOCHENAUSBLICK"),
                                 report_spec.index("1. MARKTUMFELD & GLOBALE RISIKOLAGE"))
                 self.assertIn("MAKROPHASE", report_spec)
-                self.assertIn("Gib in Abschnitt 2", report_spec)
+                self.assertIn("Gib in Abschnitt 1", report_spec)
                 self.assertIn("Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>", report_spec)
                 self.assertIn("SPY ist der verbindliche RS-Benchmark.", report_spec)
-                self.assertIn("Gib in Abschnitt 2", fallback_instruction)
+                self.assertIn("Gib in Abschnitt 1", fallback_instruction)
                 self.assertIn("Makro-Gate", fallback_instruction)
                 self.assertIn("SPY ist der verbindliche RS-Benchmark.", fallback_instruction)
                 self.assertIn("2. MAKROPHASE UND PHASENENTWICKLUNG", master_instruction)

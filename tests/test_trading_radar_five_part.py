@@ -1,0 +1,352 @@
+import csv
+import datetime as dt
+import json
+import zipfile
+from pathlib import Path
+
+import trading_radar_five_part as five
+
+
+def _write_csv(path: Path, headers, rows):
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=headers, delimiter=";")
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def _legacy_report(nontradable_count=168):
+    nontradable_rows = "\n".join(
+        f"- Asset/Ticker: Test Asset T{i:03d} (T{i:03d}) | Setup-ID: SETUP-{i:03d} | "
+        f"Quelle: Hebeltrader_Analyse_Daten(2026-12-17).json | Quellzeile: {i + 1}\n"
+        "  - Statusgruppe: NICHT HANDELBAR"
+        for i in range(nontradable_count)
+    )
+    bodies = {
+        1: "Marktregime: neutral\nMarktregime-Datenstichtag: 2026-12-17\nMAKROPHASE\nPhase: Erholung",
+        2: "Thesenregister geprüft.\n```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
+        3: "Keine relevanten Ereignisse im geprüften Zeitraum.",
+        4: "RS-Matrix: Sektor A stärker, Datenstand 2026-12-17.",
+        5: "JETZT TECHNISCH PRÜFEN\nkeine Kandidaten\nAUF TRIGGER WARTEN\nkeine Kandidaten\nEREIGNIS ABWARTEN\nkeine Kandidaten\nNICHT HANDELBAR:\n" + nontradable_rows,
+        6: "Portfolio-Auswirkung: Positionen werden nachgelagert bewertet.",
+        7: "Benchmarkvergleich: NICHT VERFÜGBAR.",
+        8: "OHLCV-Qualität: Datenstand 2026-12-17.",
+    }
+    return "Neuber Macro & Markets\nDatum: 17.12.2026\n\n" + "\n\n".join(
+        f"{i}. {five.LEGACY_SECTION_NAMES[i-1]}\n{bodies[i]}" for i in range(1, 9)
+    ) + "\n\n9. Risikohinweise\nMethodikbeleg.\n"
+
+
+def _sources(tmp_path: Path, *, recent_closed=False):
+    open_csv = _write_csv(
+        tmp_path / "Offene Positionen+Check.csv",
+        ["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"],
+        [
+            {"Ticker": "ABC.DE", "Name": "ABC AG", "Einstiegsdatum": "2026-01-02", "Status": "Offen", "Einstieg": "10", "Stop": "9", "Aktueller_Kurs": "10.5"},
+            {"Ticker": "XYZ", "Name": "XYZ Inc", "Einstiegsdatum": "2026-02-02", "Status": "Offen", "Einstieg": "20", "Stop": "18", "Aktueller_Kurs": "21"},
+        ],
+    )
+    first_exit_date = "2026-12-16" if recent_closed else "2026-11-19"
+    closed_csv = _write_csv(
+        tmp_path / "Geschlossene Positionen_Tab2.csv",
+        ["Ticker", "Name", "Einstiegsdatum", "Ausstiegsdatum", "Status", "Einstieg", "Ausstiegskurs"],
+        [
+            {"Ticker": "ABC.DE", "Name": "ABC AG", "Einstiegsdatum": "2025-01-02", "Ausstiegsdatum": first_exit_date, "Status": "Verkauft", "Einstieg": "10", "Ausstiegskurs": "12"},
+            {"Ticker": "XYZ", "Name": "XYZ Inc", "Einstiegsdatum": "2025-02-02", "Ausstiegsdatum": "2026-10-01", "Status": "Gestoppt", "Einstieg": "20", "Ausstiegskurs": "17"},
+        ],
+    )
+    universe = tmp_path / "Trade_Story_Universum(2026-12-17).json"
+    universe.write_text(json.dumps({"schema_version": 3, "candidates": [
+        {"trade_story_status": "FINAL_VALIDE", "normal_setup_status": "VORFILTER_VALIDE", "hebeltrader_status": "KAUFKANDIDAT A"},
+        {"trade_story_status": "VORBEREITET", "normal_setup_status": "VORFILTER_ACHTUNG", "hebeltrader_status": "KEIN KANDIDAT"},
+        {"trade_story_status": "NICHT_FINAL_QUALIFIZIERT", "normal_setup_status": "NICHT_FINAL_QUALIFIZIERT", "hebeltrader_status": "KEIN KANDIDAT"},
+    ]}), encoding="utf-8")
+    raw_csv = _write_csv(
+        tmp_path / "Trade_Story_Setup_Rohuniversum(2026-12-17).csv",
+        ["Ticker", "Status"],
+        [{"Ticker": "ABC.DE", "Status": "WATCHLIST"}, {"Ticker": "XYZ", "Status": "NICHT_FINAL"}],
+    )
+    secondary_xlsx = tmp_path / "Offene_Positionen.xlsx"
+    import openpyxl
+    workbook = openpyxl.Workbook()
+    worksheet = workbook.active
+    worksheet.title = "Offene_Positionen"
+    worksheet.append(["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"])
+    worksheet.append(["ABC.DE", "ABC AG", dt.datetime(2026, 1, 2), "Offen", 10, 9, 11.0])
+    worksheet.append(["XYZ", "XYZ Inc", dt.datetime(2026, 2, 2), "Offen", 20, 18, 21])
+    workbook.save(secondary_xlsx)
+    workbook.close()
+    master_xlsx = tmp_path / "Offene Positionen+Check.xlsx"
+    master_workbook = openpyxl.Workbook()
+    open_sheet = master_workbook.active
+    open_sheet.title = "Offene Positionen+Check"
+    open_sheet.append(["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"])
+    open_sheet.append(["ABC.DE", "ABC AG", dt.datetime(2026, 1, 2), "Offen", 10, 9, 10.5])
+    open_sheet.append(["XYZ", "XYZ Inc", dt.datetime(2026, 2, 2), "Offen", 20, 18, 21])
+    closed_sheet = master_workbook.create_sheet("Geschlossene Positionen")
+    closed_sheet.append(["Ticker", "Name", "Einstiegsdatum", "Ausstiegsdatum", "Status", "Einstieg", "Ausstiegskurs"])
+    closed_sheet.append(["ABC.DE", "ABC AG", dt.datetime(2025, 1, 2), dt.datetime.fromisoformat(first_exit_date), "Verkauft", 10, 12])
+    closed_sheet.append(["XYZ", "XYZ Inc", dt.datetime(2025, 2, 2), dt.datetime(2026, 10, 1), "Gestoppt", 20, 17])
+    master_workbook.save(master_xlsx)
+    master_workbook.close()
+    inputs = {
+        "Offene Positionen+Check.csv": str(open_csv),
+        "Offene Positionen+Check.xlsx": str(master_xlsx),
+        "Offene_Positionen.xlsx": str(secondary_xlsx),
+        "Trade_Story_Universum(...).json": str(universe),
+        "Trade_Story_Setup_Rohuniversum(...).csv": str(raw_csv),
+    }
+    return inputs, closed_csv
+
+
+def test_annex_manifest_hashes_counts_and_original_sources(tmp_path):
+    inputs, closed_csv = _sources(tmp_path)
+    result = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    assert result["manifest"]["completeness_status"] == "COMPLETE"
+    assert result["manifest"]["record_counts"]["open_positions"] == 2
+    assert result["manifest"]["record_counts"]["closed_positions_full_history"] == 2
+    assert result["manifest"]["record_counts"]["closed_positions_main_report_10_trading_days"] == 0
+    assert result["manifest"]["record_counts"]["historical_nontradable_present"] == 168
+    assert result["manifest"]["historical_nontradable_source"]["source_type"] == "current_report_section_5"
+    assert five.validate_technical_annex(Path(result["path"]), result["sha256"]) == []
+    with zipfile.ZipFile(result["path"]) as archive:
+        original_json = next(n for n in archive.namelist() if n.startswith("original_sources/Trade_Story_Universum"))
+        assert archive.read(original_json) == Path(inputs["Trade_Story_Universum(...).json"]).read_bytes()
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["candidate_status_counts"]["trade_story_status"]["FINAL_VALIDE"] == 1
+
+
+def test_secondary_xlsx_is_plausibility_only_and_differences_are_recorded(tmp_path, monkeypatch):
+    inputs, closed_csv = _sources(tmp_path)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    comparison = annex["manifest"]["secondary_open_positions_comparison"]
+    assert comparison["status"] == "IDENTITIES_MATCH"
+    assert len(comparison["field_differences"]) == 1
+    assert comparison["field_differences"][0]["field"] == "Aktueller_Kurs"
+    with zipfile.ZipFile(annex["path"]) as archive:
+        positions = json.loads(archive.read("positions/positions.json"))
+    assert positions["open_positions"][0]["Aktueller_Kurs"] == "10.5"
+
+
+def test_event_normalizer_only_touches_marked_subblock():
+    from trading_radar_market_first import normalize_event_section
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Marktregime: risk-on; diese Marktzeile bleibt unverändert.\n"
+        "[[TRADING_RADAR_EVENTS_BEGIN]]\n"
+        "Keine relevanten Ereignisse im geprüften Zeitraum.\n"
+        "[[TRADING_RADAR_EVENTS_END]]\n"
+        "2. Relative Stärke und Kapitalrotation\nRS-Matrix: bleibt erhalten."
+    )
+    normalized, findings = normalize_event_section(report, today="2026-12-17")
+    assert findings == []
+    assert "Marktregime: risk-on; diese Marktzeile bleibt unverändert." in normalized
+    assert "* Keine relevanten Ereignisse im geprüften Zeitraum." in normalized
+    assert "RS-Matrix: bleibt erhalten." in normalized
+
+
+def test_five_part_render_keeps_only_five_main_sections_and_position_subset(tmp_path):
+    inputs, closed_csv = _sources(tmp_path)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    rendered, errors = five.render_five_part_report(
+        _legacy_report(), annex=annex, input_files=inputs, report_date=dt.date(2026, 12, 17),
+    )
+    assert five.validate_five_part_structure(rendered) == []
+    assert not errors
+    assert len(list(five.FIVE_HEADER_RE.finditer(rendered))) == 5
+    assert "ABC AG" in rendered and "XYZ Inc" in rendered
+    assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in rendered
+    assert "Geschlossene Positionen – letzte 10 tatsächliche Handelstage" in rendered
+    assert "Datei: " + Path(annex["path"]).name in rendered
+    assert "168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): 168/168" in rendered
+
+
+def test_current_report_168_nontradable_records_satisfy_completeness_without_sidecar(tmp_path):
+    inputs, closed_csv = _sources(tmp_path)
+    report = _legacy_report(nontradable_count=168)
+    annex = five.build_technical_annex(
+        report_text=report, input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    assert annex["manifest"]["completeness_status"] == "COMPLETE"
+    assert annex["manifest"]["record_counts"]["historical_nontradable_present"] == 168
+    assert five.validate_technical_annex(Path(annex["path"]), annex["sha256"]) == []
+    with zipfile.ZipFile(annex["path"]) as archive:
+        block = archive.read(
+            "evidence/nontradable_candidates_from_current_report_section_5.txt"
+        ).decode("utf-8")
+    assert block.count("Statusgruppe: NICHT HANDELBAR") == 168
+    assert "SETUP-167" in block
+
+
+def test_report_evidence_rejects_duplicate_setup_ids():
+    block = five._extract_nontradable_report_block(_legacy_report())
+    block = block.replace("SETUP-001", "SETUP-000", 1)
+    count, valid = five._nontradable_report_block_valid(block)
+    assert count == 168
+    assert valid is False
+
+
+def test_incomplete_current_report_nontradable_group_still_fails_closed(tmp_path):
+    inputs, closed_csv = _sources(tmp_path)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(nontradable_count=167), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    findings = five.validate_technical_annex(Path(annex["path"]), annex["sha256"])
+    assert annex["manifest"]["completeness_status"] == "INCOMPLETE"
+    assert any("168 historische" in item for item in findings)
+    assert any("NICHT-HANDELBAR" in item for item in findings)
+
+
+def test_closed_selection_is_strict_subset_of_full_history(tmp_path):
+    inputs, closed_csv = _sources(tmp_path, recent_closed=True)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    with zipfile.ZipFile(annex["path"]) as archive:
+        positions = json.loads(archive.read("positions/positions.json"))
+    assert positions["main_report_closed_positions_last_10_trading_days"] == positions["closed_positions"][:1]
+
+
+def test_drive_upload_helper_requires_matching_annex_hash_and_complete_manifest(tmp_path, monkeypatch):
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        import upload_to_drive
+    inputs, closed_csv = _sources(tmp_path)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    report_path = tmp_path / "Trading_Radar(2026-12-17).txt"
+    report_path.write_text(
+        "TECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
+        "\nSHA-256: " + annex["sha256"] + "\n", encoding="utf-8",
+    )
+    assert upload_to_drive.validierter_trading_radar_annex(report_path) == annex["path"]
+    report_path.write_text(
+        "TECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
+        "\nSHA-256: " + ("0" * 64) + "\n", encoding="utf-8",
+    )
+    assert upload_to_drive.validierter_trading_radar_annex(report_path) is None
+
+
+
+def test_public_report_gate_accepts_exact_five_part_structure():
+    from trading_radar_report_gate import validate_five_part_report
+    body = "\n\n".join(
+        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
+        for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
+    )
+    report = body.replace(
+        "Beleggebundener Inhalt für Abschnitt 1.",
+        "Beleggebundener Inhalt für Abschnitt 1.\n"
+        "[[TRADING_RADAR_EVENTS_BEGIN]]\nKeine relevanten Ereignisse.\n"
+        "[[TRADING_RADAR_EVENTS_END]]",
+    ).replace(
+        "Beleggebundener Inhalt für Abschnitt 3.",
+        "Beleggebundener Inhalt für Abschnitt 3.\n"
+        "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
+    )
+    assert validate_five_part_report(report) == []
+    assert validate_five_part_report(report.replace("5. Portfolio-Auswirkung", "6. Portfolio-Auswirkung"))
+
+
+def test_drive_report_upload_preserves_legacy_and_requires_complete_five_part_report(tmp_path, monkeypatch):
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        import upload_to_drive
+    inputs, closed_csv = _sources(tmp_path)
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="12345",
+        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+    )
+    report_path = tmp_path / "Trading_Radar(2026-12-17).txt"
+    legacy = _legacy_report() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+    report_path.write_text(legacy, encoding="utf-8")
+    assert upload_to_drive.validierter_trading_radar_report(
+        "SUCCESS", "FINAL", str(report_path), "success"
+    ) == str(report_path)
+
+    public_body = "\n\n".join(
+        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
+        for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
+    )
+    public_body = public_body.replace(
+        "Beleggebundener Inhalt für Abschnitt 1.",
+        "Beleggebundener Inhalt für Abschnitt 1.\n"
+        "[[TRADING_RADAR_EVENTS_BEGIN]]\nKeine relevanten Ereignisse.\n"
+        "[[TRADING_RADAR_EVENTS_END]]",
+    ).replace(
+        "Beleggebundener Inhalt für Abschnitt 3.",
+        "Beleggebundener Inhalt für Abschnitt 3.\n"
+        "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
+    )
+    public_body += (
+        "\n\nTECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
+        "\nSHA-256: " + annex["sha256"] + "\n"
+    )
+    report_path.write_text(public_body, encoding="utf-8")
+    assert upload_to_drive.validierter_trading_radar_report("SUCCESS", "FINAL", str(report_path), "success") == str(report_path)
+
+
+def test_thesis_json_restored_after_legacy_readability_compression():
+    report = "1. Trading-Radar\nMarkt\n2. Thesen-Update\nThesenregister – kompakte Übersicht:\n3. Ereignisradar\nEvents\n4. Assetklassenvergleich\nRS"
+    block = "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```"
+    restored, errors = five.restore_legacy_thesis_json_before_events(report, block)
+    assert errors == []
+    assert restored.index("2. Thesen-Update") < restored.index(block) < restored.index("3. Ereignisradar")
+    assert restored.count("TRADING_RADAR_THESEN_JSON") == 1
+
+
+def test_fallback_prompt_and_public_section_contract_are_synchronized():
+    import chatgpt_fallback_paket as fallback
+    from trading_radar_neuauswertung import PUBLIC_RADAR_SECTIONS
+    expected = (
+        "1 · Gesamtmarkt und Marktregime",
+        "2 · Relative Stärke und Kapitalrotation",
+        "3 · Thesen, Szenarien und Vorschau",
+        "4 · Technische Kandidaten und Trading",
+        "5 · Portfolio-Auswirkung",
+    )
+    assert PUBLIC_RADAR_SECTIONS == expected
+    for title in (
+        "1. GESAMTMARKT UND MARKTREGIME",
+        "2. RELATIVE STÄRKE UND KAPITALROTATION",
+        "3. THESEN, SZENARIEN UND VORSCHAU",
+        "4. TECHNISCHE KANDIDATEN UND TRADING",
+        "5. PORTFOLIO-AUSWIRKUNG",
+    ):
+        assert title in fallback.REPORT_WRITING_SPEC
+    assert "letzten zehn tatsächlichen Handelstagen" in fallback.REPORT_WRITING_SPEC
+    assert "numerischen oder erfundenen Wahrscheinlichkeiten" in fallback.REPORT_WRITING_SPEC
+    assert "Chancen außerhalb des Portfolios müssen sichtbar bleiben" in fallback.REPORT_WRITING_SPEC
+
+
+def test_closed_position_duplicate_detection_uses_trade_row_identity():
+    rows = [
+        {"Ticker": "ABC", "Einstiegsdatum": "2026-01-02", "Ausstiegsdatum": "2026-02-01", "Nr.": "17"},
+        {"Ticker": "ABC", "Einstiegsdatum": "2026-01-02", "Ausstiegsdatum": "2026-02-03", "Nr.": "18"},
+    ]
+    assert five._identity_errors(rows, "Geschlossene Positionen") == []
+    assert five._identity_errors([rows[0], rows[0]], "Geschlossene Positionen")
