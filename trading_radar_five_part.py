@@ -648,8 +648,9 @@ def build_technical_annex(
             record["embedded"] = True
         external_evidence_files.append(record)
 
-    # Preserve the report's old technical appendix as source evidence; it is
-    # not used to reconstruct the missing 168 candidate records.
+    # Preserve the report's old technical appendix as separate source evidence.
+    # The 168 non-tradable rows are preserved verbatim from the explicit current
+    # report block above; this legacy appendix is not used as a substitute.
     legacy_appendix = ""
     try:
         sections, _ = _legacy_sections(report_text)

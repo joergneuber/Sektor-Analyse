@@ -107,8 +107,12 @@ VERBINDLICHE ARBEITSREIHENFOLGE:
 1. Lies zuerst CHATGPT_FALLBACK_BERICHTSSTRUKTUR.txt. Diese Datei legt die
    konkrete Schreibweise und Reihenfolge des Fallback-Berichts fest.
 2. Lies danach die vollständige Sicherung_Gemini_Engine_Trading-Setups_Automatisierung.md.
-   Sie bleibt die übergeordnete Master-Spezifikation und hat bei inhaltlichen
-   oder strukturellen Konflikten immer Vorrang.
+   Sie bleibt für Datenbasis, fachliche Methodik, Quellenregeln, Handelsregeln
+   und Risikogrenzen maßgeblich. Für die Gliederung des veröffentlichten
+   Trading-Radar-Berichts gilt jedoch ausdrücklich die nachfolgende fünfteilige
+   öffentliche Struktur; ältere Abschnittsnummern und Kapitel der Masterdatei
+   sind interne Inhaltsreferenzen und dürfen die fünf Hauptabschnitte nicht
+   ersetzen oder zusätzliche Hauptabschnitte erzeugen.
 3. Verwende ausschließlich die tatsächlich beigefügten aktuellen Daten.
 
 VERBINDLICHER FÜNF-PHASEN-VERTRAG:
@@ -161,9 +165,14 @@ Verbindliche Rangfolge:
 3. CHATGPT_FALLBACK_ANWEISUNG.txt
    = Ausführungsauftrag für den Fallback.
 
-Bei einem Widerspruch gilt immer die Master-Spezifikation. Diese Strukturhilfe
-darf keine Regel, Kennzahl, Filterbedingung oder fachliche Bedeutung der
-Master-Spezifikation ändern.
+Die Master-Spezifikation bleibt für Datenbasis, Quellen, fachliche Methodik,
+Kennzahlen, Filterbedingungen, Handelsregeln und Risikogrenzen maßgeblich.
+Für die Gliederung des veröffentlichten Trading-Radar-Berichts ist dagegen
+die nachfolgende fünfteilige Struktur verbindlich und hat Vorrang vor älteren
+Kapitel- und Abschnittsnummern der Masterdatei. Deren Inhalte bleiben erhalten
+und werden den fünf Hauptabschnitten zugeordnet; sie erzeugen keine zusätzlichen
+Hauptabschnitte. Diese Strukturhilfe ändert keine fachliche Bedeutung oder
+operative Handelsregel der Master-Spezifikation.
 
 DATENBASIS
 Verwende ausschließlich die im ZIP enthaltenen Original-Eingabedateien sowie
