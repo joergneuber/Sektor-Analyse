@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import shutil
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ def create_diagnostics(
     commit_sha: str,
     source_dir: Path,
     output_dir: Path,
+    annex_path: Path | None = None,
 ) -> dict[str, Any]:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", run_date):
         raise ValueError("run_date must use YYYY-MM-DD")
@@ -90,6 +92,35 @@ def create_diagnostics(
             record["csv_parse_error"] = parse_error
         files.append(record)
 
+    if annex_path is None:
+        candidate_annex = source_dir / f"Trading_Radar_Anlage({run_date}).zip"
+        annex_path = candidate_annex if candidate_annex.is_file() else None
+    technical_annex: dict[str, Any] = {"status": "MISSING"}
+    if annex_path is not None and Path(annex_path).is_file():
+        annex_path = Path(annex_path)
+        try:
+            with zipfile.ZipFile(annex_path, "r") as archive:
+                bad_member = archive.testzip()
+                if bad_member:
+                    raise ValueError(f"ZIP-CRC-Fehler: {bad_member}")
+                annex_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            technical_annex = {
+                "status": annex_manifest.get("completeness_status", "UNKNOWN"),
+                "filename": annex_path.name,
+                "size_bytes": annex_path.stat().st_size,
+                "sha256": _sha256(annex_path),
+                "schema_version": annex_manifest.get("schema_version"),
+                "record_counts": annex_manifest.get("record_counts", {}),
+                "missing_sources": annex_manifest.get("missing_sources", []),
+            }
+        except Exception as exc:
+            technical_annex = {
+                "status": "INVALID",
+                "filename": annex_path.name,
+                "sha256": _sha256(annex_path),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
     manifest = {
         "artifact_type": "trading-radar-run-diagnostics",
         "schema_version": 1,
@@ -99,6 +130,7 @@ def create_diagnostics(
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "included_files": files,
         "missing_files": missing,
+        "technical_annex": technical_annex,
         "scope_note": (
             "Only date-matched strategy setup CSVs are included. "
             "No positions, credentials, caches, or other workspace files."
