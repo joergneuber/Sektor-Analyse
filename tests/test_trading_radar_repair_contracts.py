@@ -482,21 +482,26 @@ def test_candidate_source_inventory_parses_rows_instead_of_only_listing_files(tm
     tree = ast.parse(source)
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                 and n.name == "_trading_radar_kandidatenquellen_absichern")
-    namespace = {"os": os, "re": __import__("re")}
+    gate = load_gate()
+    namespace = {
+        "os": os, "re": __import__("re"),
+        "_is_objectively_verifiable_trigger": gate._is_objectively_verifiable_trigger,
+        "_objective_trigger_direction_matches": gate._objective_trigger_direction_matches,
+    }
     exec(compile(ast.Module(body=[node], type_ignores=[]), "candidate_helper.py", "exec"), namespace)
     csv_path = tmp_path / "scanner_kandidaten.csv"
     csv_path.write_text(
-        "Ticker;Name;Status;Trigger;Einstieg;Stop;TP1\n"
-        "ABC;Alpha Beta AG;confirmed;Schlusskurs ueber 105;100;95;110\n"
-        "XYZ;Xylon AG;watch;Ruecklauf an 50-Tage-Linie;20;18;24\n"
-        "BAD;Bad Corp;rejected;;10;8;12\n",
+        "Ticker;Name;Status;Trigger;Richtung;Datenstichtag;Einstieg;Stop;TP1;CRV1\n"
+        "ABC;Alpha Beta AG;confirmed;Schlusskurs über 105;Long;2026-12-17;100;95;110;1.5\n"
+        "XYZ;Xylon AG;watch;Schlusskurs über 21;Long;2026-12-17;20;18;24;1.2\n"
+        "BAD;Bad Corp;rejected;;Long;2026-12-17;10;8;12;1.5\n",
         encoding="utf-8",
     )
     report = "5. Technische Kandidaten\nKeine Kandidaten.\n\n6. Portfolio & Risiko\n"
     result = namespace["_trading_radar_kandidatenquellen_absichern"](
         report, {"scanner": str(csv_path)}
     )
-    assert "Alpha Beta AG (ABC)" in result and "BESTÄTIGTE SETUPS" in result
+    assert "Alpha Beta AG (ABC)" in result and "JETZT TECHNISCH PRÜFEN" in result
     assert "Xylon AG (XYZ)" in result and "WATCHLIST" in result
     assert "Bad Corp (BAD)" in result and "VERWORFENE KANDIDATEN" in result
     assert "Quellzeile: 2" in result and "Quellzeile: 3" in result

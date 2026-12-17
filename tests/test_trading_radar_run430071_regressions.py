@@ -10,7 +10,7 @@ from trading_radar_neuauswertung import (
     validate_radar_report_strict,
     validate_thesis_ids_match_report,
 )
-from trading_radar_report_gate import validate_report
+from trading_radar_report_gate import validate_report, _objective_trigger_direction_matches
 from trading_radar_thesen import (
     extract_thesis_payload,
     synchronize_report_versions,
@@ -129,7 +129,7 @@ def test_m07_rejects_second_formal_observation_with_same_value_and_placeholder_p
     assert any("M-07: Jede abweichende 10Y-Treasury-Beobachtung" in error for error in errors), errors
 
 
-def test_m09_explicit_short_is_not_erased_by_unavailability_phrase_in_same_field():
+def test_m09_explicit_short_does_not_override_missing_objective_trigger():
     report = _report()
     original = "Richtung: NICHT VERFÜGBAR (keine Richtungsangabe in der Scannerquelle)"
     assert original in report
@@ -138,8 +138,17 @@ def test_m09_explicit_short_is_not_erased_by_unavailability_phrase_in_same_field
         "Richtung: SHORT (keine Richtungsangabe in der Scannerquelle)",
         1,
     )
+    # The fixture now carries a numeric source-bound trigger; downgrade it to
+    # a qualitative pattern label so this test isolates the missing-trigger
+    # contract while preserving the explicit SHORT token in the direction field.
+    report = report.replace(
+        "Trigger: Schlusskurs unter 79.95",
+        "Trigger: Scanner-Setup: Pullback-Zone",
+        1,
+    )
     errors = validate_report(report)
-    assert any("M-09:" in error and "Stop-/TP1" in error for error in errors), errors
+    assert any("M-09:" in error and "Trigger" in error for error in errors), errors
+    assert _objective_trigger_direction_matches("Schlusskurs unter 100", "SHORT")
 
 
 def test_event_normalizer_downgrades_existing_live_status_when_date_or_source_is_unverified():
@@ -278,28 +287,63 @@ def test_m07_single_narrative_reference_keeps_its_own_placeholder_exception():
     assert not any("M-07: Jede abweichende 10Y-Treasury-Beobachtung" in error for error in errors)
 
 
-def test_m09_short_with_explanation_is_rejected_when_levels_have_long_geometry():
-    report = _report()
-    report = report.replace(
-        "Richtung: NICHT VERFÜGBAR (keine Richtungsangabe in der Scannerquelle)",
-        "Richtung: SHORT (keine Richtungsangabe in der Scannerquelle)",
-        1,
+def test_m09_short_with_upward_trigger_is_directionally_rejected():
+    report = re.sub(
+        r"(?m)^(\s*(?:[-*•]\s*)?Trigger:\s*)Schlusskurs\s+unter\s+[+-]?\d+(?:[.,]\d+)?\s*$",
+        r"\1Schlusskurs über 100",
+        _short_report_with_verified_trigger(),
+        count=1,
     )
     errors = validate_report(report)
-    assert any("M-09:" in error and "unplausible" in error for error in errors), errors
+    assert any(
+        "M-09: Kandidat 1" in error and "Richtung nicht zur Handelsrichtung passt" in error
+        for error in errors
+    ), errors
+    assert not _objective_trigger_direction_matches("Schlusskurs über 100", "SHORT")
 
 
-def test_m09_short_with_explanation_is_accepted_with_consistent_short_geometry():
+def _short_report_with_verified_trigger():
     report = _report()
     report = report.replace(
         "Richtung: NICHT VERFÜGBAR (keine Richtungsangabe in der Scannerquelle)",
-        "Richtung: SHORT (keine Richtungsangabe in der Scannerquelle)",
+        "Richtung: SHORT",
         1,
     )
+    report = report.replace(
+        "Datenstichtag: NICHT VERFÜGBAR (kein Datenstichtag in der Scannerquelle)",
+        "Datenstichtag: 2026-11-10",
+        1,
+    )
+    report = report.replace(
+        "Trigger: Scanner-Setup: Pullback-Zone; Chartmuster: Hammer",
+        "Trigger: Schlusskurs unter 100",
+        1,
+    )
+    return report
+
+
+def test_m09_short_with_verified_downward_trigger_rejects_long_level_geometry():
+    errors = validate_report(_short_report_with_verified_trigger())
+    assert any("M-09: Kandidat 1" in error and "unplausible Stop-/TP1-Lage" in error for error in errors), errors
+
+
+def test_m09_short_with_verified_downward_trigger_accepts_consistent_short_geometry():
+    report = _short_report_with_verified_trigger()
     report = report.replace("  - Stop: 71.39", "  - Stop: 89.93", 1)
     report = report.replace("  - TP1: 89.93", "  - TP1: 71.39", 1)
     errors = validate_report(report)
-    assert not any("M-09:" in error for error in errors), errors
+    assert not any("M-09: Kandidat 1" in error and "unplausible Stop-/TP1-Lage" in error for error in errors), errors
+
+
+def test_m09_short_with_verified_upward_trigger_is_rejected_by_direction_gate():
+    report = re.sub(
+        r"(?m)^(\s*(?:[-*•]\s*)?Trigger:\s*)Schlusskurs\s+unter\s+[+-]?\d+(?:[.,]\d+)?\s*$",
+        r"\1Schlusskurs über 100",
+        _short_report_with_verified_trigger(),
+        count=1,
+    )
+    errors = validate_report(report)
+    assert any("M-09: Kandidat 1" in error and "Richtung nicht zur Handelsrichtung passt" in error for error in errors), errors
 
 
 def test_market_first_rejects_impossible_calendar_date():

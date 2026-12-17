@@ -137,8 +137,8 @@ def test_candidate_register_links_sector_direction_thesis_and_cutoff(tmp_path):
     setups = tmp_path / "Setups(2026-11-04).csv"
     setups.write_text(
         "Ticker;Name;Sektor;Richtung;Thesen-ID;Datenstichtag;Status;Trigger;Einstieg;Stop;TP1;CRV1;Setup_ID\n"
-        "CVX;Chevron Corporation;Energie;Long;MARKTREGIME_2026_11;2026-11-03;VALIDE;Bruch des Hochs;150;140;165;1,5;COMMON_SETUP\n"
-        "XOM;Exxon Mobil;Energie;Long;MARKTREGIME_2026_11;2026-11-03;VALIDE;Breakout;120;112;132;1,4;COMMON_SETUP\n",
+        "CVX;Chevron Corporation;Energie;Long;MARKTREGIME_2026_11;2026-11-03;VALIDE;Schlusskurs über 150;150;140;165;1,5;COMMON_SETUP\n"
+        "XOM;Exxon Mobil;Energie;Long;MARKTREGIME_2026_11;2026-11-03;VALIDE;Schlusskurs über 120;120;112;132;1,4;COMMON_SETUP\n",
         encoding="utf-8",
     )
     trendwende = tmp_path / "Trendwende_Setups(2026-11-04).csv"

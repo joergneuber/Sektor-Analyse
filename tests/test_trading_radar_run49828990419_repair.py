@@ -32,7 +32,7 @@ def _repair_report() -> tuple[str, str]:
     return original, repaired
 
 
-def test_run49828990419_replay_reaches_all_report_gates(tmp_path):
+def test_run49828990419_replay_keeps_undated_generic_candidates_blocked(tmp_path):
     original, repaired = _repair_report()
 
     assert audit_market_first_content(repaired) == []
@@ -83,8 +83,13 @@ def test_run49828990419_replay_reaches_all_report_gates(tmp_path):
         [sys.executable, str(ROOT / "trading_radar_report_gate.py"), str(report_path)],
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "REPORT_CHECK=PASS" in result.stdout
+    # This historical report has no source-bound, dated numeric trigger
+    # for its candidate records. The P0 contract must therefore keep the
+    # report blocked instead of upgrading legacy setup labels to trades.
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "REPORT_CHECK=FAIL" in result.stdout
+    assert "M-09:" in result.stdout
+    assert "M-06:" in result.stdout
 
 
 def test_run49828990419_legal_suffix_names_are_resolved_from_source(tmp_path):
