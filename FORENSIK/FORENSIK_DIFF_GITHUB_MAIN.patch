@@ -1,0 +1,2615 @@
+--- a/Trading_Radar_Alleinauswertung.py
++++ b/Trading_Radar_Alleinauswertung.py
+@@ -92,15 +92,24 @@
+ from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, validate_ohlcv_audit, SECTOR_ETF_LABELS
+ from trading_radar_report_gate import (
+     validate_report as validate_trading_radar_report,
++    validate_five_part_report as validate_trading_radar_five_part_report,
+     extract_us10y_observations,
+     _us10y_observation_records,
+     _treasury_observation_has_complete_provenance,
+     _is_objectively_verifiable_trigger,
+     _objective_trigger_direction_matches,
+ )
++from trading_radar_five_part import (
++    build_technical_annex as _build_trading_radar_technical_annex,
++    render_five_part_report as _render_trading_radar_five_part_report,
++    restore_legacy_thesis_json_before_events as _restore_trading_radar_thesis_json,
++)
+ 
+ # Findings from the report-save validation stage are carried to post-save gates.
+ _TRADING_RADAR_FINALITY_FINDINGS = []
++# Only the live production entrypoint enables the public five-part renderer.
++# Direct writer calls in historical tests/fixtures remain legacy-compatible.
++_TRADING_RADAR_FIVE_PART_RENDER_ENABLED = False
+ 
+ 
+ _SECTION_RE = re.compile(
+@@ -1053,6 +1062,9 @@
+     "Performance(...).csv": ["Performance(*).csv"],
+     "Performance_EU(...).csv": ["Performance_EU(*).csv"],
+     "Offene Positionen+Check.csv": ["Offene Positionen+Check.csv"],
++    "Offene Positionen+Check.xlsx": ["Offene Positionen+Check.xlsx"],
++    # Sekundäre Plausibilitätsquelle; überschreibt niemals den Master-Tab.
++    "Offene_Positionen.xlsx": ["Offene_Positionen.xlsx"],
+     # PDF-Ausgaben des aktuellen Positionslaufs: zusaetzliche Syntheseinformation,
+     # aber keine Ersatzquelle fuer die autoritative CSV/Tab-2-Faktenbasis.
+     "Offene Positionen+Check.pdf": ["Offene Positionen+Check.pdf"],
+@@ -1314,6 +1326,47 @@
+             f"modified={master.get('modifiedTime')} | folder={DRIVE_FOLDER_ID}"
+         )
+ 
++        # Run-bound byte-preserving workbook export of the exact same Drive
++        # master. This retains both tabs as the source artifact for the annex;
++        # the CSV/Sheets reads below remain the operational facts pipeline.
++        master_xlsx_path = os.path.join(os.getcwd(), "Offene Positionen+Check.xlsx")
++        master_xlsx_tmp = master_xlsx_path + ".download.tmp"
++        if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
++            _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = None
++        if os.path.exists(master_xlsx_path):
++            os.remove(master_xlsx_path)
++        try:
++            export_request = service.files().export_media(
++                fileId=spreadsheet_id,
++                mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++            )
++            with io.FileIO(master_xlsx_tmp, "wb") as handle:
++                downloader = MediaIoBaseDownload(handle, export_request)
++                done = False
++                while not done:
++                    _, done = downloader.next_chunk()
++            import openpyxl
++            workbook_check = openpyxl.load_workbook(master_xlsx_tmp, read_only=True, data_only=True)
++            required_tabs = {"Offene Positionen+Check", "Geschlossene Positionen"}
++            if not required_tabs.issubset(set(workbook_check.sheetnames)):
++                raise RuntimeError(
++                    "Master-XLSX enthält nicht beide erforderlichen Tabs: "
++                    + ", ".join(sorted(required_tabs - set(workbook_check.sheetnames)))
++                )
++            workbook_check.close()
++            os.replace(master_xlsx_tmp, master_xlsx_path)
++            if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
++                _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = master_xlsx_path
++            print(f"10.5 MASTER-XLSX: beide Originaltabs exportiert -> {master_xlsx_path}")
++        except Exception as export_exc:
++            print(
++                "WARNUNG 10.5: Vollständiger Master-XLSX-Export nicht verfügbar; "
++                f"CSV-/Tab-2-Fakten bleiben getrennt, Anlagen-Gate wird sperren ({type(export_exc).__name__}: {export_exc})."
++            )
++        finally:
++            if os.path.exists(master_xlsx_tmp):
++                os.remove(master_xlsx_tmp)
++
+         metadata_request = sheets.spreadsheets().get(
+             spreadsheetId=spreadsheet_id,
+             fields="sheets.properties(title,index,sheetId)"
+@@ -1543,6 +1596,61 @@
+         except Exception as e:
+             print(f"WARNUNG: Nachladen von {prefix} fehlgeschlagen ({e}) - wird uebersprungen.")
+     return gefunden
++
++
++def lade_sekundaere_positionsdatei_von_drive():
++    """Lädt Offene_Positionen.xlsx nur als read-only Plausibilitätsquelle."""
++    lokaler_name = "Offene_Positionen.xlsx"
++    try:
++        service = get_drive_service()
++        if service is None:
++            return None
++        query = (
++            f"name = '{lokaler_name}' and '{DRIVE_FOLDER_ID}' in parents "
++            "and trashed = false"
++        )
++        result = service.files().list(
++            q=query, spaces="drive", fields="files(id,name,modifiedTime,size)",
++            orderBy="modifiedTime desc", pageSize=10,
++        ).execute()
++        files = result.get("files", [])
++        if not files:
++            print("INFO: Sekundäre Positions-Plausibilitätsquelle Offene_Positionen.xlsx fehlt; Master-Quelle bleibt maßgeblich.")
++            return None
++        if len(files) > 1:
++            raise RuntimeError(
++                "Mehrere sekundäre Offene_Positionen.xlsx im Projektordner; "
++                "Plausibilitätsquelle ist nicht eindeutig: "
++                + ", ".join(f"{item.get('id')} (modified={item.get('modifiedTime')})" for item in files)
++            )
++        request = service.files().get_media(fileId=files[0]["id"])
++        temp_path = lokaler_name + ".download.tmp"
++        try:
++            with io.FileIO(temp_path, "wb") as handle:
++                downloader = MediaIoBaseDownload(handle, request)
++                done = False
++                while not done:
++                    _, done = downloader.next_chunk()
++            import openpyxl
++            workbook = openpyxl.load_workbook(temp_path, read_only=True, data_only=True)
++            if not workbook.sheetnames:
++                raise RuntimeError("Sekundäre Positionsdatei enthält keine Tabellenblätter")
++            workbook.close()
++            os.replace(temp_path, lokaler_name)
++        finally:
++            if os.path.exists(temp_path):
++                os.remove(temp_path)
++        print(
++            f"INFO: Sekundäre Positions-Plausibilitätsquelle geladen: {files[0].get('name')} "
++            f"| modified={files[0].get('modifiedTime')} | Drive-ID={files[0].get('id')}"
++        )
++        return lokaler_name
++    except Exception as exc:
++        print(
++            f"WARNUNG: Sekundäre Positions-Plausibilitätsquelle nicht lesbar "
++            f"({type(exc).__name__}: {exc}); Master-Quelle bleibt unverändert."
++        )
++        return None
+ 
+ 
+ def lade_hebeltrader_datei_von_drive(lokaler_pfad):
+@@ -1800,8 +1908,8 @@
+ 
+     out.extend([
+         "",
+-        "7.4 GESCHLOSSENE POSITIONEN – LETZTE 3 TAGE",
+-        geschlossene_7_4 or "Keine geschlossene Position innerhalb der letzten 3 Kalendertage."
++        "7.4 GESCHLOSSENE POSITIONEN – LETZTE 10 HANDELSTAGE",
++        geschlossene_7_4 or "Keine geschlossene Position innerhalb der letzten 10 tatsächlichen Handelstage laut autoritativer Tab-2-Prüfung."
+     ])
+     return "\n".join(out).strip() + "\n"
+ 
+@@ -1901,7 +2009,7 @@
+         "", "10.4 Positionen, deren These schwächer wird",
+         "[GEMINI-INTERPRETATION]",
+         "", "10.5 Geschlossene Positionen",
+-        geschlossene_10_5 or "Keine geschlossene Position innerhalb der letzten 3 Kalendertage."
++        geschlossene_10_5 or "Keine geschlossene Position innerhalb der letzten 10 tatsächlichen Handelstage laut autoritativer Tab-2-Prüfung."
+     ])
+     return "\n".join(out).strip() + "\n"
+ 
+@@ -4113,6 +4221,12 @@
+     gefunden = {}
+     for name, muster_liste in DATEIMUSTER.items():
+         gefunden[name] = finde_datei(muster_liste)
++
++    # Die sekundäre XLSX-Datei dient ausschließlich dem Plausibilitätsabgleich;
++    # sie überschreibt niemals die autoritative Drive-Masterquelle.
++    # Nie eine lokal verbliebene XLSX als aktuelle Plausibilitätsquelle verwenden.
++    # Es zählt ausschließlich der in diesem Lauf frisch gelesene Drive-Stand.
++    gefunden["Offene_Positionen.xlsx"] = lade_sekundaere_positionsdatei_von_drive()
+ 
+     # B28: HEBELTRADER-Analyse-Daten sind nur für denselben Kalendertag
+     # gültig. Ein älterer Export darf bei fehlendem Tagesexport nicht einspringen.
+@@ -8747,9 +8861,10 @@
+     modell_index = 0
+     aktuelles_modell = GEMINI_MODELLREIHENFOLGE[modell_index]
+ 
+-    # Harte Datenqualitaetskontrolle fuer Punkt 2: Der Makro-Block darf nur
+-    # dann numerische Base/Bull/Bear-Wahrscheinlichkeiten erzeugen, wenn
+-    # makro_szenario.py den Gatekeeper freigegeben hat. Die restliche
++    # Harte Datenqualitaetskontrolle fuer Punkt 2: Das Makro-Gate steuert die
++    # Zulässigkeit der Datenbasis. Der öffentliche Bericht verwendet unabhängig
++    # davon kein fixes Base/Bull/Bear-Schema und keine numerischen Wahrscheinlichkeiten.
++    # Die restliche
+     # Tagesauswertung bleibt davon unabhaengig.
+     # Ausfall oder fehlende Makro-Datei = harte Sperre. Das verhindert, dass
+     # Gemini aus den übrigen Markt-/Setup-Dateien trotzdem ein scheinbar
+@@ -8852,6 +8967,7 @@
+                     "Verarbeite die bereitgestellten Dateien wie in der Anleitung beschrieben. "
+                     "Falls die Datei 'Letzter_Trading_Radar(...).txt' bereitgestellt wurde, nutze sie ausschließlich als Vergleichsbasis für Abschnitt 1.1. Aktuelle Zahlen und aktuelle technische Werte stammen ausschließlich aus den aktuellen Tagesdateien; der Vorgängerbericht darf keine aktuellen Werte überschreiben. "
+                     "PERSISTENTER LANGZEIT-KONTEXT: Falls die Datei 'Gemini_Auswertung_Historie.txt' bereitgestellt wurde, nutze sie zusaetzlich als vollständige persistente Historie ueber mehrere Laeufe. Sie dient dazu, Entwicklungen von Investmentthesen, Fruehsignalen, handelbaren Chancen, Widerspruechen und Edelmetallideen ueber mehrere Tage zu erkennen. Verwende sie NICHT als Quelle fuer aktuelle numerische Werte, aktuelle Kurse, aktuelle Stops/TPs, aktuelle Makrodaten oder aktuelle technische Kennzahlen. Diese stammen ausschliesslich aus den aktuellen Tagesdateien. Wenn eine These in der Historie mehrfach auftaucht, beschreibe die Entwicklung nur, wenn sie durch die Historie und/oder aktuelle Daten belegbar ist. Am Montag oder nach einem Lauf-Ausfall darf die Historie ausdruecklich mehrere vorherige Laeufe miteinander verbinden; 1.1 vergleicht dennoch den aktuellen Lauf primaer mit dem unmittelbar vorherigen verfuegbaren Lauf. "
++                    "PORTFOLIO-UNABHÄNGIGKEIT: Marktuniversum, Marktbreite, relative Stärke, Thesen und technische Kandidaten zuerst unabhängig vom Portfolio ermitteln. Offene Positionen dürfen weder Suchraum noch Markt-/Sektorenauswahl noch Kandidatenliste begrenzen. Chancen außerhalb des Portfolios müssen sichtbar bleiben. Portfolioauswirkung erst nach der unabhängigen Markt-/Thesen-/Kandidatenanalyse. Geschlossene Positionen dürfen nicht als Filter für neue Chancen dienen. "
+                     "PRIORITAET FRUEHE ENTDECKUNG: Arbeite zwingend in drei getrennten Schritten: (1) zuerst ein kandidatenunabhaengiger Gesamtscan ueber den gesamten bereitgestellten Research A+B+C+D, insbesondere Makro, Geopolitik, Oel/Rohstoffe, Inflation, Zentralbanken, Zinsen, Liquiditaet, Waehrungen, Sektoren und Marktstruktur; (2) erst danach fuer jede relevante These Veraenderung -> Treiber -> Belege -> Kausalzusammenhang -> moeglicher Kapitalfluss -> naechster bestaetigter Kalenderkatalysator pruefen; (3) erst danach vorhandene Setups, Watchlists und offene Positionen gegen die These abgleichen. Ein grosses Discovery-Thema darf ausdruecklich ohne bestehenden Kandidaten ausgegeben werden. Oel/Rohstoffe sind dabei ausdruecklich als Bruecke zwischen Geopolitik, Inflation, Zentralbanken, Zinsen, Transport, Chemie, Industrie und Energieaktien zu pruefen. Ein vorhandener Kandidat darf die Discovery-These weder erzeugen noch in ein Setup umwandeln. Der bestehende Sektor-Rotations-Score darf als objektiver Beleg aus den bereitgestellten Daten verwendet werden; Gemini darf daraus keinen eigenen Discovery-Score erzeugen und darf ihn niemals als alleinigen Grund fuer eine These oder ein Setup verwenden. "
+                     "und erstelle die vollstaendige Daten-Uebersicht. "
+                     "INTERNE KANDIDATEN-/EINZELCHECK-DATEN: Die folgende von Python erzeugte A/B/C-Zuordnung ist ausschließlich eine autoritative interne Faktenquelle. Sie dient Gemini zur Interpretation der bestehenden Kandidaten-, Watchlist- und Technikdaten, darf aber niemals als eigene Ausgabestruktur, Zwischenüberschrift oder nummerierter Abschnitt der fertigen Auswertung erscheinen. Die alleinige autoritative Struktur der fertigen Auswertung ist ausschließlich die verbindliche 1–11-Struktur. A/B/C-Statuswerte dürfen in den fachlich passenden Abschnitten erwähnt werden, wenn sie für die Investmentaussage relevant sind. Die Kategoriezuordnung darf nicht verändert, ergänzt oder aus historischen Daten rekonstruiert werden. Historische Daten dienen nur dem ausdrücklich erlaubten Status-/Entwicklungsvergleich.\n\n"
+@@ -8861,13 +8977,14 @@
+                      "VERBINDLICHES TRADE-STORY-UNIVERSUM: Wenn 'Trade_Story_Universum(<Datum>).json' vorhanden ist, ist dieses taeglich neu erzeugte JSON die autoritative Discovery-/Handoff-Schicht. Jeder echte HEBELTRADER-Fund, einschliesslich KAUFKANDIDAT A/B/C und KEIN KANDIDAT, gehoert zum Universum. KEIN KANDIDAT ist dabei nur Universums-/Discovery-Mitglied und keine konkrete Setup-Quelle. VALIDE SETUP darf nur aus candidates mit trade_story_status='FINAL_VALIDE' stammen; VORBEREITET nur aus candidates mit trade_story_status='VORBEREITET'; NICHT_FINAL_QUALIFIZIERT darf ausschließlich als nicht final qualifizierter Kandidat in die Beobachtungs-/Teilvollständig-Ebene einfließen. Eine offene Position ist nur Kontext und kein Ausschluss. Ein STATUSKONFLIKT (z.B. gleichzeitig Long und Short) darf nicht als eindeutiges Setup dargestellt werden. Das Universum darf durch Top-Sektor-Zugehoerigkeit nicht nachtraeglich verengt werden. "
+                      "BITCOIN-REGEL IM TRADE-STORY-UNIVERSUM: Pi-Cycle-Bottom DOWN-Cross (150-EMA von oben nach unten durch 0.745*471SMA) ist LONG/AKKUMULATION und kann VALIDE SETUP sein. Pi-Cycle UP-Cross beendet die Akkumulationsphase und ist kein generisches SELL. 50W-SMA UP-Cross ist LONG/BUY; 50W-SMA DOWN-Cross ist EXIT/SELL und daher kein Long-Kandidat. Verwende ausschliesslich die strukturierten Bitcoin-Felder im Tagesuniversum. "
+                     "HEBELTRADER-EINZELCHECK / INTERNE DATENQUELLE: Falls die bereitgestellte Datei 'hebeltrader_einzel_check.json' vorhanden ist, nutze sie als strukturierte Quelle fuer die zuletzt erfolgreich verarbeitete HEBELTRADER-Ausgabe und verwende die aus Drive synchronisierte neueste Version, falls sie neuer ist. Diese Datenquelle ist KEINE eigene Ausgabekategorie. Ihre A/B/C-/Technik-/Setup-Informationen duerfen ausschließlich in die fachlich passenden Abschnitte der verbindlichen 1–11-Struktur einfließen. Insbesondere darf daraus niemals eine zusätzliche nummerierte Ausgabestruktur erzeugt werden. Die bestehende einzel_check.py-Logik, insbesondere A/B/C, Momentum, Gruende, Risiken und die Watchlist-Bereinigung nach >45 Tagen ohne A/B/C, darf nicht neu berechnet, veraendert, aufgehoben oder ersetzt werden. Fuer konkrete technische Details sind ausschließlich die bereits berechneten Felder aus den bereitgestellten autoritativen Einzel-Check-/HebelTrader-Daten zu verwenden. Einstieg, Stop, TP1, TP2 und CRV duerfen nur angegeben werden, wenn sie aus bereitgestellten Daten ersichtlich sind; fehlende Werte duerfen nicht erfunden oder geschaetzt werden. Wenn aus den vorhandenen technischen Daten eine Ableitung transparent moeglich ist, muss sie als Ableitung gekennzeichnet werden. Breakout allein aktiviert Fibonacci nicht; Fibonacci/Extension nur bei qualifizierter und bestaetigter A-B-C-Struktur. Wenn die HEBELTRADER-JSON fehlt, erfinde keinen HEBELTRADER-Inhalt. Fuer A-Kandidaten, die nicht aus HEBELTRADER stammen, nutze die bereitgestellte einzel_check_historie.jsonl ausschließlich als autoritative technische Historie des aktuellen Auswertungstages. Die Beobachtungsliste bleibt ausschließlich fuer Status, Quelle und Watchlist-Zugehoerigkeit massgeblich. Die sichtbare Darstellung richtet sich ausschließlich nach der verbindlichen 1–11-Struktur. "
++"FÜNFTEILIGER ÖFFENTLICHER BERICHT: Die interne 1–11-Struktur ist nur ein validiertes Zwischenformat. Der finale Python-Renderer ordnet sie verbindlich in fünf Hauptabschnitte um: 1 Gesamtmarkt und Marktregime, 2 Relative Stärke und Kapitalrotation, 3 Thesen/Szenarien/Vorschau, 4 Technische Kandidaten und Trading, 5 Portfolio-Auswirkung. Keine zusätzlichen Hauptabschnitte. Das Portfolio bleibt nachgelagerte Wirkung und darf die Abschnitte 1–4 nicht begrenzen. "
+ "PORTFOLIO-MAKRO-ABGLEICH / WARNER: Vergleiche die autoritativen offenen Positionen mit dem von Gemini aus dem Makro-Datenpaket abgeleiteten Marktumfeld und den Sektorwirkungen. Wenn eine offene Position klar oder zunehmend gegen das Makro-Bild bzw. die relevante Sektorwirkung laeuft, MUSS dies in 10.1 Sofortiger Handlungsbedarf als '⚠ MAKRO-KONFLIKT' gekennzeichnet und die betroffene Position namentlich/Ticker zugeordnet werden. Nenne kurz den konkreten Widerspruch aus den vorhandenen Daten. Das ist eine Warnung zur erneuten Pruefung, KEINE automatische Verkaufs-/Kaufempfehlung und keine neue technische Kennzahl. Wenn kein belastbarer Konflikt aus den bereitgestellten Daten ableitbar ist, erfinde keinen.\nLITHIUM-DATENTRENNUNG: 'Lithium' mit STATUS=PROXY ist ausschließlich der LIT-Proxy. Der separat bereitgestellte 'Lithium TE' Wert ist der autoritative Lithiumcarbonat-Referenzwert in CNY/T und darf nicht mit dem LIT-Proxy gleichgesetzt, ersetzt oder als derselbe Preis dargestellt werden. Verwende fuer Lithium TE ausschließlich den letzten tatsaechlich verfuegbaren Datenstand <= Datenabrufdatum des aktuellen Makro_Briefings. Übernimm Wert, Einheit und den tatsächlichen Datenstand exakt aus dem Datenpaket; ein älterer legitimer Datenstand darf nicht als aktuelleres Datum ausgegeben werden. Wenn kein belastbarer Wert <= Zieldatum vorhanden ist, verwende NICHT VERFUEGBAR und erfinde keinen Wert.\nPUNKT-7-ARCHITEKTUR: Der bestehende Makro-/Portfolio-Datenblock bleibt autoritativ; Python liefert die Fakten, Gemini interpretiert nur die qualitative Ebene.\nFINAL-SYNTHESE – VOLLSTAENDIGE MARKTBREITE: Nutze fuer die Synthese nicht nur die kompakten 7.1-Kernwerte. Der finale Fakten-Handoff enthaelt das vollstaendige aktuelle Markt-/Index-Briefing und den Live-Benchmark. Beziehe relevante Entwicklungen, Marktbreite, regionale Divergenzen und Querverbindungen aktiv ein, wenn sie eine These erklaeren, bestaetigen, abschwaechen oder neu entstehen lassen. Nicht jede Zahl muss genannt werden; die vollstaendige Datenbasis soll aber verfuegbar sein. Vermeide reine Aufzaehlung und leite aus mehreren Datenpunkten eine belastbare Synthese ab.\nPUNKT-10-ARCHITEKTUR: Python stellt die autoritative Positionsfaktenbasis bereit und erzeugt 10.5 geschlossene Positionen deterministisch. Gemini erzeugt 10.1, 10.2, 10.3 und 10.4 als qualitative Interpretation. 10.3 darf ausschließlich Positionen enthalten, bei denen sich die Investmentthese gegenüber dem vorherigen Lauf bzw. der bereitgestellten Historie belastbar verändert hat. Gemini darf in 10.3/10.5 keine Faktenblöcke erzeugen.\nPOSITIONSZAHLEN-GATE: Bei jeder offenen oder geschlossenen Position sind Einstieg, Aktueller Kurs, Stop, TP1 und TP2 strikt positionsgebunden. Niemals den aktuellen Kurs als Einstieg, den Einstieg als aktuellen Kurs oder Stop/TP-Werte aus einer anderen Position übernehmen. Wenn eine Zahl nicht in der autoritativen Positionsquelle vorhanden ist, lasse sie weg statt sie zu schätzen oder zu rekonstruieren.\n"
+                     "AUTORITATIVE OFFENE-POSITIONEN-LISTE (ausschließlich aus Offene Positionen+Check.csv):\n"
+                     + (offene_quelle or "(keine offenen Positionen gefunden)") + "\n"
+                     "AUTORITATIVE FAKTENBASIS FUER 10.5 AUS TAB 2 VON 'Offene Positionen+Check':\n"
+-                    + (geschlossene_10_5 or "(keine geschlossene Position innerhalb der letzten 3 Kalendertage)") + "\n"
++                    + (geschlossene_10_5 or "(keine geschlossene Position innerhalb der letzten 10 tatsächlichen Handelstage)") + "\n"
+                     "Für 10.5 gilt ausschließlich diese Tab-2-Faktenbasis. Gib nur geschlossene Positionen "
+-                    "mit Ausstiegsdatum innerhalb der letzten 3 Kalendertage bezogen auf den Auswertungstag aus. "
++                    "mit Ausstiegsdatum innerhalb der letzten 10 tatsächlich abgeschlossenen Handelstage bis zum Reportstichtag aus; Handelskalender je Instrument verwenden, keine Kalendertage. "
+                     "Wenn die Faktenbasis leer ist, lasse 10.5 vollständig weg. Rekonstruiere, ergänze, schätze "
+                     "oder erfinde keine geschlossenen Positionen aus anderen Dateien oder aus Modellwissen. "
+                     "Übernimm die Faktenfelder aus Tab 2 unverändert. 10.5 ist von der offenen Positionsprüfung "
+@@ -8915,14 +9032,14 @@
+                         "Verwende ausschliesslich REAL-, REAL_CACHED-, "
+                         "REAL_PUBLIC_SECONDARY- oder zulaessige CALCULATED-Werte aus dem Makro-Datenpaket. "
+                         "PROXY-Werte muessen als Proxy bezeichnet werden. Von Gemini abgeleitete Szenarioaussagen "
+-                        "und Wahrscheinlichkeiten sind Interpretationen und keine Eingangsdaten. Eingangsdaten niemals schaetzen. "
++                        "sind qualitative Interpretationen, keine Eingangsdaten. Numerische Wahrscheinlichkeiten sind im öffentlichen Bericht unzulässig. Eingangsdaten niemals schaetzen. "
+                         "VERBINDLICHE NEUE MAKRO-ARCHITEKTUR: Python liefert ausschliesslich Rohdaten, objektive "
+                         "Berechnungen und das autoritative MAKRO-SZENARIO-GATE. Gemini uebernimmt die vollstaendige "
+                         "makrooekonomische Interpretation: Divergenzen erkennen, Zusammenhaenge herstellen, die "
+                         "Daten gegeneinander gewichten, daraus das Makro-Szenario und das daraus resultierende "
+                         "Marktumfeld ableiten und die Zukunftsperspektive fuer die geforderten Horizonte formulieren. "
+                         "Es gibt KEIN vorgegebenes Python-Makro-Szenario und KEINE vorgegebene Python-Marktumfeldklassifikation. "
+-                        "VERBINDLICHE MAKRO-DATENREGEL - AKTUELLES DATENPAKET ALS EINZIGE ZAHLENQUELLE: Fuer saemtliche numerischen Aussagen in Makro-Interpretation, Trade-Storys, Marktperspektive, Chancen/Risiken und Szenario-Matrix sind ausschliesslich die im aktuellen Makro_Briefing(<Datum>).txt enthaltenen Daten massgeblich. Gemini darf keine numerischen Werte aus eigenem Vorwissen, aelteren Auswertungen, frueheren Briefings, Nachrichtenartikeln oder sonstigen externen Quellen ergaenzen oder ersetzen, wenn der betreffende Sachverhalt im aktuellen Makro-Datenpaket enthalten ist. Berechnungen sind zulaessig, wenn saemtliche dafuer benoetigten Ausgangswerte aus dem aktuellen Makro-Datenpaket stammen. Historische Vergleichswerte duerfen nur verwendet werden, wenn sie im aktuellen Makro-Datenpaket enthalten sind. Bei widerspruechlichen Werten innerhalb verschiedener Quellen gilt fuer die aktuelle Makro-Auswertung der Wert aus dem aktuellen Makro-Datenpaket. Ist ein Wert im aktuellen Datenpaket nicht vorhanden, darf Gemini ihn nicht schaetzen oder aus aelterem Kontext rekonstruieren; die Aussage ist qualitativ zu formulieren oder wegzulassen. Insbesondere verboten: einen aktuellen Wert mit einem Wert aus einer frueheren Auswertung.txt oder einem frueheren Lauf zu kombinieren, um daraus eine neue numerische Aussage abzuleiten. "
++                        "VERBINDLICHE MAKRO-DATENREGEL - AKTUELLES DATENPAKET ALS EINZIGE ZAHLENQUELLE: Fuer saemtliche numerischen Aussagen in Makro-Interpretation, Trade-Storys, Marktperspektive, Chancen/Risiken und Szenarioaussagen sind ausschliesslich die im aktuellen Makro_Briefing(<Datum>).txt enthaltenen Daten massgeblich. Gemini darf keine numerischen Werte aus eigenem Vorwissen, aelteren Auswertungen, frueheren Briefings, Nachrichtenartikeln oder sonstigen externen Quellen ergaenzen oder ersetzen, wenn der betreffende Sachverhalt im aktuellen Makro-Datenpaket enthalten ist. Berechnungen sind zulaessig, wenn saemtliche dafuer benoetigten Ausgangswerte aus dem aktuellen Makro-Datenpaket stammen. Historische Vergleichswerte duerfen nur verwendet werden, wenn sie im aktuellen Makro-Datenpaket enthalten sind. Bei widerspruechlichen Werten innerhalb verschiedener Quellen gilt fuer die aktuelle Makro-Auswertung der Wert aus dem aktuellen Makro-Datenpaket. Ist ein Wert im aktuellen Datenpaket nicht vorhanden, darf Gemini ihn nicht schaetzen oder aus aelterem Kontext rekonstruieren; die Aussage ist qualitativ zu formulieren oder wegzulassen. Insbesondere verboten: einen aktuellen Wert mit einem Wert aus einer frueheren Auswertung.txt oder einem frueheren Lauf zu kombinieren, um daraus eine neue numerische Aussage abzuleiten. "
+                         "QUELLENROLLEN BEI ROHSTOFFEN: Ein strukturierter aktueller Marktpreis ist ROLE=CURRENT_PRICE. Externe Artikel, Videos, Kommentare oder Forecasts sind ROLE=COMMENTARY bzw. ROLE=FORECAST. Eine externe Zahl aus COMMENTARY/FORECAST darf niemals als aktueller Marktpreis uebernommen werden, wenn ein aktueller CURRENT_PRICE im Makro-Datenpaket vorhanden ist. Externe Zahlen duerfen nur dann numerisch verwendet werden, wenn Instrument, Zeitpunkt, Einheit und Quellenrolle eindeutig mit dem betrachteten Wert uebereinstimmen; andernfalls nur qualitativ oder gar nicht verwenden. "
+                         "Keine Python-Schwellen, Gewichte oder vorgefertigten Richtungsurteile fuer das Makro uebernehmen. "
+                         "VERBINDLICHE TRADE-STORY-ARCHITEKTUR: Behandle die fertige Auswertung als eine nachvollziehbare Kette von Daten zu Handlungsebene, nicht als neues Scoring. Python liefert die Puzzleteile (Rohdaten, objektive Berechnungen, technische Statusfelder, bestehende Kandidaten-/Beobachtungsstatus und regelbasierte Setups). Gemini verbindet diese Puzzleteile zu einer Trade-Story: Warum ist ein Thema oder Titel interessant, welche Daten bestaetigen die These, welcher Sektor bzw. welche Aktie ist betroffen, was muss als Naechstes passieren und welche Risiken koennen die These entkraeften? Die technischen Statusstufen sind strikt zu trennen: NICHT VORHANDEN = kein bestehender Kandidat; NUR TEILW. VOLLSTAENDIG = bestehender Kandidat vorhanden, aber das vollstaendige Setup-Regelwerk ist noch nicht bestaetigt; VALIDER SETUP = ausschliesslich ein bereits vom bestehenden Regelwerk bestaetigtes Setup. Gemini darf niemals aus einer Discovery oder aus dem Status NUR TEILW. VOLLSTAENDIG selbst einen VALIDEN SETUP oder einen Kauf machen. Die bestehende technische Setup-, Filter- und CRV-Logik bleibt allein autoritativ fuer die Stufe VALIDE SETUP. "
+@@ -8956,6 +9073,7 @@
+                             if makro_datenqualitaet else ""
+                         )
+                     ),
++                    "ÖFFENTLICHE SZENARIOLOGIK: Abschnitt 3 nennt das wahrscheinlichste Szenario und eine oder mehrere belegte Alternativen. Kein fixes Base/Bull/Bear-Schema, keine festen Szenariolabels, keine Scores und keine numerischen oder erfundenen Wahrscheinlichkeiten. Begründung ausschließlich mit aktuellen Belegen, Gegenbelegen, Zeithorizont und konkreten Bestätigungs-/Invalidierungsauslösern. "
+                 ]
+             antwort = _gemini_mehrstufige_gesamtanalyse(
+                 client=client,
+@@ -17563,7 +17681,7 @@
+         if line and not line.startswith("(keine geschlossenen Positionen"):
+             closed_lines.append("- " + line.lstrip("-• "))
+     if not closed_lines:
+-        closed_lines = ["Keine geschlossene Position innerhalb der letzten 3 Kalendertage laut autoritativer Tab-2-Prüfung."]
++        closed_lines = ["Keine geschlossene Position innerhalb der letzten 10 tatsächlichen Handelstage laut autoritativer Tab-2-Prüfung."]
+     replacement = ["", *closed_lines, "", portfolio_line]
+     if portfolio_fazit:
+         replacement.extend(["", portfolio_fazit])
+@@ -26478,12 +26596,24 @@
+             validation_errors.append(
+                 f"Kandidateninventar nicht finalisierbar: {type(candidate_exc).__name__}: {candidate_exc}"
+             )
+-        # The thesis JSON is rendered into compact human-readable evidence below.
+-        # That is a text-changing operation and can reintroduce US-10Y values
+-        # after an earlier provenance pass. Compress first, then run the final
+-        # source-bound repair and the authoritative report gate on the exact
+-        # text that will be persisted.
++        # Preserve the exact validated thesis JSON before the legacy readability
++        # pass replaces it with a compact summary. The public five-part renderer
++        # relocates this unchanged block into section 3 after all legacy gates.
++        _preserved_thesis_match = re.search(
++            r"(?is)```TRADING_RADAR_THESEN_JSON\s*.*?```", text,
++        )
++        _preserved_thesis_block = _preserved_thesis_match.group(0) if _preserved_thesis_match else ""
++        # Compress first, then restore the machine-readable payload at the legacy
++        # section-2 boundary and run the final source-bound repair/gates.
+         text = _trading_radar_lesefassung_komprimieren(text)
++        if _preserved_thesis_block:
++            text, _thesis_restore_findings = _restore_trading_radar_thesis_json(
++                text, _preserved_thesis_block,
++            )
++            validation_errors.extend(
++                "Thesen-JSON-Wiederherstellung: " + finding
++                for finding in _thesis_restore_findings
++            )
+         try:
+             treasury_before_final_pass = text
+             text = _trading_radar_treasury_provenienz_ergänzen(
+@@ -26627,6 +26757,73 @@
+             "Finales Report-Gate: " + finding
+             for finding in final_report_gate_findings
+         )
++
++        # Finaler Renderer: Alle bisherigen operativen/Legacy-Validatoren laufen
++        # unverändert auf dem internen 8-Kapitel-Zwischenformat. Erst danach wird
++        # der veröffentlichte Bericht in die verbindlichen fünf Hauptabschnitte
++        # überführt. Die Handelslogik und das operative Report-Gate werden nicht
++        # verändert oder umgangen.
++        _five_part_inputs_ready = (
++            Path.cwd().joinpath("Geschlossene Positionen_Tab2.csv").is_file()
++            and any(
++                "Offene Positionen+Check.csv" in str(key) and value and os.path.isfile(str(value))
++                for key, value in (eingabedateien or {}).items()
++            )
++            and any(
++                "Trade_Story_Universum" in str(key) and value and os.path.isfile(str(value))
++                for key, value in (eingabedateien or {}).items()
++            )
++            and any(
++                "Trade_Story_Setup_Rohuniversum" in str(key) and value and os.path.isfile(str(value))
++                for key, value in (eingabedateien or {}).items()
++            )
++        )
++        if _TRADING_RADAR_FIVE_PART_RENDER_ENABLED and _five_part_inputs_ready:
++            try:
++                _annex_result = _build_trading_radar_technical_annex(
++                    report_text=text,
++                    input_files=eingabedateien or {},
++                    output_dir=Path.cwd(),
++                    report_date=dt.datetime.now(ZoneInfo("Europe/Berlin")).date(),
++                    run_id=os.getenv("GITHUB_RUN_ID"),
++                    commit_sha=os.getenv("GITHUB_SHA"),
++                    closed_csv=Path.cwd() / "Geschlossene Positionen_Tab2.csv",
++                )
++                text, _five_part_findings = _render_trading_radar_five_part_report(
++                    text,
++                    annex=_annex_result,
++                    input_files=eingabedateien or {},
++                    report_date=dt.datetime.now(ZoneInfo("Europe/Berlin")).date(),
++                )
++                validation_errors.extend(
++                    "Fünfteiliger Bericht/Anlage: " + finding
++                    for finding in _five_part_findings
++                )
++                validation_errors.extend(
++                    "Finales Fünfteil-Gate: " + finding
++                    for finding in validate_trading_radar_five_part_report(text)
++                )
++                print(
++                    "TRADING_RADAR_TECHNICAL_ANNEX="
++                    f"{Path(_annex_result['path']).name} | "
++                    f"sha256={_annex_result['sha256']} | "
++                    f"status={_annex_result['manifest'].get('completeness_status')}"
++                )
++            except Exception as annex_exc:
++                validation_errors.append(
++                    "Fünfteiliger Bericht/technische Anlage nicht erzeugbar: "
++                    f"{type(annex_exc).__name__}: {annex_exc}"
++                )
++        elif _TRADING_RADAR_FIVE_PART_RENDER_ENABLED:
++            validation_errors.append(
++                "Fünfteiliger Bericht/technische Anlage nicht erzeugbar: "
++                "aktueller Positions-/Trade-Story-Quellabschluss unvollständig; Veröffentlichung gesperrt."
++            )
++        else:
++            # Historische Test-Fixtures und Altberichte bleiben unverändert im
++            # Legacy-Format; sie werden nicht rückwirkend am Fünfteil-Vertrag gemessen.
++            print("Legacy-Bericht/Fixture erkannt: kein vollständiger aktueller Quellenabschluss; Fünfteil-Renderer übersprungen.")
++
+         # Genau ein Statusmarker, stets als letzte Zeile. Ohne eindeutigen FINAL-
+         # Marker bleibt der Bericht gesperrt; der Report-Gate entscheidet separat.
+         # Der vom Sprachmodell gelieferte Statusmarker ist kein Beleg fuer die
+@@ -27323,6 +27520,7 @@
+ 
+ 
+ if __name__ == "__main__":
++    _TRADING_RADAR_FIVE_PART_RENDER_ENABLED = True
+     print("Gemini-Auswertung gestartet...")
+     ergebnis_text = gemini_auswertung_starten()
+     ausgabe_pfad = speichere_ergebnis(
+--- a/chatgpt_fallback_paket.py
++++ b/chatgpt_fallback_paket.py
+@@ -26,8 +26,10 @@
+     "Trade_Story_Setup_Rohuniversum(*).csv",
+     "Trade_Story_Bitcoin(*).json",
+     "Performance(*).csv", "Performance_EU(*).csv",
+-    "Offene Positionen+Check.csv", "Offene_Positionen.csv",
+-    "Offene_Positionen(*).csv",
++    "Offene Positionen+Check.csv", "Offene Positionen+Check.xlsx",
++    "Offene_Positionen.csv", "Offene_Positionen(*).csv", "Offene_Positionen.xlsx",
++    "Geschlossene Positionen_Tab2.csv",
++    "NICHT_HANDELBAR_168*.csv", "NICHT_HANDELBAR_168*.json",
+     "Trendwende_Setups(*).csv", "Trendwende_Briefing(*).txt",
+     "Short_Setups(*).csv", "Short_Briefing(*).txt",
+     "Einzel_Check_Aufstiege(*).txt", "Einzel_Check_A_Meldungen(*).txt",
+@@ -67,12 +69,10 @@
+ - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+ - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
+ 
+-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
++Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+ Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen."""
+ 
+-FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT.replace(
+-    "Gib in Abschnitt 1", "Gib in Abschnitt 2"
+-)
++FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT
+ 
+ MARKET_AXIS_CONTRACT = r"""UNABHÄNGIGE ANALYSEACHSEN: SPY-RELATIVE SEKTORSTÄRKE UND MARKTBREITE
+ 
+@@ -107,8 +107,12 @@
+ 1. Lies zuerst CHATGPT_FALLBACK_BERICHTSSTRUKTUR.txt. Diese Datei legt die
+    konkrete Schreibweise und Reihenfolge des Fallback-Berichts fest.
+ 2. Lies danach die vollständige Sicherung_Gemini_Engine_Trading-Setups_Automatisierung.md.
+-   Sie bleibt die übergeordnete Master-Spezifikation und hat bei inhaltlichen
+-   oder strukturellen Konflikten immer Vorrang.
++   Sie bleibt für Datenbasis, fachliche Methodik, Quellenregeln, Handelsregeln
++   und Risikogrenzen maßgeblich. Für die Gliederung des veröffentlichten
++   Trading-Radar-Berichts gilt jedoch ausdrücklich die nachfolgende fünfteilige
++   öffentliche Struktur; ältere Abschnittsnummern und Kapitel der Masterdatei
++   sind interne Inhaltsreferenzen und dürfen die fünf Hauptabschnitte nicht
++   ersetzen oder zusätzliche Hauptabschnitte erzeugen.
+ 3. Verwende ausschließlich die tatsächlich beigefügten aktuellen Daten.
+ 
+ VERBINDLICHER FÜNF-PHASEN-VERTRAG:
+@@ -161,9 +165,14 @@
+ 3. CHATGPT_FALLBACK_ANWEISUNG.txt
+    = Ausführungsauftrag für den Fallback.
+ 
+-Bei einem Widerspruch gilt immer die Master-Spezifikation. Diese Strukturhilfe
+-darf keine Regel, Kennzahl, Filterbedingung oder fachliche Bedeutung der
+-Master-Spezifikation ändern.
++Die Master-Spezifikation bleibt für Datenbasis, Quellen, fachliche Methodik,
++Kennzahlen, Filterbedingungen, Handelsregeln und Risikogrenzen maßgeblich.
++Für die Gliederung des veröffentlichten Trading-Radar-Berichts ist dagegen
++die nachfolgende fünfteilige Struktur verbindlich und hat Vorrang vor älteren
++Kapitel- und Abschnittsnummern der Masterdatei. Deren Inhalte bleiben erhalten
++und werden den fünf Hauptabschnitten zugeordnet; sie erzeugen keine zusätzlichen
++Hauptabschnitte. Diese Strukturhilfe ändert keine fachliche Bedeutung oder
++operative Handelsregel der Master-Spezifikation.
+ 
+ DATENBASIS
+ Verwende ausschließlich die im ZIP enthaltenen Original-Eingabedateien sowie
+@@ -197,147 +206,126 @@
+ "Erstellt am: ..." nur übernehmen, wenn sie in den Eingabedateien ausdrücklich
+ vorhanden sind. Nicht aus Dateizeitstempeln oder Kursdaten ableiten.
+ 
+-BLICK AUF WICHTIGE INDIZES
+-Europa, USA und Asien getrennt aufführen. Jeden in der Quelle vorhandenen Index
+-einzeln mit Datenstand, letztem Handelstag und YTD-Wert wiedergeben.
+-Keine Regionaldurchschnitte bilden. Keine fehlenden Punktestände, Zeitpunkte
+-oder Datenstände ergänzen. Laufende Tageswerte klar von abgeschlossenen
+-Schlusskursen unterscheiden.
+-
+-LIVE-PERFORMANCE VS. MSCI WORLD
+-Nur erstellen, wenn Benchmark_Live.txt im Paket vorhanden ist.
+-Die dortigen Kennzahlen und Bezeichnungen wörtlich übernehmen.
+-EUNL.DE nicht als eigene Systemposition einrechnen. Out-/Underperformance
+-als Prozentpunkte kennzeichnen. Fehlt die Datei, diesen Block vollständig
+-weglassen und nicht aus anderen Dateien rekonstruieren.
+-
+-KURZ-ZUSAMMENFASSUNG
+-Immer in dieser Reihenfolge:
+-SOFORT BEACHTEN:
+-Nur unmittelbar relevante, in den Quelldateien belegte Fakten nennen, darunter
+-Stop-/TP-Ereignisse, Positionen nahe am Stop, Earnings bei bestehenden
+-Positionen/Setups und außergewöhnliche Marktbewegungen. Ereignis und betroffene
+-offene Position direkt miteinander verknüpfen, wenn die Daten das belegen.
+-Keine Handlungsempfehlung.
+-
+-WATCHLIST:
+-Nur die nach Master-Spezifikation zulässigen manuellen Watchlists und
+-Beinahe-Kandidaten aufnehmen. Höchstgrenzen, Reihenfolge und Ausnahmen der
+-Master-Spezifikation beachten. Keine eigene Rangfolge oder Bewertung erzeugen.
+-Neue valide Setups je Kategorie nennen; auch eine Anzahl von 0 ausdrücklich
+-ausweisen. Bereits offene Positionen zählen nicht als neue Setups.
+-
+-RISIKO-WATCH
+-Die vier in der Master-Spezifikation definierten Prüfungen durchführen:
+-Sektorkonzentration, ungeschützte Positionen, Fast-Stop-Positionen und
+-Event-Häufung innerhalb des vorgegebenen Zeitfensters.
+-Nur belegte Treffer konkret nennen. Wenn keine Prüfung einen akuten Punkt ergibt,
+-den vorgeschriebenen Satz "Risiko-Watch: keine akuten Punkte" ausgeben.
+-Keine neue Kennzahl oder Handlungsempfehlung erfinden.
+-
+-WOCHENAUSBLICK
+-Die in der Master-Spezifikation festgelegten 3–5 relevanten Termine aus den
+-vorhandenen Daten nennen. FOMC- und Earnings-Termine nur übernehmen, wenn sie
+-in den Quelldateien stehen und in das definierte Zeitfenster fallen.
+-Langfrist-Bewertung nur erwähnen, wenn der entsprechende aktuelle Abschnitt
+-tatsächlich beigefügt ist. Wenn keine bekannten Termine vorliegen, den in der
+-Master-Spezifikation vorgeschriebenen Leersatz verwenden.
+-
+-HAUPTAUSWERTUNG
+-Die Hauptabschnitte fortlaufend und ohne Nummernlücken in genau dieser Reihenfolge
+-ausgeben:
+-
+-1. MARKTUMFELD & GLOBALE RISIKOLAGE
+-Markt-, Index-, Zins-, Volatilitäts-, FX-, Rohstoff- und Makrokontext anhand der
+-vorhandenen Daten. Relevante Zusammenhänge und Gegenargumente nur aus den
+-beigefügten Quellen darstellen. Keine Werte aus anderen Abschnitten stillschweigend
+-übertragen, wenn deren Datenstand abweicht.
+-
+-2. MAKROPHASE UND PHASENENTWICKLUNG
++VERBINDLICHE FÜNFTEILIGE BERICHTSSTRUKTUR
++
++Gib exakt diese fünf nummerierten Hauptabschnitte in dieser Reihenfolge aus.
++Keine weiteren nummerierten Hauptabschnitte. Der Dokumentenkopf darf vor Abschnitt 1 stehen.
++
++1. GESAMTMARKT UND MARKTREGIME
++Indizes, Marktbreite, Volatilität, nominale/reale Renditen, Dollar, Liquidität,
++Konjunktur-/Makrophase und relevante Ereignisse zu einem quellengebundenen
++Marktbild verbinden. Die Makrophase folgt dem vollständig eingefügten Fünf-Phasen-
++Reportvertrag. Ereignisse heute/morgen in einem klar abgegrenzten Subblock ausgeben;
++diesen Subblock mit exakt [[TRADING_RADAR_EVENTS_BEGIN]] und
++[[TRADING_RADAR_EVENTS_END]] begrenzen. Der Event-Normalizer darf nur diesen
++Subblock verarbeiten, nicht den gesamten Abschnitt 1. Keine Ereigniswerte erfinden.
++
++2. RELATIVE STÄRKE UND KAPITALROTATION
++Eine vergleichbare RS-Matrix für Märkte, Regionen, Sektoren und Assetklassen
++mit identischem Stichtag und den verfügbaren Zeitfenstern ausgeben. Zunehmende
++Stärke, Divergenzen, Gewinner/Verlierer und mögliche Trendwechsel mit konkreten
++Messwerten und Gegenargumenten erläutern. Keine Scores und keine künstlichen
++Rangfolgen ohne Datenbasis.
++
++3. THESEN, SZENARIEN UND VORSCHAU
++Wahrscheinlichstes Szenario und belastbare Alternativen beschreiben; kein fixes
++Base/Bull/Bear-Schema und keine erfundenen Wahrscheinlichkeiten. Profiteure und
++Verlierer, Zeithorizont, Belege/Gegenbelege sowie konkrete Bestätigungs- und
++Invalidierungsauslöser nennen. Bestehende Thesen-IDs/Versionen gemäß Register
++fortführen. Der strukturierte TRADING_RADAR_THESEN_JSON-Block muss vollständig
++und valide enthalten sein.
++
++4. TECHNISCHE KANDIDATEN UND TRADING
++Scanner-Ergebnisse und Chancen außerhalb des Portfolios unabhängig prüfen.
++Chancen außerhalb des Portfolios müssen sichtbar bleiben; das Portfolio darf
++Suchraum und Kandidatenliste nicht begrenzen. Alle vier Statusgruppen ausdrücklich und getrennt ausgeben: JETZT TECHNISCH
++PRÜFEN, AUF TRIGGER WARTEN, EREIGNIS ABWARTEN und NICHT HANDELBAR. Watchlist
++klar von bestätigten Setups trennen. Jeder Kandidat benötigt Identität, Quelle,
++Status/Begründung, Trigger und Gegenargument. Einstieg, Stop, TP1, TP2 und CRV
++nur übernehmen, wenn sie aus den Originalquellen belegt oder nach unveränderter
++bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Die 168 NICHT-HANDELBAR-Datensätze des
++Hebeltrader-Bereichs sind Nicht-A-Kandidaten und keine fehlenden A-Kandidaten.
++Wenn sie im aktuellen Tagesbericht unter NICHT HANDELBAR einzeln mit Asset/Ticker,
++Setup-ID, Quelle, Quellzeile und Statusgruppe ausgewiesen sind, müssen genau diese
++168 Datensätze unverändert als aktuelle Berichtsevidenz in die technische Anlage
++übernommen werden. Sie dürfen nicht allein wegen ihrer Statusgruppe das
++Vollständigkeits-Gate sperren und dürfen niemals zu handelbaren Kandidaten
++hochgestuft werden. Nicht aus älteren Berichten rekonstruieren. Nur wenn der
++aktuelle Bericht diese 168 eindeutig identifizierbaren Datensätze nicht vollständig
++enthält, die konkrete Vollständigkeitslücke benennen.
++
++INHALTLICHE PFLICHTEN AUS DER UNVERÄNDERTEN MASTER-SPEZIFIKATION
++Die folgenden bisherigen Master-Bausteine bleiben inhaltlich erhalten, sind
++aber keine zusätzlichen Hauptkapitel. Die Zeichenfolgen dienen nur als
++Inhalts-/Prüfreferenz und dürfen im Bericht nicht als zusätzliche nummerierte
++Hauptüberschriften ausgegeben werden. Ihre Inhalte werden an passender Stelle
++in die fünf öffentlichen Hauptabschnitte integriert:
++- DOKUMENTENKOPF
++- BLICK AUF WICHTIGE INDIZES
++- LIVE-PERFORMANCE VS. MSCI WORLD
++- KURZ-ZUSAMMENFASSUNG
++- RISIKO-WATCH
++- WOCHENAUSBLICK
++- 1. MARKTUMFELD & GLOBALE RISIKOLAGE
++- 2. MAKROPHASE UND PHASENENTWICKLUNG
++- 3. TRENDFOLGE-SETUPS
++- 4. TRENDWENDE-SETUPS
++- 5. HEBELTRADER-SETUPS
++- 6. SHORT-SETUPS
++- 7. EDELMETALLE-SETUPS
++- OFFENE POSITIONEN
++- GESCHLOSSENE POSITIONEN
++- METHODIK & LESEHILFE
++Die bisherigen Inhalte werden nicht gestrichen oder in ihrer fachlichen
++Bedeutung geändert. Sie werden nur den fünf neuen Hauptabschnitten zugeordnet;
++keine alten Masterdateien werden hierfür verändert.
++
++5. PORTFOLIO-AUSWIRKUNG
++Erst nach der unabhängigen Markt-/Thesen-/Kandidatenanalyse alle offenen
++Positionen aus der autoritativen Quelle vollständig aufführen. Geschlossene
++Positionen nur aus den letzten zehn tatsächlichen Handelstagen bis zum
++Reportstichtag aufführen; Börsenkalender/Datenbasis je Instrument verwenden,
++keine zehn Kalendertage. Benchmark- und Performancevergleich hier als
++nachgelagerte Portfolioauswirkung integrieren. Das Portfolio darf Marktuniversum,
++Thesen oder Kandidaten nicht begrenzen. Keine Positionswerte aus der sekundären
++Backend-Datei über die führende Drive-Checkquelle überschreiben.
++
++TECHNISCHE ANLAGE
++Die vollständige maschinenprüfbare Anlage wird durch den Python-Lauf erzeugt.
++Sie umfasst die vollständigen offenen und geschlossenen Positionen, Kandidaten-
++und Rohuniversumsquellen, vorhandene OHLCV-/Datenqualitäts-/Provenienzbelege,
++Original-Trade-Story-JSON/CSV sowie Run-/Commit-/Hash-/Count-Manifest. Die
++Originalquellen bleiben bytegetreu. Eine fehlende Originalquelle bleibt eine
++explizite Lücke und sperrt den Vollständigkeitsnachweis. Im Bericht keine
++Anlagen-Hashes, Datensatzanzahlen oder Vollständigkeit erfinden.
++
++FÜNF-PHASEN-REPORTVERTRAG
+ __FIVE_PHASE_REPORT_CONTRACT__
+ 
+ __MARKET_AXIS_CONTRACT__
+ 
+-Das bestehende Makro-Szenario-Gate aus dem aktuellen Makro-Datenpaket ist
+-alleinige Quelle für das Feld Makro-Gate. ADP berücksichtigen, sofern vorhanden.
+-Lithium TE nur mit dem tatsächlich gelieferten Wert, Datum und Einheit aufführen;
+-niemals mit dem LIT-Proxy gleichsetzen. Keine fehlenden Reihen oder Werte
+-rekonstruieren. Keine Base-Case-Prognose, Szenario-Matrix oder alternativen
+-Makro-Szenarien ergänzen.
+-
+-3. TRENDFOLGE-SETUPS
+-Nur die nach Master-Spezifikation validen Setups ausgeben.
+-Setup-Karten und Werte exakt aus den zugehörigen Dateien übernehmen.
+-ACHTUNG-Watchlist, Beinahe-Kandidaten und Funnel-Engstellen entsprechend den
+-dort definierten Regeln einordnen. Offene Positionen nicht als Neueinstieg zählen.
+-
+-4. TRENDWENDE-SETUPS
+-Nur die nach Master-Spezifikation gültigen Trendwende-Setups ausgeben.
+-Divergenz-Watchlist und CRV-Beinahe-Kandidaten sind unterschiedliche Stufen
+-und dürfen nicht zusammengelegt oder verwechselt werden. Fehlende TP-/Stop-Werte
+-nicht ergänzen, wenn die Quelle sie strukturell nicht liefert.
+-
+-5. HEBELTRADER-SETUPS
+-Die eigenständige Hebeltrader-Logik und die in der Quelle angegebene Schwelle
+-beachten. Alle gelieferten Kriterien einschließlich erfüllter und nicht
+-erfüllter Kriterien ausweisen. Die Einzel-Check-Beobachtungsliste ausschließlich
+-aus ihrer eigenen JSON-Datei übernehmen. Statuswerte sind keine Handelsfreigabe.
+-
+-6. SHORT-SETUPS
+-Nur valide Short-Setups nach den bestehenden Scanner-Regeln ausgeben.
+-Short-spezifische Daten und Watchlists nicht mit Long-Setups vermischen.
+-
+-7. EDELMETALLE-SETUPS
+-Gold, Silber, Platin und Palladium anhand der gelieferten Daten und der
+-Master-Regeln getrennt behandeln. Trendfolge- und Short-Logik nicht vermischen.
+-Bei Engstellen die in der Quelle genannten Metallnamen statt bloßer Anzahlen
+-verwenden, sofern die Master-Spezifikation dies verlangt.
+-
+-8. LANGFRIST-BEWERTUNG
+-Nur aufnehmen, wenn die aktuelle Langfrist-Datei bzw. der zugehörige
+-Langfrist-Abschnitt tatsächlich im Paket vorhanden ist. Andernfalls vollständig
+-weglassen; keine Laufzeit oder Aktualität vermuten.
+-
+-OFFENE POSITIONEN
+-Die vorhandene Positionsquelle unverändert als Datenbasis behandeln.
+-Den Positionsabgleich im FALLBACK_MANIFEST.txt beachten:
+-- Drive-Checkquelle und Backend-CSV bleiben getrennte Quellen.
+-- Bei Abweichungen keinen Bestand stillschweigend als aktuell festlegen.
+-- Bei fehlender Backend-CSV ausdrücklich "NICHT VERGLEICHBAR" berücksichtigen.
+-- Keine Positionen aus beiden Quellen zu einem künstlichen Mischbestand
+-  zusammenführen.
+-- Die im ZIP enthaltene Original-Drive-Check-CSV nicht verändern.
+-Der Abgleich verwendet den vereinfachten eindeutigen Positionsschlüssel der
+-normalen Positionsverwaltung: normalisierter Name, Ticker, numerisch
+-normalisierter Einstieg und Einstiegsdatum. Gezählt werden ausschließlich
+-Zeilen mit Status "Offen". Gleiche Ticker mit unterschiedlichen Einstiegsdaten
+-bleiben getrennte Positionen. Identische doppelte Positionsschlüssel führen
+-wie in der normalen Verarbeitung zu einem Sicherheitsabbruch.
+-
+-GESCHLOSSENE POSITIONEN (LETZTE 10 WERKTAGE)
+-Nur die im bereitgestellten Positions-/Historienmaterial belegten Abgänge im
+-von der Master-Spezifikation definierten Zeitraum ausgeben. Automatisch
+-gestoppte und manuell verkaufte Positionen entsprechend der Quelldaten
+-unterscheiden. Keine fehlenden Ausstiegsdaten rekonstruieren.
+-
+-METHODIK & LESEHILFE
+-Als letzten, unnummerierten Abschnitt ausgeben.
+-Datenqualität, Quellenstatus, Reichweitenhinweis, Glossar und die in der
+-Master-Spezifikation verlangten methodischen Hinweise aufnehmen.
+-Keine neue Quelle oder neue Kennzahl ergänzen.
++NAMENSREGEL (VERBINDLICH, GLOBAL): Bei jeder Erwähnung eines konkreten
++Unternehmens, ETF, Rohstoffinstruments, Indexinstruments oder Kryptoassets
++immer vollständiger Name (Ticker) verwenden. Bei nicht auflösbarem Namen:
++"Name nicht aufgelöst (TICKER)" und Datenlücke benennen.
++
++QUALITÄTSREGEL: Fakten, Interpretation und Hypothesen sichtbar trennen.
++Fehlende Werte bleiben fehlend. Keine Schätzungen, Imputation, Forward-Fills,
++Interpolation oder Look-ahead. Keine Handelsregeln oder Portfolioverwaltung
++ändern. Keine automatische Kauf-/Verkaufsfreigabe.
+ 
+ ABSCHLUSSPRÜFUNG VOR AUSGABE
+ Vor dem Ausgeben den vollständigen Bericht gegen die Master-Spezifikation prüfen:
+-1. Reihenfolge und alle Pflichtabschnitte korrekt?
+-2. Optionale Abschnitte nur bei tatsächlich vorhandenen Eingabedaten?
++1. Genau fünf Hauptabschnitte in der verbindlichen Reihenfolge?
++2. Ereignis-Subblock in Abschnitt 1 mit beiden Markern abgegrenzt?
+ 3. Alle Zahlen, Kurse, Datenstände, Einheiten, Namen und Ticker quellengetreu?
+ 4. Keine Werte aus unterschiedlichen Datenständen vermischt?
+ 5. Keine fehlenden Werte ergänzt oder erfunden?
+ 6. Setup-Status und Discovery strikt getrennt?
+ 7. Watchlist-Grenzen, Reihenfolgen und Ausnahmen eingehalten?
+-8. Positionsabgleich korrekt und ohne stillschweigende Bestandsauswahl dargestellt?
+-9. Klartextformat ohne Markdown eingehalten?
+-10. Risikohinweis, Methodik, Glossar und Reichweitenhinweis gemäß Master enthalten?
++8. Alle offenen Positionen vollständig und geschlossene nur aus den letzten zehn tatsächlichen Handelstagen?
++9. Chancen außerhalb des Portfolios sichtbar und Kandidatenstatus korrekt getrennt?
++10. Fehlende Originalquellen und Datenlücken ausdrücklich benannt?
+ 
+ AUSGABE
+ Gib ausschließlich den vollständigen Bericht als Klartext aus.
+--- a/scripts/create_trading_radar_diagnostics.py
++++ b/scripts/create_trading_radar_diagnostics.py
+@@ -12,6 +12,7 @@
+ import json
+ import re
+ import shutil
++import zipfile
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any
+@@ -39,6 +40,7 @@
+     commit_sha: str,
+     source_dir: Path,
+     output_dir: Path,
++    annex_path: Path | None = None,
+ ) -> dict[str, Any]:
+     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", run_date):
+         raise ValueError("run_date must use YYYY-MM-DD")
+@@ -90,6 +92,35 @@
+             record["csv_parse_error"] = parse_error
+         files.append(record)
+ 
++    if annex_path is None:
++        candidate_annex = source_dir / f"Trading_Radar_Anlage({run_date}).zip"
++        annex_path = candidate_annex if candidate_annex.is_file() else None
++    technical_annex: dict[str, Any] = {"status": "MISSING"}
++    if annex_path is not None and Path(annex_path).is_file():
++        annex_path = Path(annex_path)
++        try:
++            with zipfile.ZipFile(annex_path, "r") as archive:
++                bad_member = archive.testzip()
++                if bad_member:
++                    raise ValueError(f"ZIP-CRC-Fehler: {bad_member}")
++                annex_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
++            technical_annex = {
++                "status": annex_manifest.get("completeness_status", "UNKNOWN"),
++                "filename": annex_path.name,
++                "size_bytes": annex_path.stat().st_size,
++                "sha256": _sha256(annex_path),
++                "schema_version": annex_manifest.get("schema_version"),
++                "record_counts": annex_manifest.get("record_counts", {}),
++                "missing_sources": annex_manifest.get("missing_sources", []),
++            }
++        except Exception as exc:
++            technical_annex = {
++                "status": "INVALID",
++                "filename": annex_path.name,
++                "sha256": _sha256(annex_path),
++                "error": f"{type(exc).__name__}: {exc}",
++            }
++
+     manifest = {
+         "artifact_type": "trading-radar-run-diagnostics",
+         "schema_version": 1,
+@@ -99,6 +130,7 @@
+         "created_at_utc": datetime.now(timezone.utc).isoformat(),
+         "included_files": files,
+         "missing_files": missing,
++        "technical_annex": technical_annex,
+         "scope_note": (
+             "Only date-matched strategy setup CSVs are included. "
+             "No positions, credentials, caches, or other workspace files."
+--- a/tests/test_trading_radar_diagnostics.py
++++ b/tests/test_trading_radar_diagnostics.py
+@@ -1,6 +1,7 @@
+ import json
+ import tempfile
+ import unittest
++import zipfile
+ from pathlib import Path
+ 
+ from scripts.create_trading_radar_diagnostics import create_diagnostics
+@@ -66,6 +67,28 @@
+             self.assertEqual(len(manifest["missing_files"]), 4)
+             self.assertTrue((output / "manifest.json").is_file())
+ 
++
++    def test_records_technical_annex_integrity_and_manifest(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            source = root / "source"
++            output = root / "diagnostics"
++            source.mkdir()
++            annex = source / "Trading_Radar_Anlage(2026-12-12).zip"
++            with zipfile.ZipFile(annex, "w") as archive:
++                archive.writestr("manifest.json", json.dumps({
++                    "schema_version": 1,
++                    "completeness_status": "INCOMPLETE",
++                    "record_counts": {"open_positions": 19, "closed_positions_full_history": 53},
++                    "missing_sources": ["168 NICHT HANDELBAR original source"],
++                }))
++            manifest = create_diagnostics(
++                run_date="2026-12-12", run_id="123", commit_sha="abc",
++                source_dir=source, output_dir=output,
++            )
++            self.assertEqual(manifest["technical_annex"]["status"], "INCOMPLETE")
++            self.assertEqual(manifest["technical_annex"]["record_counts"]["open_positions"], 19)
++            self.assertEqual(len(manifest["technical_annex"]["sha256"]), 64)
+ 
+     def test_refuses_to_replace_source_directory(self):
+         with tempfile.TemporaryDirectory() as tmp:
+--- a/tests/test_trading_radar_failure_chain_integration.py
++++ b/tests/test_trading_radar_failure_chain_integration.py
+@@ -200,10 +200,10 @@
+                 self.assertLess(report_spec.index("WOCHENAUSBLICK"),
+                                 report_spec.index("1. MARKTUMFELD & GLOBALE RISIKOLAGE"))
+                 self.assertIn("MAKROPHASE", report_spec)
+-                self.assertIn("Gib in Abschnitt 2", report_spec)
++                self.assertIn("Gib in Abschnitt 1", report_spec)
+                 self.assertIn("Status: <EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG>", report_spec)
+                 self.assertIn("SPY ist der verbindliche RS-Benchmark.", report_spec)
+-                self.assertIn("Gib in Abschnitt 2", fallback_instruction)
++                self.assertIn("Gib in Abschnitt 1", fallback_instruction)
+                 self.assertIn("Makro-Gate", fallback_instruction)
+                 self.assertIn("SPY ist der verbindliche RS-Benchmark.", fallback_instruction)
+                 self.assertIn("2. MAKROPHASE UND PHASENENTWICKLUNG", master_instruction)
+@@ -217,7 +217,8 @@
+                 self.assertIn("Coverage stets zusätzlich als gültige ETFs / 11 ausweisen.", report_spec)
+                 self.assertNotIn("Erstelle NUR den BASE CASE", report_spec)
+                 self.assertNotIn("2. MAKRO-ZUKUNFTSSZENARIO", report_spec)
+-                self.assertIn("Bei einem Widerspruch gilt immer die Master-Spezifikation.", report_spec)
++                self.assertIn("hat Vorrang vor älteren", report_spec)
++                self.assertIn("für Datenbasis, Quellen, fachliche Methodik", report_spec)
+                 self.assertIn("Keine Markdown-Syntax", report_spec)
+                 self.assertIn("FALLBACK_MANIFEST.txt", report_spec)
+                 self.assertIn("FALLBACK_MANIFEST.txt", names)
+--- /dev/null
++++ b/tests/test_trading_radar_five_part.py
+@@ -0,0 +1,355 @@
++import csv
++import datetime as dt
++import json
++import zipfile
++from pathlib import Path
++
++import trading_radar_five_part as five
++
++
++def _write_csv(path: Path, headers, rows):
++    with path.open("w", encoding="utf-8-sig", newline="") as handle:
++        writer = csv.DictWriter(handle, fieldnames=headers, delimiter=";")
++        writer.writeheader()
++        writer.writerows(rows)
++    return path
++
++
++def _legacy_report(nontradable_count=168):
++    nontradable_rows = "\n".join(
++        f"- Asset/Ticker: Test Asset T{i:03d} (T{i:03d}) | Setup-ID: SETUP-{i:03d} | "
++        f"Quelle: Hebeltrader_Analyse_Daten(2026-12-17).json | Quellzeile: {i + 1}\n"
++        "  - Statusgruppe: NICHT HANDELBAR"
++        for i in range(nontradable_count)
++    )
++    bodies = {
++        1: "Marktregime: neutral\nMarktregime-Datenstichtag: 2026-12-17\nMAKROPHASE\nPhase: Erholung",
++        2: "Thesenregister geprüft.\n```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
++        3: "Keine relevanten Ereignisse im geprüften Zeitraum.",
++        4: "RS-Matrix: Sektor A stärker, Datenstand 2026-12-17.",
++        5: "JETZT TECHNISCH PRÜFEN\nkeine Kandidaten\nAUF TRIGGER WARTEN\nkeine Kandidaten\nEREIGNIS ABWARTEN\nkeine Kandidaten\nNICHT HANDELBAR:\n" + nontradable_rows,
++        6: "Portfolio-Auswirkung: Positionen werden nachgelagert bewertet.",
++        7: "Benchmarkvergleich: NICHT VERFÜGBAR.",
++        8: "OHLCV-Qualität: Datenstand 2026-12-17.",
++    }
++    return "Neuber Macro & Markets\nDatum: 17.12.2026\n\n" + "\n\n".join(
++        f"{i}. {five.LEGACY_SECTION_NAMES[i-1]}\n{bodies[i]}" for i in range(1, 9)
++    ) + "\n\n9. Risikohinweise\nMethodikbeleg.\n"
++
++
++def _sources(tmp_path: Path, *, recent_closed=False):
++    open_csv = _write_csv(
++        tmp_path / "Offene Positionen+Check.csv",
++        ["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"],
++        [
++            {"Ticker": "ABC.DE", "Name": "ABC AG", "Einstiegsdatum": "2026-01-02", "Status": "Offen", "Einstieg": "10", "Stop": "9", "Aktueller_Kurs": "10.5"},
++            {"Ticker": "XYZ", "Name": "XYZ Inc", "Einstiegsdatum": "2026-02-02", "Status": "Offen", "Einstieg": "20", "Stop": "18", "Aktueller_Kurs": "21"},
++        ],
++    )
++    first_exit_date = "2026-12-16" if recent_closed else "2026-11-19"
++    closed_csv = _write_csv(
++        tmp_path / "Geschlossene Positionen_Tab2.csv",
++        ["Ticker", "Name", "Einstiegsdatum", "Ausstiegsdatum", "Status", "Einstieg", "Ausstiegskurs"],
++        [
++            {"Ticker": "ABC.DE", "Name": "ABC AG", "Einstiegsdatum": "2025-01-02", "Ausstiegsdatum": first_exit_date, "Status": "Verkauft", "Einstieg": "10", "Ausstiegskurs": "12"},
++            {"Ticker": "XYZ", "Name": "XYZ Inc", "Einstiegsdatum": "2025-02-02", "Ausstiegsdatum": "2026-10-01", "Status": "Gestoppt", "Einstieg": "20", "Ausstiegskurs": "17"},
++        ],
++    )
++    universe = tmp_path / "Trade_Story_Universum(2026-12-17).json"
++    universe.write_text(json.dumps({"schema_version": 3, "candidates": [
++        {"trade_story_status": "FINAL_VALIDE", "normal_setup_status": "VORFILTER_VALIDE", "hebeltrader_status": "KAUFKANDIDAT A"},
++        {"trade_story_status": "VORBEREITET", "normal_setup_status": "VORFILTER_ACHTUNG", "hebeltrader_status": "KEIN KANDIDAT"},
++        {"trade_story_status": "NICHT_FINAL_QUALIFIZIERT", "normal_setup_status": "NICHT_FINAL_QUALIFIZIERT", "hebeltrader_status": "KEIN KANDIDAT"},
++    ]}), encoding="utf-8")
++    raw_csv = _write_csv(
++        tmp_path / "Trade_Story_Setup_Rohuniversum(2026-12-17).csv",
++        ["Ticker", "Status"],
++        [{"Ticker": "ABC.DE", "Status": "WATCHLIST"}, {"Ticker": "XYZ", "Status": "NICHT_FINAL"}],
++    )
++    secondary_xlsx = tmp_path / "Offene_Positionen.xlsx"
++    import openpyxl
++    workbook = openpyxl.Workbook()
++    worksheet = workbook.active
++    worksheet.title = "Offene_Positionen"
++    worksheet.append(["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"])
++    worksheet.append(["ABC.DE", "ABC AG", dt.datetime(2026, 1, 2), "Offen", 10, 9, 11.0])
++    worksheet.append(["XYZ", "XYZ Inc", dt.datetime(2026, 2, 2), "Offen", 20, 18, 21])
++    workbook.save(secondary_xlsx)
++    workbook.close()
++    master_xlsx = tmp_path / "Offene Positionen+Check.xlsx"
++    master_workbook = openpyxl.Workbook()
++    open_sheet = master_workbook.active
++    open_sheet.title = "Offene Positionen+Check"
++    open_sheet.append(["Ticker", "Name", "Einstiegsdatum", "Status", "Einstieg", "Stop", "Aktueller_Kurs"])
++    open_sheet.append(["ABC.DE", "ABC AG", dt.datetime(2026, 1, 2), "Offen", 10, 9, 10.5])
++    open_sheet.append(["XYZ", "XYZ Inc", dt.datetime(2026, 2, 2), "Offen", 20, 18, 21])
++    closed_sheet = master_workbook.create_sheet("Geschlossene Positionen")
++    closed_sheet.append(["Ticker", "Name", "Einstiegsdatum", "Ausstiegsdatum", "Status", "Einstieg", "Ausstiegskurs"])
++    closed_sheet.append(["ABC.DE", "ABC AG", dt.datetime(2025, 1, 2), dt.datetime.fromisoformat(first_exit_date), "Verkauft", 10, 12])
++    closed_sheet.append(["XYZ", "XYZ Inc", dt.datetime(2025, 2, 2), dt.datetime(2026, 10, 1), "Gestoppt", 20, 17])
++    master_workbook.save(master_xlsx)
++    master_workbook.close()
++    inputs = {
++        "Offene Positionen+Check.csv": str(open_csv),
++        "Offene Positionen+Check.xlsx": str(master_xlsx),
++        "Offene_Positionen.xlsx": str(secondary_xlsx),
++        "Trade_Story_Universum(...).json": str(universe),
++        "Trade_Story_Setup_Rohuniversum(...).csv": str(raw_csv),
++    }
++    return inputs, closed_csv
++
++
++def test_annex_manifest_hashes_counts_and_original_sources(tmp_path):
++    inputs, closed_csv = _sources(tmp_path)
++    result = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    assert result["manifest"]["completeness_status"] == "COMPLETE"
++    assert result["manifest"]["record_counts"]["open_positions"] == 2
++    assert result["manifest"]["record_counts"]["closed_positions_full_history"] == 2
++    assert result["manifest"]["record_counts"]["closed_positions_main_report_10_trading_days"] == 0
++    assert result["manifest"]["record_counts"]["historical_nontradable_present"] == 168
++    assert result["manifest"]["historical_nontradable_source"]["source_type"] == "current_report_section_5"
++    assert five.validate_technical_annex(Path(result["path"]), result["sha256"]) == []
++    with zipfile.ZipFile(result["path"]) as archive:
++        original_json = next(n for n in archive.namelist() if n.startswith("original_sources/Trade_Story_Universum"))
++        assert archive.read(original_json) == Path(inputs["Trade_Story_Universum(...).json"]).read_bytes()
++        manifest = json.loads(archive.read("manifest.json"))
++        assert manifest["candidate_status_counts"]["trade_story_status"]["FINAL_VALIDE"] == 1
++
++
++def test_secondary_xlsx_is_plausibility_only_and_differences_are_recorded(tmp_path, monkeypatch):
++    inputs, closed_csv = _sources(tmp_path)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    comparison = annex["manifest"]["secondary_open_positions_comparison"]
++    assert comparison["status"] == "IDENTITIES_MATCH"
++    assert len(comparison["field_differences"]) == 1
++    assert comparison["field_differences"][0]["field"] == "Aktueller_Kurs"
++    with zipfile.ZipFile(annex["path"]) as archive:
++        positions = json.loads(archive.read("positions/positions.json"))
++    assert positions["open_positions"][0]["Aktueller_Kurs"] == "10.5"
++
++
++def test_event_normalizer_only_touches_marked_subblock():
++    from trading_radar_market_first import normalize_event_section
++    report = (
++        "1. Gesamtmarkt und Marktregime\n"
++        "Marktregime: risk-on; diese Marktzeile bleibt unverändert.\n"
++        "[[TRADING_RADAR_EVENTS_BEGIN]]\n"
++        "Keine relevanten Ereignisse im geprüften Zeitraum.\n"
++        "[[TRADING_RADAR_EVENTS_END]]\n"
++        "2. Relative Stärke und Kapitalrotation\nRS-Matrix: bleibt erhalten."
++    )
++    normalized, findings = normalize_event_section(report, today="2026-12-17")
++    assert findings == []
++    assert "Marktregime: risk-on; diese Marktzeile bleibt unverändert." in normalized
++    assert "* Keine relevanten Ereignisse im geprüften Zeitraum." in normalized
++    assert "RS-Matrix: bleibt erhalten." in normalized
++
++
++def test_five_part_render_keeps_only_five_main_sections_and_position_subset(tmp_path):
++    inputs, closed_csv = _sources(tmp_path)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    rendered, errors = five.render_five_part_report(
++        _legacy_report(), annex=annex, input_files=inputs, report_date=dt.date(2026, 12, 17),
++    )
++    assert five.validate_five_part_structure(rendered) == []
++    assert not errors
++    assert len(list(five.FIVE_HEADER_RE.finditer(rendered))) == 5
++    assert "ABC AG" in rendered and "XYZ Inc" in rendered
++    assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in rendered
++    assert "Geschlossene Positionen – letzte 10 tatsächliche Handelstage" in rendered
++    assert "Datei: " + Path(annex["path"]).name in rendered
++    assert "168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): 168/168" in rendered
++
++
++def test_current_report_168_nontradable_records_satisfy_completeness_without_sidecar(tmp_path):
++    inputs, closed_csv = _sources(tmp_path)
++    report = _legacy_report(nontradable_count=168)
++    annex = five.build_technical_annex(
++        report_text=report, input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    assert annex["manifest"]["completeness_status"] == "COMPLETE"
++    assert annex["manifest"]["record_counts"]["historical_nontradable_present"] == 168
++    assert five.validate_technical_annex(Path(annex["path"]), annex["sha256"]) == []
++    with zipfile.ZipFile(annex["path"]) as archive:
++        block = archive.read(
++            "evidence/nontradable_candidates_from_current_report_section_5.txt"
++        ).decode("utf-8")
++    assert block.count("Statusgruppe: NICHT HANDELBAR") == 168
++    assert "SETUP-167" in block
++
++
++def test_report_evidence_rejects_duplicate_setup_ids():
++    block = five._extract_nontradable_report_block(_legacy_report())
++    block = block.replace("SETUP-001", "SETUP-000", 1)
++    count, valid = five._nontradable_report_block_valid(block)
++    assert count == 168
++    assert valid is False
++
++
++def test_incomplete_current_report_nontradable_group_still_fails_closed(tmp_path):
++    inputs, closed_csv = _sources(tmp_path)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(nontradable_count=167), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    findings = five.validate_technical_annex(Path(annex["path"]), annex["sha256"])
++    assert annex["manifest"]["completeness_status"] == "INCOMPLETE"
++    assert any("168 historische" in item for item in findings)
++    assert any("NICHT-HANDELBAR" in item for item in findings)
++
++
++def test_closed_selection_is_strict_subset_of_full_history(tmp_path):
++    inputs, closed_csv = _sources(tmp_path, recent_closed=True)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    with zipfile.ZipFile(annex["path"]) as archive:
++        positions = json.loads(archive.read("positions/positions.json"))
++    assert positions["main_report_closed_positions_last_10_trading_days"] == positions["closed_positions"][:1]
++
++
++def test_drive_upload_helper_requires_matching_annex_hash_and_complete_manifest(tmp_path, monkeypatch):
++    import contextlib
++    import io
++    with contextlib.redirect_stdout(io.StringIO()):
++        import upload_to_drive
++    inputs, closed_csv = _sources(tmp_path)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    report_path = tmp_path / "Trading_Radar(2026-12-17).txt"
++    report_path.write_text(
++        "TECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
++        "\nSHA-256: " + annex["sha256"] + "\n", encoding="utf-8",
++    )
++    assert upload_to_drive.validierter_trading_radar_annex(report_path) == annex["path"]
++    report_path.write_text(
++        "TECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
++        "\nSHA-256: " + ("0" * 64) + "\n", encoding="utf-8",
++    )
++    assert upload_to_drive.validierter_trading_radar_annex(report_path) is None
++
++
++
++def test_public_report_gate_accepts_exact_five_part_structure():
++    from trading_radar_report_gate import validate_five_part_report
++    body = "\n\n".join(
++        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
++        for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
++    )
++    report = body.replace(
++        "Beleggebundener Inhalt für Abschnitt 1.",
++        "Beleggebundener Inhalt für Abschnitt 1.\n"
++        "[[TRADING_RADAR_EVENTS_BEGIN]]\nKeine relevanten Ereignisse.\n"
++        "[[TRADING_RADAR_EVENTS_END]]",
++    ).replace(
++        "Beleggebundener Inhalt für Abschnitt 3.",
++        "Beleggebundener Inhalt für Abschnitt 3.\n"
++        "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
++    )
++    assert validate_five_part_report(report) == []
++    assert validate_five_part_report(report.replace("5. Portfolio-Auswirkung", "6. Portfolio-Auswirkung"))
++
++
++def test_drive_report_upload_preserves_legacy_and_requires_complete_five_part_report(tmp_path, monkeypatch):
++    import contextlib
++    import io
++    with contextlib.redirect_stdout(io.StringIO()):
++        import upload_to_drive
++    inputs, closed_csv = _sources(tmp_path)
++    annex = five.build_technical_annex(
++        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
++        report_date=dt.date(2026, 12, 17), run_id="12345",
++        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
++    )
++    report_path = tmp_path / "Trading_Radar(2026-12-17).txt"
++    legacy = _legacy_report() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
++    report_path.write_text(legacy, encoding="utf-8")
++    assert upload_to_drive.validierter_trading_radar_report(
++        "SUCCESS", "FINAL", str(report_path), "success"
++    ) == str(report_path)
++
++    public_body = "\n\n".join(
++        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
++        for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
++    )
++    public_body = public_body.replace(
++        "Beleggebundener Inhalt für Abschnitt 1.",
++        "Beleggebundener Inhalt für Abschnitt 1.\n"
++        "[[TRADING_RADAR_EVENTS_BEGIN]]\nKeine relevanten Ereignisse.\n"
++        "[[TRADING_RADAR_EVENTS_END]]",
++    ).replace(
++        "Beleggebundener Inhalt für Abschnitt 3.",
++        "Beleggebundener Inhalt für Abschnitt 3.\n"
++        "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```",
++    )
++    public_body += (
++        "\n\nTECHNISCHE ANLAGE\nDatei: " + Path(annex["path"]).name +
++        "\nSHA-256: " + annex["sha256"] + "\n"
++    )
++    report_path.write_text(public_body, encoding="utf-8")
++    assert upload_to_drive.validierter_trading_radar_report("SUCCESS", "FINAL", str(report_path), "success") == str(report_path)
++
++
++def test_thesis_json_restored_after_legacy_readability_compression():
++    report = "1. Trading-Radar\nMarkt\n2. Thesen-Update\nThesenregister – kompakte Übersicht:\n3. Ereignisradar\nEvents\n4. Assetklassenvergleich\nRS"
++    block = "```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-17T00:00:00Z\",\"theses\":[]}\n```"
++    restored, errors = five.restore_legacy_thesis_json_before_events(report, block)
++    assert errors == []
++    assert restored.index("2. Thesen-Update") < restored.index(block) < restored.index("3. Ereignisradar")
++    assert restored.count("TRADING_RADAR_THESEN_JSON") == 1
++
++
++def test_fallback_prompt_and_public_section_contract_are_synchronized():
++    import chatgpt_fallback_paket as fallback
++    from trading_radar_neuauswertung import PUBLIC_RADAR_SECTIONS
++    expected = (
++        "1 · Gesamtmarkt und Marktregime",
++        "2 · Relative Stärke und Kapitalrotation",
++        "3 · Thesen, Szenarien und Vorschau",
++        "4 · Technische Kandidaten und Trading",
++        "5 · Portfolio-Auswirkung",
++    )
++    assert PUBLIC_RADAR_SECTIONS == expected
++    for title in (
++        "1. GESAMTMARKT UND MARKTREGIME",
++        "2. RELATIVE STÄRKE UND KAPITALROTATION",
++        "3. THESEN, SZENARIEN UND VORSCHAU",
++        "4. TECHNISCHE KANDIDATEN UND TRADING",
++        "5. PORTFOLIO-AUSWIRKUNG",
++    ):
++        assert title in fallback.REPORT_WRITING_SPEC
++    assert "letzten zehn tatsächlichen Handelstagen" in fallback.REPORT_WRITING_SPEC
++    assert "numerischen oder erfundenen Wahrscheinlichkeiten" in fallback.REPORT_WRITING_SPEC
++    assert "Chancen außerhalb des Portfolios müssen sichtbar bleiben" in fallback.REPORT_WRITING_SPEC
++    assert "nachfolgende fünfteilige" in fallback.FALLBACK_INSTRUCTION
++    assert "dürfen die fünf Hauptabschnitte nicht" in fallback.FALLBACK_INSTRUCTION
++    assert "hat Vorrang vor älteren" in fallback.REPORT_WRITING_SPEC
++
++
++def test_closed_position_duplicate_detection_uses_trade_row_identity():
++    rows = [
++        {"Ticker": "ABC", "Einstiegsdatum": "2026-01-02", "Ausstiegsdatum": "2026-02-01", "Nr.": "17"},
++        {"Ticker": "ABC", "Einstiegsdatum": "2026-01-02", "Ausstiegsdatum": "2026-02-03", "Nr.": "18"},
++    ]
++    assert five._identity_errors(rows, "Geschlossene Positionen") == []
++    assert five._identity_errors([rows[0], rows[0]], "Geschlossene Positionen")
+--- /dev/null
++++ b/trading_radar_five_part.py
+@@ -0,0 +1,1267 @@
++"""Five-part Trading-Radar renderer and run-bound technical annex.
++
++This module is deliberately downstream of the existing legacy report pipeline:
++all existing trading rules and legacy validators run before the final render.
++It only changes report presentation and packages source evidence; it does not
++calculate or qualify trading setups.
++"""
++from __future__ import annotations
++
++import csv
++import datetime as dt
++import hashlib
++import io
++import json
++import os
++import re
++import sqlite3
++import zipfile
++from pathlib import Path
++from typing import Any, Mapping
++from zoneinfo import ZoneInfo
++
++FIVE_SECTION_NAMES = (
++    "Gesamtmarkt und Marktregime",
++    "Relative Stärke und Kapitalrotation",
++    "Thesen, Szenarien und Vorschau",
++    "Technische Kandidaten und Trading",
++    "Portfolio-Auswirkung",
++)
++LEGACY_SECTION_NAMES = (
++    "Trading-Radar", "Thesen-Update", "Ereignisradar", "Assetklassenvergleich",
++    "Technische Kandidaten", "Portfolio & Risiko", "MSCI-Vergleich", "Daten-/Prüfanhang",
++)
++LEGACY_HEADER_RE = re.compile(
++    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-8])[ \t]*[.·][ \t]*(?P<title>[^\r\n]+?)[ \t]*$"
++)
++FIVE_HEADER_RE = re.compile(
++    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-5])[ \t]*[.·][ \t]*"
++    r"(?P<title>Gesamtmarkt und Marktregime|Relative Stärke und Kapitalrotation|"
++    r"Thesen, Szenarien und Vorschau|Technische Kandidaten und Trading|Portfolio-Auswirkung)[ \t]*$"
++)
++EVENTS_BEGIN = "[[TRADING_RADAR_EVENTS_BEGIN]]"
++EVENTS_END = "[[TRADING_RADAR_EVENTS_END]]"
++
++
++def sha256_bytes(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def sha256_file(path: Path) -> str:
++    digest = hashlib.sha256()
++    with path.open("rb") as stream:
++        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
++            digest.update(chunk)
++    return digest.hexdigest()
++
++
++def _legacy_sections(report: str) -> tuple[dict[int, str], str]:
++    text = str(report or "")
++    matches = [m for m in LEGACY_HEADER_RE.finditer(text)
++               if int(m.group("number")) <= 8
++               and m.group("title").strip().casefold() == LEGACY_SECTION_NAMES[int(m.group("number")) - 1].casefold()]
++    sections: dict[int, str] = {}
++    for match in matches:
++        number = int(match.group("number"))
++        if number in sections:
++            raise ValueError(f"Legacy-Abschnitt {number} mehrfach vorhanden")
++        later = next((m.start() for m in matches if m.start() > match.start()), len(text))
++        sections[number] = text[match.end():later].strip("\r\n ")
++    missing = [n for n in range(1, 9) if n not in sections]
++    if missing:
++        raise ValueError("Legacy-Bericht unvollständig; fehlende Abschnitte: " + ", ".join(map(str, missing)))
++    # Text before section 1 is preserved as preamble; trailing appendices after
++    # section 8 are collected separately by the caller through the source text.
++    return sections, text
++
++
++def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
++    raw = path.read_text(encoding="utf-8-sig")
++    sample = raw[:8192]
++    try:
++        dialect = csv.Sniffer().sniff(sample, delimiters=";,|\t")
++    except csv.Error:
++        dialect = csv.excel
++    reader = csv.DictReader(io.StringIO(raw), dialect=dialect)
++    headers = [str(x or "").strip() for x in (reader.fieldnames or [])]
++    # Google Sheets exports can append empty trailing columns. Trim only those
++    # columns; an empty interior header or duplicate named column is invalid.
++    while headers and not headers[-1]:
++        headers.pop()
++    if not headers or any(not h for h in headers) or len(headers) != len(set(headers)):
++        raise ValueError(f"Ungültige CSV-Kopfzeile: {path.name}")
++    rows = []
++    for row in reader:
++        normalized = {header: ("" if row.get(header) is None else str(row.get(header))) for header in headers}
++        if any(value.strip() for value in normalized.values()):
++            rows.append(normalized)
++    return headers, rows
++
++
++def _date_value(value: Any) -> dt.date | None:
++    if isinstance(value, dt.datetime):
++        return value.date()
++    if isinstance(value, dt.date):
++        return value
++    raw = str(value or "").strip()
++    if not raw:
++        return None
++    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%Y/%m/%d", "%m/%d/%Y"):
++        try:
++            return dt.datetime.strptime(raw[:10], fmt).date()
++        except ValueError:
++            pass
++    # Google Sheets UNFORMATTED_VALUE and Excel exports may represent dates
++    # as serial numbers (base 1899-12-30). Only plausible calendar serials are
++    # interpreted; ordinary numeric position values remain numeric.
++    if re.fullmatch(r"\d+(?:\.\d+)?", raw):
++        try:
++            serial = float(raw)
++            if 30000 <= serial <= 60000:
++                return (dt.datetime(1899, 12, 30) + dt.timedelta(days=serial)).date()
++        except (OverflowError, ValueError):
++            pass
++    # ISO timestamps are accepted only when they explicitly contain a date.
++    try:
++        return dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
++    except ValueError:
++        return None
++
++
++def _calendar_sessions(ticker: str, start: dt.date, end: dt.date) -> list[dt.date]:
++    """Use the repository's existing ticker-to-exchange calendar contract."""
++    import historical_ohlcv as history
++    symbol = str(ticker or "").strip().upper()
++    calendar_name = history._calendar_name_for_ticker(symbol)
++    if not calendar_name:
++        raise ValueError(f"Kein verifizierter Handelskalender für {symbol or '<ohne Ticker>'}")
++    if calendar_name == "24/7":
++        return [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
++    if calendar_name == "24/5":
++        excluded = set(history.NON_TRADING_SESSIONS_BY_CALENDAR.get(calendar_name, ()))
++        return [d.date() for d in __import__("pandas").bdate_range(start=start, end=end)
++                if d.date().isoformat() not in excluded]
++    values = history._calendar_session_dates(calendar_name, start.isoformat(), end.isoformat())
++    return [dt.date.fromisoformat(value) for value in values]
++
++
++def _last_completed_sessions(ticker: str, report_date: dt.date, as_of: dt.datetime, count: int = 10) -> list[dt.date]:
++    import historical_ohlcv as history
++    symbol = str(ticker or "").strip().upper()
++    calendar_name = history._calendar_name_for_ticker(symbol)
++    if not calendar_name:
++        raise ValueError(f"Kein verifizierter Handelskalender für {symbol or '<ohne Ticker>'}")
++    start = report_date - dt.timedelta(days=45)
++    sessions = _calendar_sessions(symbol, start, report_date)
++    if calendar_name not in {"24/5", "24/7"}:
++        import exchange_calendars as xc
++        cal = xc.get_calendar(calendar_name)
++        completed = []
++        now_utc = as_of.astimezone(dt.timezone.utc)
++        for session in sessions:
++            close = cal.session_close(__import__("pandas").Timestamp(session))
++            if close.tzinfo is None:
++                close = close.tz_localize("UTC")
++            else:
++                close = close.tz_convert("UTC")
++            if close.to_pydatetime() <= now_utc:
++                completed.append(session)
++        sessions = completed
++    else:
++        # For continuous markets, a daily session is complete only after the
++        # report's local date has ended. The current date is not presumed closed.
++        if as_of.date() <= report_date:
++            sessions = [d for d in sessions if d < as_of.date()]
++    if len(sessions) < count:
++        raise ValueError(f"Nur {len(sessions)} abgeschlossene Handelstage für {symbol} verfügbar; benötigt {count}")
++    return sessions[-count:]
++
++
++def select_recent_closed_positions(
++    rows: list[dict[str, str]], *, report_date: dt.date, as_of: dt.datetime | None = None,
++    session_count: int = 10,
++) -> tuple[list[dict[str, str]], list[str], dict[str, list[str]]]:
++    now = as_of or dt.datetime.now(dt.timezone.utc)
++    if now.tzinfo is None:
++        now = now.replace(tzinfo=dt.timezone.utc)
++    grouped: dict[str, list[dict[str, str]]] = {}
++    errors: list[str] = []
++    session_map: dict[str, list[str]] = {}
++    sessions_by_calendar: dict[str, tuple[list[dt.date] | None, str | None]] = {}
++    import historical_ohlcv as history
++    for row in rows:
++        ticker = str(row.get("Ticker", "")).strip().upper()
++        exit_date = _date_value(row.get("Ausstiegsdatum") or row.get("Exit_Date") or row.get("Ausstieg Datum"))
++        if not ticker or exit_date is None:
++            errors.append(f"Geschlossene Position ohne eindeutigen Ticker/Ausstiegsdatum: {row!r}")
++            continue
++        calendar_name = history._calendar_name_for_ticker(ticker)
++        if calendar_name not in sessions_by_calendar:
++            try:
++                sessions_by_calendar[calendar_name] = (
++                    _last_completed_sessions(ticker, report_date, now, session_count), None,
++                )
++            except Exception as exc:
++                sessions_by_calendar[calendar_name] = (None, f"{type(exc).__name__}: {exc}")
++        sessions, calendar_error = sessions_by_calendar[calendar_name]
++        if calendar_error or sessions is None:
++            errors.append(f"Handelskalender {ticker} nicht verifizierbar: {calendar_error or 'unbekannter Fehler'}")
++            continue
++        session_map[ticker] = [d.isoformat() for d in sessions]
++        if exit_date in set(sessions):
++            grouped.setdefault(ticker, []).append(row)
++    selected = [row for ticker_rows in grouped.values() for row in ticker_rows]
++    # Stable source ordering is retained; no sorting or deduplication.
++    selected_ids = {id(row) for row in selected}
++    selected_ordered = [row for row in rows if id(row) in selected_ids]
++    return selected_ordered, errors, session_map
++
++
++def _position_identity_key(row: Mapping[str, Any]) -> tuple[str, ...] | None:
++    for field in ("Trade-ID", "Trade_ID", "Position-ID", "Position_ID", "Positions-ID", "ID", "Nr."):
++        value = str(row.get(field, "")).strip()
++        if value:
++            return ("ROW_ID", field.casefold(), value.casefold())
++    ticker = str(row.get("Ticker", "")).strip().casefold()
++    entry = _date_value(row.get("Einstiegsdatum"))
++    if not ticker or entry is None:
++        return None
++    direction = str(row.get("Richtung", "")).strip().casefold()
++    entry_price = _normalize_comparison_value(row.get("Einstieg"))
++    exit_date = _date_value(row.get("Ausstiegsdatum") or row.get("Exit_Date") or row.get("Ausstieg Datum"))
++    if exit_date is not None:
++        exit_price = _normalize_comparison_value(row.get("Ausstiegskurs"))
++        return ("CLOSED", ticker, entry.isoformat(), exit_date.isoformat(), direction, entry_price, exit_price)
++    return ("OPEN", ticker, entry.isoformat(), direction, entry_price)
++
++
++def _identity_errors(rows: list[dict[str, str]], label: str) -> list[str]:
++    errors = []
++    seen: dict[tuple[str, ...], int] = {}
++    for index, row in enumerate(rows, start=1):
++        key = _position_identity_key(row)
++        if key is None:
++            errors.append(f"{label} Zeile {index}: Positionsidentität nicht identifizierbar")
++            continue
++        seen[key] = seen.get(key, 0) + 1
++    duplicates = ["|".join(key) for key, amount in seen.items() if amount > 1]
++    if duplicates:
++        errors.append(f"{label}: doppelte Positionsschlüssel: " + ", ".join(duplicates))
++    return errors
++
++
++def _find_input(inputs: Mapping[str, Any], key_fragment: str, fallback_names: tuple[str, ...] = ()) -> Path | None:
++    for key, value in (inputs or {}).items():
++        if key_fragment.casefold() in str(key).casefold() and value:
++            path = Path(str(value))
++            if path.is_file():
++                return path
++    for name in fallback_names:
++        path = Path(name)
++        if path.is_file():
++            return path
++    return None
++
++
++def _json_candidate_count(raw: bytes) -> tuple[int, dict[str, dict[str, int]], dict[str, Any]]:
++    payload = json.loads(raw.decode("utf-8-sig"))
++    if not isinstance(payload, dict) or not isinstance(payload.get("candidates"), list):
++        raise ValueError("Trade-Story-JSON enthält keine candidates-Liste")
++    candidates = payload["candidates"]
++    status_fields = ("trade_story_status", "normal_setup_status", "hebeltrader_status",
++                     "final_setup_status", "portfolio_status", "hebeltrader_universe_only_status")
++    statuses: dict[str, dict[str, int]] = {}
++    for field in status_fields:
++        counts: dict[str, int] = {}
++        for item in candidates:
++            status = str(item.get(field, "NICHT ANGEGEBEN")) if isinstance(item, dict) else "UNGÜLTIGER_DATENSATZ"
++            counts[status] = counts.get(status, 0) + 1
++        statuses[field] = counts
++    return len(candidates), statuses, payload
++
++
++def _xlsx_sheet_records_from_bytes(raw: bytes, sheet_name: str, *, fallback_first_sheet: bool = False) -> list[dict[str, Any]]:
++    try:
++        import openpyxl
++    except ImportError as exc:
++        raise RuntimeError("openpyxl für Positions-Originalquellen nicht verfügbar") from exc
++    workbook = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
++    try:
++        if sheet_name in workbook.sheetnames:
++            worksheet = workbook[sheet_name]
++        elif fallback_first_sheet and workbook.sheetnames:
++            worksheet = workbook[workbook.sheetnames[0]]
++        else:
++            raise ValueError(f"Erforderlicher Tabellenreiter fehlt: {sheet_name}")
++        rows = list(worksheet.iter_rows(values_only=True))
++        header_index = next((index for index, row in enumerate(rows[:5])
++                             if "Ticker" in [str(value or "").strip() for value in row]), None)
++        if header_index is None:
++            raise ValueError(f"Tab {sheet_name} enthält keine erkennbare Ticker-Kopfzeile")
++        headers = [str(value or "").strip() for value in rows[header_index]]
++        while headers and not headers[-1]:
++            headers.pop()
++        if not headers or any(not item for item in headers) or len(headers) != len(set(headers)):
++            raise ValueError(f"Tab {sheet_name} hat ungültige Spaltenüberschriften")
++        result = []
++        for row in rows[header_index + 1:]:
++            values = list(row[:len(headers)])
++            values += [None] * (len(headers) - len(values))
++            record = {key: ("" if value is None else str(value)) for key, value in zip(headers, values)}
++            if any(value.strip() for value in record.values()) and record.get("Ticker", "").strip() and record.get("Ticker") != "ANLEITUNG":
++                result.append(record)
++        return result
++    finally:
++        workbook.close()
++
++
++def _xlsx_master_position_rows_from_bytes(raw: bytes) -> dict[str, list[dict[str, Any]]]:
++    return {
++        "open_positions": _xlsx_sheet_records_from_bytes(raw, "Offene Positionen+Check"),
++        "closed_positions": _xlsx_sheet_records_from_bytes(raw, "Geschlossene Positionen"),
++    }
++
++
++def _xlsx_master_position_rows(path: Path) -> dict[str, list[dict[str, Any]]]:
++    return _xlsx_master_position_rows_from_bytes(Path(path).read_bytes())
++
++
++def _xlsx_position_rows_from_bytes(raw: bytes) -> list[dict[str, Any]]:
++    return _xlsx_sheet_records_from_bytes(raw, "Offene_Positionen", fallback_first_sheet=True)
++
++
++def _xlsx_position_rows(path: Path) -> list[dict[str, Any]]:
++    return _xlsx_position_rows_from_bytes(Path(path).read_bytes())
++
++def _position_identity_set(rows: list[dict[str, Any]]) -> set[tuple[str, ...]]:
++    identities = set()
++    for row in rows:
++        key = _position_identity_key(row)
++        if key is not None:
++            identities.add(key)
++    return identities
++
++
++def _normalize_comparison_value(value: Any) -> str:
++    if value is None or str(value).strip() == "":
++        return ""
++    parsed_date = _date_value(value)
++    if parsed_date is not None:
++        return parsed_date.isoformat()
++    raw = str(value).strip()
++    try:
++        from decimal import Decimal, InvalidOperation
++        number = Decimal(raw.replace("%", "").replace(",", "."))
++        if number.is_finite():
++            return format(number.normalize(), "f")
++    except (InvalidOperation, ValueError):
++        pass
++    return re.sub(r"\s+", " ", raw).casefold()
++
++
++def _compare_primary_export_fields(primary: list[dict[str, Any]], exported: list[dict[str, Any]]) -> list[dict[str, str]]:
++    primary_map = {}
++    exported_map = {}
++    for row in primary:
++        identity = _position_identity_key(row)
++        if identity is not None:
++            primary_map[identity] = row
++    for row in exported:
++        identity = _position_identity_key(row)
++        if identity is not None:
++            exported_map[identity] = row
++    differences = []
++    for identity in sorted(set(primary_map) & set(exported_map)):
++        left, right = primary_map[identity], exported_map[identity]
++        for field in sorted(set(left) & set(right)):
++            if _normalize_comparison_value(left.get(field)) != _normalize_comparison_value(right.get(field)):
++                differences.append({
++                    "ticker": str(left.get("Ticker", "")),
++                    "entry_date": (_date_value(left.get("Einstiegsdatum")).isoformat()
++                                   if _date_value(left.get("Einstiegsdatum")) else ""),
++                    "field": field,
++                    "primary": str(left.get(field, "")), "export": str(right.get(field, "")),
++                })
++    return differences
++
++
++def _open_position_identity_key(row: Mapping[str, Any]) -> tuple[str, ...] | None:
++    ticker = str(row.get("Ticker", "")).strip().casefold()
++    entry = _date_value(row.get("Einstiegsdatum"))
++    if not ticker or entry is None:
++        return None
++    direction = str(row.get("Richtung", "")).strip().casefold()
++    entry_price = _normalize_comparison_value(row.get("Einstieg"))
++    return ("OPEN", ticker, entry.isoformat(), direction, entry_price)
++
++
++def _compare_secondary_positions(primary: list[dict[str, Any]], secondary: list[dict[str, Any]]) -> dict[str, Any]:
++    primary_map = {}
++    secondary_map = {}
++    for row in primary:
++        identity = _open_position_identity_key(row)
++        if identity is not None:
++            primary_map[identity] = row
++    for row in secondary:
++        identity = _open_position_identity_key(row)
++        if identity is not None:
++            secondary_map[identity] = row
++    identities_match = set(primary_map) == set(secondary_map)
++    field_differences = []
++    aliases = {
++        "Aktueller_Kurs": ("Aktueller_Kurs", "Aktueller Kurs"),
++        "Performance_Seit_Einstieg%": ("Performance_Seit_Einstieg%", "Performance seit Einstieg %"),
++        "Einstieg": ("Einstieg", "Einstiegskurs"),
++        "Stop": ("Stop",),
++        "TP1": ("TP1",), "TP2": ("TP2",),
++        "Sektor": ("Sektor",), "Markt": ("Markt",), "Waehrung": ("Waehrung",),
++        "Richtung": ("Richtung",), "Name": ("Name",),
++    }
++    for identity in sorted(set(primary_map) & set(secondary_map)):
++        left, right = primary_map[identity], secondary_map[identity]
++        for field, names in aliases.items():
++            primary_key = next((name for name in names if name in left), None)
++            secondary_key = next((name for name in names if name in right), None)
++            # Compare only fields represented in both source schemas. A field
++            # absent from the master export (e.g. legacy TP1/TP2 columns) is not
++            # a discrepancy and must never be copied into the authoritative row.
++            if not primary_key or not secondary_key:
++                continue
++            primary_value = left.get(primary_key, "")
++            secondary_value = right.get(secondary_key, "")
++            if _normalize_comparison_value(primary_value) != _normalize_comparison_value(secondary_value):
++                field_differences.append({
++                    "ticker": str(left.get("Ticker", "")), "entry_date": identity[2], "field": field,
++                    "primary": str(primary_value), "secondary": str(secondary_value),
++                })
++    return {
++        "status": "IDENTITIES_MATCH" if identities_match else "IDENTITIES_DIFFER",
++        "primary_count": len(primary), "secondary_count": len(secondary),
++        "only_primary": sorted(set(primary_map) - set(secondary_map)),
++        "only_secondary": sorted(set(secondary_map) - set(primary_map)),
++        "field_differences": field_differences,
++        "authority": "Offene Positionen+Check.xlsx (Google-Drive-Master)",
++        "secondary_role": "Plausibilitätsquelle; überschreibt keine Primärwerte",
++    }
++
++
++def _sqlite_evidence_metadata(path: Path) -> list[dict[str, Any]]:
++    uri = f"file:{Path(path).resolve().as_posix()}?mode=ro"
++    connection = sqlite3.connect(uri, uri=True)
++    try:
++        tables = connection.execute(
++            "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
++        ).fetchall()
++        result = []
++        for name, create_sql in tables:
++            if not re.search(r"(?i)(ohlcv|quality|bar|candle|price)", str(name)):
++                continue
++            escaped = str(name).replace('"', '""')
++            count = connection.execute(f'SELECT COUNT(*) FROM "{escaped}"').fetchone()[0]
++            result.append({"table": str(name), "row_count": int(count), "create_sql": create_sql})
++        return result
++    finally:
++        connection.close()
++
++
++def build_technical_annex(
++    *, report_text: str, input_files: Mapping[str, Any], output_dir: Path,
++    report_date: dt.date | None = None, run_id: str | None = None,
++    commit_sha: str | None = None, closed_csv: Path | None = None,
++) -> dict[str, Any]:
++    output_dir = Path(output_dir)
++    output_dir.mkdir(parents=True, exist_ok=True)
++    report_date = report_date or dt.datetime.now(ZoneInfo("Europe/Berlin")).date()
++    as_of = dt.datetime.now(dt.timezone.utc)
++    open_path = _find_input(input_files, "Offene Positionen+Check.csv")
++    master_xlsx_path = _find_input(input_files, "Offene Positionen+Check.xlsx")
++    secondary_open_path = _find_input(input_files, "Offene_Positionen.xlsx")
++    closed_path = closed_csv if closed_csv and Path(closed_csv).is_file() else Path("Geschlossene Positionen_Tab2.csv")
++    json_path = _find_input(input_files, "Trade_Story_Universum", tuple(str(p) for p in Path.cwd().glob("Trade_Story_Universum*.json")))
++    raw_csv_path = _find_input(input_files, "Trade_Story_Setup_Rohuniversum", tuple(str(p) for p in Path.cwd().glob("Trade_Story_Setup_Rohuniversum*.csv")))
++
++    missing_sources = []
++    effective_run_id = str(run_id or os.getenv("GITHUB_RUN_ID", ""))
++    effective_commit = str(commit_sha or os.getenv("GITHUB_SHA", ""))
++    if not effective_run_id:
++        missing_sources.append("GitHub-Workflow-Run-ID")
++    if not re.fullmatch(r"[0-9a-fA-F]{40}", effective_commit):
++        missing_sources.append("Git-Commit-SHA")
++    if not open_path:
++        missing_sources.append("Offene Positionen+Check.csv (aktueller Tab 1 Export)")
++    if not master_xlsx_path:
++        missing_sources.append("Offene Positionen+Check.xlsx (Originalexport des autoritativen Google-Drive-Masters mit beiden Tabs)")
++    if not secondary_open_path:
++        missing_sources.append("Offene_Positionen.xlsx (sekundäre Original-/Plausibilitätsquelle)")
++    if not closed_path.is_file():
++        missing_sources.append("Geschlossene Positionen_Tab2.csv (vollständiger aktueller Tab 2 Export)")
++    if not json_path:
++        missing_sources.append("Trade_Story_Universum*.json Originalquelle")
++    if not raw_csv_path:
++        missing_sources.append("Trade_Story_Setup_Rohuniversum*.csv Originalquelle")
++
++    open_csv_headers, open_csv_rows = _csv_rows(open_path) if open_path else ([], [])
++    closed_csv_headers, closed_csv_rows = _csv_rows(Path(closed_path)) if Path(closed_path).is_file() else ([], [])
++    master_xlsx_bytes = master_xlsx_path.read_bytes() if master_xlsx_path else b""
++    if master_xlsx_bytes:
++        master_positions = _xlsx_master_position_rows_from_bytes(master_xlsx_bytes)
++        open_rows = master_positions["open_positions"]
++        closed_rows = master_positions["closed_positions"]
++        if _position_identity_set(open_rows) != _position_identity_set(open_csv_rows):
++            errors = ["Offene Positionen+Check.xlsx und Tab-1-CSV haben abweichende Positionsidentitäten"]
++        else:
++            errors = []
++        if _position_identity_set(closed_rows) != _position_identity_set(closed_csv_rows):
++            errors.append("Offene Positionen+Check.xlsx und Tab-2-CSV haben abweichende Positionsidentitäten")
++        open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
++        closed_export_differences = _compare_primary_export_fields(closed_rows, closed_csv_rows)
++        if open_export_differences:
++            errors.append("Tab-1-CSV-Feldwerte weichen vom autoritativen Master-XLSX ab")
++        if closed_export_differences:
++            errors.append("Tab-2-CSV-Feldwerte weichen vom autoritativen Master-XLSX ab")
++    else:
++        open_export_differences = []
++        closed_export_differences = []
++        open_rows = []
++        closed_rows = []
++        errors = ["Autoritativer Google-Drive-Master-XLSX fehlt; CSV-Exporte werden nicht als Positionsquelle ersatzweise verwendet"]
++    errors.extend(_identity_errors(open_rows, "Offene Positionen"))
++    errors.extend(_identity_errors(closed_rows, "Geschlossene Positionen"))
++    secondary_open_rows: list[dict[str, Any]] = []
++    secondary_open_comparison: dict[str, Any] = {"status": "NOT_AVAILABLE"}
++    if secondary_open_path:
++        try:
++            secondary_open_rows = _xlsx_position_rows(secondary_open_path)
++            errors.extend(_identity_errors(secondary_open_rows, "Sekundäre offene Positionen"))
++            secondary_open_comparison = _compare_secondary_positions(open_rows, secondary_open_rows)
++            if secondary_open_comparison.get("status") != "IDENTITIES_MATCH":
++                errors.append("Sekundäre Positions-Plausibilitätsquelle hat abweichende Positionsidentitäten")
++        except Exception as exc:
++            errors.append(f"Sekundäre Positions-Plausibilitätsquelle nicht verifizierbar: {type(exc).__name__}: {exc}")
++            secondary_open_comparison = {"status": "UNVERIFIABLE", "error": f"{type(exc).__name__}: {exc}"}
++    selected_closed, calendar_errors, session_map = select_recent_closed_positions(
++        closed_rows, report_date=report_date, as_of=as_of, session_count=10,
++    ) if closed_rows else ([], [], {})
++    errors.extend(calendar_errors)
++
++    json_bytes = json_path.read_bytes() if json_path else b""
++    raw_csv_bytes = raw_csv_path.read_bytes() if raw_csv_path else b""
++    candidate_count = 0
++    candidate_statuses: dict[str, int] = {}
++    if json_bytes:
++        candidate_count, candidate_statuses, _ = _json_candidate_count(json_bytes)
++    raw_csv_rows = 0
++    raw_csv_headers: list[str] = []
++    if raw_csv_bytes:
++        text = raw_csv_bytes.decode("utf-8-sig")
++        reader = csv.reader(io.StringIO(text), delimiter=";" if text.count(";") >= text.count(",") else ",")
++        raw_csv_headers = next(reader, [])
++        raw_csv_rows = sum(1 for row in reader if any(str(value).strip() for value in row))
++
++    # The current daily report itself contains the complete Hebeltrader
++    # NICHT-HANDELBAR status group. Preserve that exact section as run-bound
++    # evidence when no separate raw export is supplied; these are non-A
++    # candidates, not missing A-candidates and not trade approvals.
++    nontradable_source = _find_input(input_files, "NICHT_HANDELBAR_168")
++    nontradable_count = 0
++    nontradable_bytes = b""
++    nontradable_status_valid = False
++    nontradable_archive_path = None
++    nontradable_source_type = None
++    if nontradable_source:
++        nontradable_bytes = nontradable_source.read_bytes()
++        try:
++            nontradable_count, nontradable_status_valid = _nontradable_records_valid(
++                nontradable_bytes, nontradable_source.suffix,
++            )
++            nontradable_archive_path = f"original_sources/{nontradable_source.name}"
++            nontradable_source_type = "separate_original_export"
++            if not nontradable_status_valid:
++                errors.append("168er Originalquelle enthält nicht ausschließlich explizit NICHT HANDELBAR markierte Datensätze mit eindeutiger Setup-ID")
++        except Exception as exc:
++            errors.append(f"168er Originalquelle nicht parsebar: {type(exc).__name__}: {exc}")
++    else:
++        report_block = _extract_nontradable_report_block(report_text)
++        nontradable_count, nontradable_status_valid = _nontradable_report_block_valid(report_block)
++        if report_block and nontradable_status_valid:
++            nontradable_bytes = report_block.encode("utf-8")
++            nontradable_archive_path = "evidence/nontradable_candidates_from_current_report_section_5.txt"
++            nontradable_source_type = "current_report_section_5"
++        else:
++            missing_sources.append(
++                "Aktueller Tagesbericht enthält keine vollständige, eindeutig identifizierbare "
++                "NICHT-HANDELBAR-Statusgruppe mit 168 Datensätzen"
++            )
++            if report_block:
++                errors.append(
++                    f"NICHT-HANDELBAR-Statusgruppe im aktuellen Bericht ist unvollständig oder ungültig: "
++                    f"{nontradable_count}/168 Datensätze; eindeutige Setup-ID/Quelle/Quellzeile und Status erforderlich"
++                )
++
++    source_files: dict[str, bytes] = {}
++    if open_path:
++        source_files[f"original_sources/{open_path.name}"] = open_path.read_bytes()
++    if master_xlsx_path:
++        source_files[f"original_sources/{master_xlsx_path.name}"] = master_xlsx_bytes
++    if secondary_open_path:
++        source_files[f"original_sources/{secondary_open_path.name}"] = secondary_open_path.read_bytes()
++    if closed_path.is_file():
++        source_files[f"original_sources/{Path(closed_path).name}"] = Path(closed_path).read_bytes()
++    if json_bytes:
++        source_files[f"original_sources/{json_path.name}"] = json_bytes
++    if raw_csv_bytes:
++        source_files[f"original_sources/{raw_csv_path.name}"] = raw_csv_bytes
++    if nontradable_bytes and nontradable_archive_path:
++        source_files[nontradable_archive_path] = nontradable_bytes
++
++    external_evidence_files = []
++    evidence_candidates: dict[str, Path] = {}
++    for key, value in (input_files or {}).items():
++        if not value or not re.search(r"(?i)(ohlcv|quality|run_evidence|market_snapshot|provenance)", str(key)):
++            continue
++        candidate = Path(str(value))
++        if candidate.is_file():
++            evidence_candidates[candidate.name] = candidate
++    for name in ("historical_ohlcv.sqlite", "ohlcv_quality_registry.csv", "historical_ohlcv_universe.json"):
++        candidate = Path.cwd() / name
++        if candidate.is_file():
++            evidence_candidates[candidate.name] = candidate
++    for name, candidate in sorted(evidence_candidates.items()):
++        record = {
++            "path": str(candidate), "filename": name,
++            "size_bytes": candidate.stat().st_size,
++            "sha256": sha256_file(candidate), "embedded": False,
++        }
++        if candidate.suffix.lower() in {".sqlite", ".db"}:
++            try:
++                record["sqlite_tables"] = _sqlite_evidence_metadata(candidate)
++            except Exception as exc:
++                record["sqlite_error"] = f"{type(exc).__name__}: {exc}"
++                errors.append(f"SQLite-/OHLCV-Beleg nicht lesbar: {candidate} ({type(exc).__name__}: {exc})")
++        # Compact quality/provenance exports are included verbatim. Large
++        # SQLite research stores are fingerprinted but not duplicated into the
++        # report sidecar; their run-bound hash remains independently checkable.
++        if candidate.stat().st_size <= 25 * 1024 * 1024:
++            archive_name = f"evidence/source_{name}"
++            source_files[archive_name] = candidate.read_bytes()
++            record["archive_path"] = archive_name
++            record["embedded"] = True
++        external_evidence_files.append(record)
++
++    # Preserve the report's old technical appendix as separate source evidence.
++    # The 168 non-tradable rows are preserved verbatim from the explicit current
++    # report block above; this legacy appendix is not used as a substitute.
++    legacy_appendix = ""
++    try:
++        sections, _ = _legacy_sections(report_text)
++        legacy_appendix = sections.get(8, "")
++    except ValueError:
++        pass
++
++    position_payload = {
++        "open_positions": open_rows,
++        "closed_positions": closed_rows,
++        "main_report_closed_positions_last_10_trading_days": selected_closed,
++        "closed_position_calendar_sessions_by_ticker": session_map,
++    }
++    files: dict[str, bytes] = {
++        "positions/positions.json": (json.dumps(position_payload, ensure_ascii=False, indent=2, default=str) + "\n").encode("utf-8"),
++        "evidence/legacy_data_quality_appendix.txt": legacy_appendix.encode("utf-8"),
++    }
++    files.update(source_files)
++    input_records = []
++    for archive_name, content in sorted(files.items()):
++        input_records.append({"path": archive_name, "size_bytes": len(content), "sha256": sha256_bytes(content)})
++
++    manifest = {
++        "artifact_type": "trading-radar-technical-annex",
++        "schema_version": 1,
++        "run_id": str(run_id or os.getenv("GITHUB_RUN_ID", "LOCAL_UNBOUND")),
++        "commit_sha": str(commit_sha or os.getenv("GITHUB_SHA", "UNVERIFIED")),
++        "branch": os.getenv("GITHUB_REF_NAME", "main"),
++        "report_date": report_date.isoformat(),
++        "created_at_utc": as_of.isoformat(),
++        "source_files": input_records,
++        "external_evidence_files": external_evidence_files,
++        "record_counts": {
++            "open_positions": len(open_rows),
++            "open_positions_csv_export": len(open_csv_rows),
++            "secondary_open_positions": len(secondary_open_rows),
++            "closed_positions_full_history": len(closed_rows),
++            "closed_positions_csv_export": len(closed_csv_rows),
++            "closed_positions_main_report_10_trading_days": len(selected_closed),
++            "trade_story_candidates": candidate_count,
++            "raw_universe_csv_rows": raw_csv_rows,
++            "historical_nontradable_expected": 168,
++            "historical_nontradable_present": nontradable_count,
++        },
++        "candidate_status_counts": candidate_statuses,
++        "secondary_open_positions_comparison": secondary_open_comparison,
++        "historical_nontradable_source": {
++            "archive_path": nontradable_archive_path,
++            "source_type": nontradable_source_type,
++            "source_description": (
++                "Exakter NICHT-HANDELBAR-Block aus Abschnitt 5 des aktuellen Tagesberichts"
++                if nontradable_source_type == "current_report_section_5"
++                else "Separate Originalexportdatei" if nontradable_source_type else None
++            ),
++            "identity_fields": ["Asset/Ticker", "Setup-ID", "Quelle", "Quellzeile"],
++            "record_count": nontradable_count,
++            "status_and_unique_identity_valid": nontradable_status_valid,
++        },
++        "primary_csv_export_comparison": {
++            "open_positions_field_differences": open_export_differences,
++            "closed_positions_field_differences": closed_export_differences,
++            "status": "MATCH" if not open_export_differences and not closed_export_differences else "DIFFER",
++        },
++        "raw_universe_csv_columns": raw_csv_headers,
++        "missing_sources": missing_sources,
++        "validation_errors": errors,
++        "completeness_status": "COMPLETE" if not missing_sources and not errors and nontradable_count == 168 else "INCOMPLETE",
++        "scope": "Original Trade-Story JSON/CSV are copied byte-for-byte; the 168 non-A Hebeltrader NICHT-HANDELBAR rows are preserved from the current report section 5 when no separate raw export is supplied; position rows come from the current authoritative Google Drive master export.",
++    }
++    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
++    archive_path = output_dir / f"Trading_Radar_Anlage({report_date.isoformat()}).zip"
++    temp_path = archive_path.with_suffix(archive_path.suffix + ".tmp")
++    with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
++        archive.writestr("manifest.json", manifest_bytes)
++        for name, content in sorted(files.items()):
++            archive.writestr(name, content)
++    os.replace(temp_path, archive_path)
++    manifest["archive_filename"] = archive_path.name
++    manifest["archive_sha256"] = sha256_file(archive_path)
++    manifest["archive_size_bytes"] = archive_path.stat().st_size
++    return {"path": str(archive_path), "manifest": manifest, "sha256": manifest["archive_sha256"]}
++
++
++def _canonical_row_key(row: Mapping[str, Any]) -> str:
++    return json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
++
++
++def _extract_nontradable_report_block(report_text: str) -> str:
++    """Return the exact NICHT-HANDELBAR block from section 5 of this report."""
++    try:
++        sections, _ = _legacy_sections(report_text)
++    except (TypeError, ValueError):
++        return ""
++    candidate_section = sections.get(5, "")
++    heading = re.search(r"(?im)^[ \t]*(?:[-*]\s*)?NICHT HANDELBAR\s*:?\s*$", candidate_section)
++    if not heading:
++        return ""
++    tail = candidate_section[heading.end():]
++    next_group = re.search(
++        r"(?im)^[ \t]*(?:[-*]\s*)?(?:JETZT TECHNISCH PRÜFEN|AUF TRIGGER WARTEN|"
++        r"EREIGNIS ABWARTEN|VERWERFEN\s*/\s*INVALIDIERT)\s*:?\s*$",
++        tail,
++    )
++    block = tail[:next_group.start()] if next_group else tail
++    return block.strip("\r\n \t") + ("\n" if block.strip() else "")
++
++
++def _nontradable_report_block_valid(block: str | bytes) -> tuple[int, bool]:
++    """Validate report-carried non-A rows by stable Setup-ID and explicit provenance."""
++    if isinstance(block, bytes):
++        try:
++            block = block.decode("utf-8-sig")
++        except UnicodeDecodeError:
++            return 0, False
++    starts = list(re.finditer(r"(?m)^\s*-\s*Asset/Ticker:\s*", str(block)))
++    if not starts:
++        return 0, False
++    records = [
++        str(block)[start.start():starts[index + 1].start() if index + 1 < len(starts) else len(str(block))]
++        for index, start in enumerate(starts)
++    ]
++    setup_ids = []
++    valid = True
++    for record in records:
++        identity = re.search(
++            r"(?im)^\s*-\s*Asset/Ticker:\s*(?P<asset>.+?)\s*\|\s*"
++            r"Setup-ID:\s*(?P<setup>[A-Za-z0-9._:-]+)\s*\|\s*"
++            r"Quelle:\s*(?P<source>[^|\r\n]+)\s*\|\s*"
++            r"Quellzeile:\s*(?P<line>[^\r\n]+)\s*$",
++            record,
++        )
++        status = re.findall(r"(?im)^\s*-\s*Statusgruppe:\s*([^\r\n]+?)\s*$", record)
++        if (
++            not identity
++            or not identity.group("asset").strip()
++            or not re.search(r"(?i)Hebeltrader_Analyse_Daten", identity.group("source"))
++            or not re.fullmatch(r"\d+(?:\s*,\s*\d+)*", identity.group("line").strip())
++            or len(status) != 1
++            or status[0].strip().upper() != "NICHT HANDELBAR"
++        ):
++            valid = False
++            continue
++        setup_ids.append(identity.group("setup").strip())
++    unique = len(setup_ids) == len(records) and len(set(setup_ids)) == len(setup_ids)
++    return len(records), bool(valid and unique)
++
++
++def _nontradable_records_valid(raw: bytes, suffix: str) -> tuple[int, bool]:
++    """Validate explicit non-tradable status plus stable record identity."""
++    identity_fields = (
++        "setup_id", "Setup-ID", "setupId", "candidate_id", "candidateId",
++        "record_id", "recordId", "id", "ID", "Trade-ID", "Trade_ID",
++    )
++
++    def identity(record: Mapping[str, Any]) -> str | None:
++        for field in identity_fields:
++            value = str(record.get(field, "")).strip()
++            if value:
++                return field.casefold() + ":" + value.casefold()
++        ticker = str(record.get("Ticker") or record.get("ticker") or record.get("Asset/Ticker") or "").strip()
++        source = str(record.get("Quelle") or record.get("source") or "").strip()
++        source_line = str(record.get("Quellzeile") or record.get("source_line") or "").strip()
++        if ticker and source and source_line:
++            return "source-row:" + "|".join((ticker.casefold(), source.casefold(), source_line.casefold()))
++        return None
++
++    if suffix.lower() == ".json":
++        payload = json.loads(raw.decode("utf-8-sig"))
++        records = payload if isinstance(payload, list) else payload.get("records", payload.get("candidates", []))
++        if not isinstance(records, list):
++            return 0, False
++        valid = all(
++            isinstance(record, dict)
++            and any(str(record.get(field, "")).strip().upper() == "NICHT HANDELBAR"
++                    for field in ("status", "Status", "status_group", "status_label", "Statusgruppe", "Regelstatus", "tradeability_status", "Handelsstatus"))
++            for record in records
++        )
++        identities = [identity(record) for record in records if isinstance(record, dict)]
++        unique = len(identities) == len(records) and None not in identities and len(set(identities)) == len(identities)
++        return len(records), bool(valid and unique)
++    headers, records = _csv_rows_from_bytes(raw)
++    status_fields = [h for h in headers if re.search(r"(?i)(status|gruppe)", h)]
++    valid = bool(status_fields) and all(
++        any(str(record.get(field, "")).strip().upper() == "NICHT HANDELBAR" for field in status_fields)
++        for record in records
++    )
++    identities = [identity(record) for record in records]
++    unique = len(identities) == len(records) and None not in identities and len(set(identities)) == len(identities)
++    return len(records), bool(valid and unique)
++
++
++def _csv_rows_from_bytes(raw: bytes) -> tuple[list[str], list[dict[str, str]]]:
++    text = raw.decode("utf-8-sig")
++    sample = text[:8192]
++    try:
++        dialect = csv.Sniffer().sniff(sample, delimiters=";,|\t")
++    except csv.Error:
++        dialect = csv.excel
++    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
++    headers = [str(x or "").strip() for x in (reader.fieldnames or [])]
++    while headers and not headers[-1]:
++        headers.pop()
++    if not headers or any(not h for h in headers) or len(headers) != len(set(headers)):
++        raise ValueError("CSV-Kopfzeile ungültig")
++    rows = []
++    for row in reader:
++        normalized = {header: ("" if row.get(header) is None else str(row.get(header))) for header in headers}
++        if any(value.strip() for value in normalized.values()):
++            rows.append(normalized)
++    return headers, rows
++
++
++def validate_technical_annex(path: Path, expected_sha256: str | None = None) -> list[str]:
++    errors: list[str] = []
++    path = Path(path)
++    if not path.is_file() or path.stat().st_size == 0:
++        return ["Technische Anlage fehlt oder ist leer"]
++    actual = sha256_file(path)
++    if expected_sha256 and actual != expected_sha256:
++        errors.append("SHA-256 der technischen Anlage stimmt nicht mit dem Report überein")
++    try:
++        with zipfile.ZipFile(path, "r") as archive:
++            bad = archive.testzip()
++            if bad:
++                errors.append(f"ZIP-CRC-Fehler: {bad}")
++                return errors
++            names = archive.namelist()
++            if len(names) != len(set(names)):
++                errors.append("Doppelte Dateipfade in der technischen Anlage")
++            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
++            source_paths = [record.get("path") for record in manifest.get("source_files", [])]
++            if len(source_paths) != len(set(source_paths)):
++                errors.append("Manifest enthält doppelte Quellenpfade")
++            expected_archive_names = {"manifest.json"} | set(source_paths)
++            if set(names) != expected_archive_names:
++                errors.append("ZIP-Inhalt und Manifest-Dateiliste stimmen nicht exakt überein")
++            if manifest.get("schema_version") != 1:
++                errors.append("Unbekannte Schema-Version der technischen Anlage")
++            if not manifest.get("run_id") or str(manifest.get("run_id")).upper() in {"LOCAL_UNBOUND", "NONE"}:
++                errors.append("Manifest enthält keine gebundene GitHub-Run-ID")
++            if not re.fullmatch(r"[0-9a-fA-F]{40}", str(manifest.get("commit_sha", ""))):
++                errors.append("Manifest enthält keinen gültigen Commit-SHA")
++            try:
++                dt.date.fromisoformat(str(manifest.get("report_date", "")))
++                dt.datetime.fromisoformat(str(manifest.get("created_at_utc", "")))
++            except ValueError:
++                errors.append("Manifest enthält ungültigen Reportstichtag oder Erstellzeitpunkt")
++            for record in manifest.get("source_files", []):
++                name = record.get("path")
++                if name not in names:
++                    errors.append(f"Anlagen-Datei fehlt: {name}")
++                    continue
++                content = archive.read(name)
++                if len(content) != record.get("size_bytes") or sha256_bytes(content) != record.get("sha256"):
++                    errors.append(f"Anlagen-Hash/Dateigröße inkonsistent: {name}")
++            for record in manifest.get("external_evidence_files", []):
++                archive_name = record.get("archive_path")
++                if archive_name:
++                    if archive_name not in names:
++                        errors.append(f"OHLCV-/Qualitätsbeleg fehlt in Anlage: {archive_name}")
++                    else:
++                        content = archive.read(archive_name)
++                        if len(content) != record.get("size_bytes") or sha256_bytes(content) != record.get("sha256"):
++                            errors.append(f"OHLCV-/Qualitätsbeleg Hash inkonsistent: {archive_name}")
++                elif record.get("path"):
++                    external_path = Path(record["path"])
++                    if not external_path.is_file():
++                        errors.append(f"Nicht eingebetteter OHLCV-Beleg nicht mehr vorhanden: {external_path}")
++                    elif external_path.stat().st_size != record.get("size_bytes") or sha256_file(external_path) != record.get("sha256"):
++                        errors.append(f"Nicht eingebetteter OHLCV-Beleg Hash/Größe geändert: {external_path}")
++            positions = json.loads(archive.read("positions/positions.json").decode("utf-8"))
++            counts = manifest.get("record_counts", {})
++            checks = {
++                "open_positions": len(positions.get("open_positions", [])),
++                "closed_positions_full_history": len(positions.get("closed_positions", [])),
++                "closed_positions_main_report_10_trading_days": len(positions.get("main_report_closed_positions_last_10_trading_days", [])),
++            }
++            for key, actual_count in checks.items():
++                if counts.get(key) != actual_count:
++                    errors.append(f"Datensatzanzahl {key} inkonsistent: Manifest={counts.get(key)} Datei={actual_count}")
++            errors.extend(_identity_errors(positions.get("open_positions", []), "Anlage offene Positionen"))
++            errors.extend(_identity_errors(positions.get("closed_positions", []), "Anlage geschlossene Positionen"))
++            master_files = [name for name in names if name.startswith("original_sources/Offene Positionen+Check") and name.lower().endswith(".xlsx")]
++            if len(master_files) != 1:
++                errors.append("Autoritativer Offene Positionen+Check.xlsx-Masterexport fehlt oder ist nicht eindeutig")
++                master_positions = {"open_positions": [], "closed_positions": []}
++            else:
++                master_positions = _xlsx_master_position_rows_from_bytes(archive.read(master_files[0]))
++                if master_positions["open_positions"] != positions.get("open_positions", []):
++                    errors.append("Offene Positionsdaten in Anlage weichen vom autoritativen Master-XLSX ab")
++                if master_positions["closed_positions"] != positions.get("closed_positions", []):
++                    errors.append("Geschlossene Positionsdaten in Anlage weichen vom autoritativen Master-XLSX ab")
++            open_csv_files = [name for name in names if name.startswith("original_sources/Offene Positionen+Check") and name.lower().endswith(".csv")]
++            closed_csv_files = [name for name in names if name.startswith("original_sources/Geschlossene Positionen_Tab2") and name.lower().endswith(".csv")]
++            if len(open_csv_files) != 1 or len(closed_csv_files) != 1:
++                errors.append("Aktuelle Tab-1-/Tab-2-CSV-Exporte fehlen oder sind nicht eindeutig")
++            else:
++                _open_csv_headers, open_csv_records = _csv_rows_from_bytes(archive.read(open_csv_files[0]))
++                _closed_csv_headers, closed_csv_records = _csv_rows_from_bytes(archive.read(closed_csv_files[0]))
++                if counts.get("open_positions_csv_export") != len(open_csv_records):
++                    errors.append("Tab-1-CSV-Datensatzanzahl widerspricht Manifest")
++                if counts.get("closed_positions_csv_export") != len(closed_csv_records):
++                    errors.append("Tab-2-CSV-Datensatzanzahl widerspricht Manifest")
++                if _position_identity_set(open_csv_records) != _position_identity_set(master_positions["open_positions"]):
++                    errors.append("Tab-1-CSV und autoritativer Master-XLSX haben abweichende Positionsidentitäten")
++                if _position_identity_set(closed_csv_records) != _position_identity_set(master_positions["closed_positions"]):
++                    errors.append("Tab-2-CSV und autoritativer Master-XLSX haben abweichende Positionsidentitäten")
++                primary_csv_comparison = {
++                    "open_positions_field_differences": _compare_primary_export_fields(master_positions["open_positions"], open_csv_records),
++                    "closed_positions_field_differences": _compare_primary_export_fields(master_positions["closed_positions"], closed_csv_records),
++                }
++                primary_csv_comparison["status"] = (
++                    "MATCH" if not primary_csv_comparison["open_positions_field_differences"]
++                    and not primary_csv_comparison["closed_positions_field_differences"] else "DIFFER"
++                )
++                if manifest.get("primary_csv_export_comparison") != primary_csv_comparison:
++                    errors.append("Primär-XLSX/CSV-Feldvergleich im Manifest inkonsistent")
++                if primary_csv_comparison["status"] != "MATCH":
++                    errors.append("Primäre CSV-Exporte enthalten Feldabweichungen zum Master-XLSX")
++            secondary_files = [name for name in names if name.startswith("original_sources/Offene_Positionen") and name.lower().endswith(".xlsx")]
++            if len(secondary_files) != 1:
++                errors.append("Sekundäre Offene_Positionen.xlsx fehlt oder ist nicht eindeutig")
++            else:
++                secondary_rows = _xlsx_position_rows_from_bytes(archive.read(secondary_files[0]))
++                errors.extend(_identity_errors(secondary_rows, "Sekundäre offene Positionen"))
++                if counts.get("secondary_open_positions") != len(secondary_rows):
++                    errors.append("Sekundärpositionsanzahl widerspricht Original-XLSX")
++                recomputed_secondary = _compare_secondary_positions(positions.get("open_positions", []), secondary_rows)
++                if manifest.get("secondary_open_positions_comparison") != recomputed_secondary:
++                    errors.append("Sekundärabgleich im Manifest widerspricht Original-XLSX/Primärbestand")
++            full_closed = [_canonical_row_key(row) for row in positions.get("closed_positions", [])]
++            selected_closed = [_canonical_row_key(row) for row in positions.get("main_report_closed_positions_last_10_trading_days", [])]
++            from collections import Counter
++            full_counter = Counter(full_closed)
++            selected_counter = Counter(selected_closed)
++            if any(amount > full_counter.get(key, 0) for key, amount in selected_counter.items()):
++                errors.append("Geschlossene 10-Handelstage-Auswahl ist keine Teilmenge der vollständigen Historie")
++            try:
++                report_date = dt.date.fromisoformat(str(manifest.get("report_date", "")))
++                as_of = dt.datetime.fromisoformat(str(manifest.get("created_at_utc", "")))
++                expected_selected, calendar_errors, expected_sessions = select_recent_closed_positions(
++                    positions.get("closed_positions", []), report_date=report_date,
++                    as_of=as_of, session_count=10,
++                )
++                if calendar_errors:
++                    errors.extend(calendar_errors)
++                if [_canonical_row_key(row) for row in expected_selected] != selected_closed:
++                    errors.append("Hauptbericht-Auswahl entspricht nicht exakt den letzten 10 tatsächlichen Handelstagen")
++                if positions.get("closed_position_calendar_sessions_by_ticker", {}) != expected_sessions:
++                    errors.append("Handelskalender-/Sessionnachweis in positions.json ist inkonsistent")
++            except Exception as exc:
++                errors.append(f"10-Handelstage-Auswahl nicht unabhängig verifizierbar: {type(exc).__name__}: {exc}")
++            if counts.get("closed_positions_main_report_10_trading_days") != len(selected_closed):
++                errors.append("10-Handelstage-Auswahlanzahl widerspricht Manifest")
++            candidate_files = [name for name in names if name.startswith("original_sources/Trade_Story_Universum") and name.endswith(".json")]
++            if len(candidate_files) != 1:
++                errors.append("Original-Trade-Story-JSON fehlt oder ist nicht eindeutig")
++            else:
++                candidate_raw = archive.read(candidate_files[0])
++                candidate_count, candidate_statuses, candidate_payload = _json_candidate_count(candidate_raw)
++                if counts.get("trade_story_candidates") != candidate_count:
++                    errors.append("Trade-Story-Kandidatenanzahl widerspricht Original-JSON")
++                if manifest.get("candidate_status_counts") != candidate_statuses:
++                    errors.append("Trade-Story-Statusgruppen widersprechen Original-JSON")
++                candidate_keys = [_canonical_row_key(item) for item in candidate_payload.get("candidates", [])]
++                if len(candidate_keys) != len(set(candidate_keys)):
++                    errors.append("Trade-Story-JSON enthält vollständig doppelte Kandidatendatensätze")
++            raw_universe_files = [name for name in names if name.startswith("original_sources/Trade_Story_Setup_Rohuniversum") and name.endswith(".csv")]
++            if len(raw_universe_files) != 1:
++                errors.append("Original-Rohuniversum-CSV fehlt oder ist nicht eindeutig")
++            else:
++                raw_headers, raw_rows = _csv_rows_from_bytes(archive.read(raw_universe_files[0]))
++                if counts.get("raw_universe_csv_rows") != len(raw_rows):
++                    errors.append("Rohuniversum-CSV-Zeilenanzahl widerspricht Originaldatei")
++                raw_keys = [_canonical_row_key(row) for row in raw_rows]
++                if len(raw_keys) != len(set(raw_keys)):
++                    errors.append("Rohuniversum-CSV enthält vollständig doppelte Datensätze")
++            nontradable_source = manifest.get("historical_nontradable_source", {})
++            nontradable_archive_path = nontradable_source.get("archive_path")
++            if nontradable_archive_path:
++                if nontradable_archive_path not in names:
++                    errors.append("Nachweisdatei der 168 NICHT-HANDELBAR-Datensätze fehlt im ZIP")
++                else:
++                    nontradable_raw = archive.read(nontradable_archive_path)
++                    if nontradable_source.get("source_type") == "current_report_section_5":
++                        actual_nontradable_count, actual_nontradable_valid = _nontradable_report_block_valid(nontradable_raw)
++                    else:
++                        actual_nontradable_count, actual_nontradable_valid = _nontradable_records_valid(
++                            nontradable_raw, Path(nontradable_archive_path).suffix,
++                        )
++                    if actual_nontradable_count != nontradable_source.get("record_count"):
++                        errors.append("168er Nachweisquelle: Datensatzanzahl widerspricht Manifest")
++                    if not actual_nontradable_valid or not nontradable_source.get("status_and_unique_identity_valid"):
++                        errors.append("168er Nachweisquelle: Status-/Identitätsprüfung nicht bestanden")
++            if counts.get("historical_nontradable_expected") != 168 or counts.get("historical_nontradable_present") != 168:
++                errors.append("168 historische NICHT-HANDELBAR-Datensätze sind nicht vollständig durch den aktuellen Nachweis belegt")
++            if manifest.get("completeness_status") != "COMPLETE":
++                errors.append("Technische Anlage ist laut Manifest nicht vollständig")
++            errors.extend(manifest.get("validation_errors", []))
++            errors.extend(f"Fehlende Originalquelle: {item}" for item in manifest.get("missing_sources", []))
++    except Exception as exc:
++        errors.append(f"Technische Anlage nicht prüfbar: {type(exc).__name__}: {exc}")
++    return list(dict.fromkeys(errors))
++
++
++def restore_legacy_thesis_json_before_events(report_text: str, thesis_block: str) -> tuple[str, list[str]]:
++    """Restore the validated thesis payload removed by the legacy readability pass.
++
++    The internal eight-section report requires the block immediately after
++    section 2. The public renderer later moves it into public section 3.
++    """
++    text = str(report_text or "")
++    block = str(thesis_block or "").strip()
++    if not block:
++        return text, ["Strukturierter Thesen-JSON-Block vor Lesefassungskomprimierung nicht gesichert"]
++    if text.count(block) == 1:
++        return text, []
++    if block in text:
++        return text, ["Mehrere/abweichende Thesen-JSON-Blöcke nach Lesefassungskomprimierung"]
++    matches = list(re.finditer(
++        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*Ereignisradar[ \t]*$",
++        text,
++    ))
++    if len(matches) != 1:
++        return text, ["Thesen-JSON kann nicht eindeutig zwischen Abschnitt 2 und 3 wiederhergestellt werden"]
++    position = matches[0].start()
++    restored = text[:position].rstrip() + "\n\n" + block + "\n\n" + text[position:]
++    return restored, []
++
++
++def render_five_part_report(
++    legacy_report: str, *, annex: Mapping[str, Any], input_files: Mapping[str, Any],
++    report_date: dt.date | None = None,
++) -> tuple[str, list[str]]:
++    sections, original = _legacy_sections(legacy_report)
++    errors: list[str] = []
++    manifest = annex.get("manifest", {})
++    report_date = report_date or dt.datetime.now(ZoneInfo("Europe/Berlin")).date()
++    event_body = sections[3].strip()
++    if not event_body:
++        event_body = "Ereignisdaten: NICHT VERFÜGBAR (kein auswertbarer Ereignisblock im Zwischenbericht)."
++    market_body = sections[1].strip()
++    if EVENTS_BEGIN in market_body or EVENTS_END in market_body:
++        errors.append("Event-Marker bereits im Marktabschnitt vorhanden")
++    section1 = market_body + "\n\n" + EVENTS_BEGIN + "\n" + event_body + "\n" + EVENTS_END
++    section2 = sections[4].strip()
++    section3 = sections[2].strip()
++    thesis_match = re.search(r"```TRADING_RADAR_THESEN_JSON\s*.*?```", original, re.S | re.I)
++    thesis_block = thesis_match.group(0) if thesis_match else ""
++    if thesis_block and thesis_block not in section3:
++        section3 += "\n\n" + thesis_block
++    section4 = sections[5].strip()
++    nontradable_evidence = manifest.get("historical_nontradable_source", {})
++    if (
++        manifest.get("record_counts", {}).get("historical_nontradable_present") != 168
++        or nontradable_evidence.get("status_and_unique_identity_valid") is not True
++    ):
++        errors.append(
++            "NICHT-HANDELBAR-Statusgruppe ist im aktuellen Lauf nicht vollständig "
++            "mit 168 eindeutigen Setup-IDs, Quellen und Quellzeilen belegt"
++        )
++        section4 += (
++            "\n\nNICHT-HANDELBAR-Statusgruppe: VOLLSTÄNDIGKEIT NICHT NACHWEISBAR; "
++            "die technische Anlage weist die aktuelle Statusgruppe nicht vollständig nach."
++        )
++    section5 = sections[6].strip()
++    if sections[7].strip():
++        section5 += "\n\nBenchmark- und Performancevergleich (aus dem bisherigen MSCI-Vergleich):\n" + sections[7].strip()
++
++    open_path = _find_input(input_files, "Offene Positionen+Check.csv")
++    if not open_path:
++        errors.append("Aktueller offener Positionsbestand fehlt")
++    selected_closed = annex.get("manifest", {}).get("record_counts", {}).get("closed_positions_main_report_10_trading_days", 0)
++    # Both full position sets and the exact 10-session subset are read from the
++    # same run-bound annex that the report references.
++    position_data = {}
++    try:
++        with zipfile.ZipFile(annex["path"], "r") as archive:
++            position_data = json.loads(archive.read("positions/positions.json").decode("utf-8"))
++        open_rows = position_data.get("open_positions", [])
++        selected_rows = position_data.get("main_report_closed_positions_last_10_trading_days", [])
++    except Exception as exc:
++        open_rows = []
++        selected_rows = []
++        errors.append(f"Positionsdaten aus Anlage nicht lesbar: {type(exc).__name__}: {exc}")
++
++    def render_rows(title: str, rows: list[dict[str, str]], row_label: str) -> str:
++        lines = [title, f"Datensätze: {len(rows)}"]
++        for index, row in enumerate(rows, start=1):
++            fields = [f"{key}={value}" for key, value in row.items() if str(value).strip()]
++            lines.append(f"{row_label} #{index} | " + " | ".join(fields))
++        return "\n".join(lines)
++
++    open_positions_block = render_rows(
++        "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)", open_rows, "OFFEN"
++    )
++    closed_positions_block = render_rows(
++        "Geschlossene Positionen – letzte 10 tatsächliche Handelstage", selected_rows, "GESCHLOSSEN"
++    )
++    section5 += "\n\n" + open_positions_block
++    section5 += "\n\n" + closed_positions_block
++    reference = (
++        "\n\nTECHNISCHE ANLAGE\n"
++        f"Datei: {Path(str(annex.get('path', ''))).name}\n"
++        "Schema-Version: 1\n"
++        f"SHA-256: {annex.get('sha256', 'FEHLT')}\n"
++        f"Offene Positionen: {manifest.get('record_counts', {}).get('open_positions', 'FEHLT')}\n"
++        f"Geschlossene Positionen (vollständig): {manifest.get('record_counts', {}).get('closed_positions_full_history', 'FEHLT')}\n"
++        f"Kandidaten Trade-Story-JSON: {manifest.get('record_counts', {}).get('trade_story_candidates', 'FEHLT')}\n"
++        f"Rohuniversum-CSV: {manifest.get('record_counts', {}).get('raw_universe_csv_rows', 'FEHLT')}\n"
++        f"Sekundärabgleich offene Positionen: {manifest.get('secondary_open_positions_comparison', {}).get('status', 'NOT_AVAILABLE')} "
++        f"(Feldabweichungen: {len(manifest.get('secondary_open_positions_comparison', {}).get('field_differences', []))})\n"
++        f"168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): {manifest.get('record_counts', {}).get('historical_nontradable_present', 0)}/168\n"
++        f"Anlagenstatus: {manifest.get('completeness_status', 'INCOMPLETE')}\n"
++    )
++    parts = []
++    for index, body in enumerate((section1, section2, section3, section4, section5), start=1):
++        parts.append(f"{index}. {FIVE_SECTION_NAMES[index - 1]}\n\n{body.strip()}")
++    # Legacy data-quality/methodology sections are carried in the sidecar;
++    # only the machine-readable annex reference remains in the report.
++    first_legacy_heading = next((m.start() for m in LEGACY_HEADER_RE.finditer(original)
++                                 if int(m.group("number")) == 1
++                                 and m.group("title").strip().casefold() == LEGACY_SECTION_NAMES[0].casefold()), 0)
++    preamble = original[:first_legacy_heading].strip()
++    final = ((preamble + "\n\n") if preamble else "") + "\n\n".join(parts) + reference
++    # Remove legacy appendix headings/blocks from the visible report by design.
++    # Non-section audit markers are preserved, except the old chapter bodies.
++    final += "\n"
++    errors.extend(validate_five_part_structure(final))
++    final_lines = set(final.splitlines())
++    expected_open_lines = [line for line in open_positions_block.splitlines() if line.startswith("OFFEN #")]
++    expected_closed_lines = [line for line in closed_positions_block.splitlines() if line.startswith("GESCHLOSSEN #")]
++    actual_open_lines = [line for line in final.splitlines() if line.startswith("OFFEN #")]
++    actual_closed_lines = [line for line in final.splitlines() if line.startswith("GESCHLOSSEN #")]
++    if len(actual_open_lines) != len(open_rows) or actual_open_lines != expected_open_lines:
++        errors.append("Hauptbericht enthält nicht alle offenen Positionen exakt aus der Anlage")
++    if len(actual_closed_lines) != len(selected_rows) or actual_closed_lines != expected_closed_lines:
++        errors.append("Hauptbericht enthält nicht exakt die geschlossenen Positionen der 10-Handelstage-Auswahl")
++    if any(line not in final_lines for line in expected_open_lines + expected_closed_lines):
++        errors.append("Positionszeilen des Hauptberichts weichen von der Anlage ab")
++    errors.extend(validate_report_annex_reference(final, annex))
++    errors.extend(validate_technical_annex(Path(annex["path"]), annex.get("sha256")))
++    # Position subset must be exactly the selected annex rows, with no identity loss.
++    if len(open_rows) != len(position_data.get("open_positions", [])):
++        errors.append("Hauptbericht/Anlage: offene Positionen sind keine vollständige Übereinstimmung")
++    if len(selected_rows) != selected_closed:
++        errors.append("Hauptbericht/Anlage: geschlossene 10-Handelstage-Auswahl stimmt nicht mit Manifest überein")
++    return final, list(dict.fromkeys(errors))
++
++
++def validate_five_part_structure(report: str) -> list[str]:
++    errors = []
++    matches = list(FIVE_HEADER_RE.finditer(str(report or "")))
++    found = [(int(m.group("number")), m.group("title").strip()) for m in matches]
++    expected = list(enumerate(FIVE_SECTION_NAMES, start=1))
++    for number, title in expected:
++        count = sum(1 for found_number, found_title in found
++                    if found_number == number and found_title.casefold() == title.casefold())
++        if count != 1:
++            errors.append(f"Pflichtabschnitt {number} ({title}): erwartet einmal, gefunden {count}")
++    if len(matches) != 5 or [int(m.group("number")) for m in matches] != [1, 2, 3, 4, 5]:
++        errors.append("Der Hauptbericht muss exakt fünf Hauptabschnitte in Soll-Reihenfolge enthalten")
++    legacy_headings = [
++        match for match in LEGACY_HEADER_RE.finditer(str(report or ""))
++        if int(match.group("number")) <= len(LEGACY_SECTION_NAMES)
++        and match.group("title").strip().casefold()
++        == LEGACY_SECTION_NAMES[int(match.group("number")) - 1].casefold()
++    ]
++    if legacy_headings:
++        errors.append(
++            "Legacy-Hauptüberschriften im öffentlichen Fünfteilbericht verblieben: "
++            + ", ".join(f"{m.group('number')}. {m.group('title')}" for m in legacy_headings)
++        )
++    for match in matches:
++        later = next((m.start() for m in matches if m.start() > match.start()), len(report))
++        body = report[match.end():later]
++        if len(re.sub(r"[\W_]", "", body, flags=re.UNICODE)) < 20:
++            errors.append(f"Pflichtabschnitt {match.group('number')} enthält zu wenig Inhalt")
++    thesis_blocks = list(re.finditer(r"(?is)```TRADING_RADAR_THESEN_JSON\s*.*?```", report))
++    if len(thesis_blocks) != 1:
++        errors.append("Abschnitt 3 muss genau einen strukturierten TRADING_RADAR_THESEN_JSON-Block enthalten")
++    elif len(matches) >= 4 and not (matches[2].end() < thesis_blocks[0].start() < matches[3].start()):
++        errors.append("TRADING_RADAR_THESEN_JSON-Block liegt nicht in Abschnitt 3")
++    if report.count(EVENTS_BEGIN) != 1 or report.count(EVENTS_END) != 1:
++        errors.append("Ereignis-Subblock muss genau einen Start- und Endmarker in Abschnitt 1 enthalten")
++    elif report.index(EVENTS_BEGIN) > report.index(EVENTS_END):
++        errors.append("Ereignis-Subblock-Marker sind falsch angeordnet")
++    elif not (matches and matches[0].start() < report.index(EVENTS_BEGIN) < report.index(EVENTS_END) < matches[1].start()):
++        errors.append("Ereignis-Subblock liegt nicht vollständig innerhalb Abschnitt 1")
++    return errors
++
++
++def validate_report_annex_reference(report: str, annex: Mapping[str, Any]) -> list[str]:
++    errors = []
++    path = Path(str(annex.get("path", "")))
++    if not path.is_file():
++        errors.append("Report referenziert eine nicht vorhandene technische Anlage")
++        return errors
++    manifest = annex.get("manifest", {})
++    expected_lines = [
++        f"Datei: {path.name}",
++        "Schema-Version: 1",
++        f"SHA-256: {annex.get('sha256', '')}",
++        f"Offene Positionen: {manifest.get('record_counts', {}).get('open_positions', 'FEHLT')}",
++        f"Geschlossene Positionen (vollständig): {manifest.get('record_counts', {}).get('closed_positions_full_history', 'FEHLT')}",
++        f"Kandidaten Trade-Story-JSON: {manifest.get('record_counts', {}).get('trade_story_candidates', 'FEHLT')}",
++        f"Rohuniversum-CSV: {manifest.get('record_counts', {}).get('raw_universe_csv_rows', 'FEHLT')}",
++        f"168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): {manifest.get('record_counts', {}).get('historical_nontradable_present', 0)}/168",
++        f"Anlagenstatus: {manifest.get('completeness_status', 'INCOMPLETE')}",
++    ]
++    for line in expected_lines:
++        if line not in report:
++            errors.append(f"Anlagenreferenz im Hauptbericht fehlt/abweichend: {line}")
++    return errors
+--- a/trading_radar_market_first.py
++++ b/trading_radar_market_first.py
+@@ -3499,6 +3499,37 @@
+     If the section is not parseable, it is left intact and a finding is returned.
+     """
+     import re
++    events_begin = "[[TRADING_RADAR_EVENTS_BEGIN]]"
++    events_end = "[[TRADING_RADAR_EVENTS_END]]"
++    if events_begin in report_text or events_end in report_text:
++        if report_text.count(events_begin) != 1 or report_text.count(events_end) != 1:
++            return report_text, ["Markierter Ereignis-Subblock ist nicht eindeutig"]
++        marker_start = report_text.index(events_begin) + len(events_begin)
++        marker_end = report_text.index(events_end)
++        if marker_end < marker_start:
++            return report_text, ["Markierter Ereignis-Subblock ist falsch angeordnet"]
++        event_body = report_text[marker_start:marker_end]
++        # Reuse the established event normalizer on an isolated legacy-shaped
++        # event section. No text from the surrounding market-regime section is
++        # passed to the normalizer.
++        isolated = "3. Ereignisradar\n" + event_body + "\n4. Assetklassenvergleich\n"
++        normalized, findings = normalize_event_section(
++            isolated,
++            forexfactory_requester=forexfactory_requester,
++            fomc_requester=fomc_requester,
++            fed_speaker_requester=fed_speaker_requester,
++            ecb_requester=ecb_requester,
++            bls_jolts_requester=bls_jolts_requester,
++            today=today,
++        )
++        match = re.search(
++            r"(?is)^3[ \t]*[.·][ \t]*Ereignisradar[ \t]*\r?\n(.*?)\r?\n4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*\r?\n\Z",
++            normalized,
++        )
++        if not match:
++            return report_text, findings + ["Isolierter Ereignis-Subblock konnte nicht zurückgeführt werden"]
++        return report_text[:marker_start] + match.group(1) + report_text[marker_end:], findings
++
+     headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*Ereignisradar[ \t]*$", report_text))
+     if len(headings) != 1:
+         return report_text, [f"Ereignisradar-Abschnitt nicht eindeutig auffindbar (Anzahl={len(headings)})"]
+--- a/trading_radar_neuauswertung.py
++++ b/trading_radar_neuauswertung.py
+@@ -15,6 +15,15 @@
+     "1 · Trading-Radar", "2 · Thesen-Update", "3 · Ereignisradar",
+     "4 · Assetklassenvergleich", "5 · Technische Kandidaten",
+     "6 · Portfolio & Risiko", "7 · MSCI-Vergleich", "8 · Daten-/Prüfanhang",
++)
++# Public output contract. The legacy tuple above is retained for the internal
++# validation/normalization pipeline; the final renderer emits these five chapters.
++PUBLIC_RADAR_SECTIONS = (
++    "1 · Gesamtmarkt und Marktregime",
++    "2 · Relative Stärke und Kapitalrotation",
++    "3 · Thesen, Szenarien und Vorschau",
++    "4 · Technische Kandidaten und Trading",
++    "5 · Portfolio-Auswirkung",
+ )
+ # Canonical status vocabulary is imported from the persistence contract.
+ REQUIRED = {"thesis_id", "version", "updated_at", "data_cutoff", "thesis", "horizon", "alternative", "evidence",
+@@ -46,7 +55,7 @@
+ - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
+ - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
+ 
+-Keine drei Szenarien, kein separates Basis-/Positiv-/Negativ-Szenario und keine Base-/Bull-/Bear-Alternativen ausgeben. Keine Scores, Punkteschwellen, Gewichte, Wahrscheinlichkeiten oder künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
++Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+ Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen.
+ """
+ 
+--- a/trading_radar_report_gate.py
++++ b/trading_radar_report_gate.py
+@@ -3962,6 +3962,16 @@
+     return errors
+ 
+ 
++def validate_five_part_report(text: str) -> list[str]:
++    """Validate the public five-part report after legacy pipeline checks pass.
++
++    The internal eight-section validator remains available for the pre-render
++    compatibility representation; this gate validates the exact final artifact.
++    """
++    from trading_radar_five_part import validate_five_part_structure
++    return validate_five_part_structure(str(text or ""))
++
++
+ def validate_report(text: str) -> list[str]:
+     errors: list[str] = []
+     if not text.strip():
+--- a/upload_to_drive.py
++++ b/upload_to_drive.py
+@@ -1,5 +1,8 @@
+ import os
+ import json
++import hashlib
++import re
++from pathlib import Path
+ 
+ print(f"Aktuelles Arbeitsverzeichnis: {os.getcwd()}")
+ print("Gefundene Dateien im Ordner:")
+@@ -104,7 +107,51 @@
+     name = os.path.basename(report_path)
+     if not name.startswith("Trading_Radar(") or not name.endswith(").txt"):
+         return None
++    try:
++        with open(report_path, "r", encoding="utf-8-sig") as handle:
++            report_text = handle.read()
++        from trading_radar_five_part import FIVE_SECTION_NAMES, FIVE_HEADER_RE, validate_five_part_structure
++        # Historical reports retain their former release path. The current
++        # production entrypoint marks an incomplete five-part conversion
++        # NICHT_FINAL, so this compatibility branch cannot bypass the new gate.
++        is_five_part = bool(FIVE_HEADER_RE.search(report_text))
++        if is_five_part:
++            if validate_five_part_structure(report_text):
++                return None
++            if not validierter_trading_radar_annex(report_path):
++                return None
++    except Exception:
++        return None
+     return report_path
++
++def validierter_trading_radar_annex(report_path):
++    """Return the report-referenced annex only after hash and manifest gates pass."""
++    try:
++        with open(report_path, "r", encoding="utf-8-sig") as handle:
++            report_text = handle.read()
++        name_match = re.search(
++            r"(?im)^Datei:\s*(Trading_Radar_Anlage\([^\r\n]+\)\.zip)\s*$",
++            report_text,
++        )
++        hash_match = re.search(r"(?im)^SHA-256:\s*([0-9a-f]{64})\s*$", report_text)
++        if not name_match or not hash_match:
++            return None
++        annex_path = os.path.join(os.path.dirname(os.path.abspath(report_path)), name_match.group(1))
++        if not os.path.isfile(annex_path):
++            return None
++        digest = hashlib.sha256()
++        with open(annex_path, "rb") as annex_handle:
++            for chunk in iter(lambda: annex_handle.read(1024 * 1024), b""):
++                digest.update(chunk)
++        if digest.hexdigest() != hash_match.group(1):
++            return None
++        from trading_radar_five_part import validate_technical_annex
++        if validate_technical_annex(Path(annex_path), hash_match.group(1)):
++            return None
++        return annex_path
++    except Exception:
++        return None
++
+ 
+ def upload_file(filename, folder_id, service):
+     from googleapiclient.http import MediaFileUpload
+@@ -205,9 +252,24 @@
+     )
+     if verified_report:
+         filename = os.path.basename(verified_report)
+-        print(f"Lade verifizierten Trading-Radar-Bericht '{filename}' hoch...")
+-        upload_file(verified_report, FOLDER_ID, drive_service)
+-        found = True
++        with open(verified_report, "r", encoding="utf-8-sig") as report_handle:
++            report_text = report_handle.read()
++        from trading_radar_five_part import FIVE_SECTION_NAMES, FIVE_HEADER_RE
++        is_five_part = bool(FIVE_HEADER_RE.search(report_text))
++        if is_five_part:
++            annex_path = validierter_trading_radar_annex(verified_report)
++            if not annex_path:
++                print("Trading-Radar-Upload gesperrt: technische Anlage fehlt oder Integritäts-/Vollständigkeitsprüfung nicht bestanden.")
++            else:
++                print(f"Lade referenzierte technische Anlage '{os.path.basename(annex_path)}' hoch...")
++                upload_file(annex_path, FOLDER_ID, drive_service)
++                print(f"Lade verifizierten Trading-Radar-Bericht '{filename}' hoch...")
++                upload_file(verified_report, FOLDER_ID, drive_service)
++                found = True
++        else:
++            print(f"Lade verifizierten Legacy-Trading-Radar-Bericht '{filename}' hoch (Bestandskompatibilität)...")
++            upload_file(verified_report, FOLDER_ID, drive_service)
++            found = True
+     else:
+         print("Trading-Radar-Upload gesperrt: kein gültiger/verifizierter aktueller Bericht.")
+ 
