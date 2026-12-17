@@ -95,6 +95,8 @@ from trading_radar_report_gate import (
     extract_us10y_observations,
     _us10y_observation_records,
     _treasury_observation_has_complete_provenance,
+    _is_objectively_verifiable_trigger,
+    _objective_trigger_direction_matches,
 )
 
 # Findings from the report-save validation stage are carried to post-save gates.
@@ -20560,17 +20562,32 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         else:
             reason_text = str(reasons or "").strip()
         reason = reason or risk_text or reason_text
-        trigger = first(row, ("trigger", "kurs_trigger", "struktur_trigger", "entry_trigger",
-                              "ausloeser", "breakout_trigger", "trigger_price", "trigger_level"))
-        if not trigger:
-            setup_type = first(row, ("setup_typ", "setup", "signal_typ"))
-            pattern = first(row, ("pattern", "muster", "chartmuster"))
-            if setup_type and pattern and pattern.casefold() not in {"kein", "keins", "none", "n/a"}:
-                trigger = f"Scanner-Setup: {setup_type}; Chartmuster: {pattern}"
-            elif setup_type:
-                trigger = f"Scanner-Setup: {setup_type}"
-            elif pattern and pattern.casefold() not in {"kein", "keins", "none", "n/a"}:
-                trigger = f"Chartmuster: {pattern}"
+        trigger = first(row, ("trigger_condition", "trigger_bedingung", "trigger", "kurs_trigger",
+                              "struktur_trigger", "entry_trigger", "ausloeser", "breakout_trigger"))
+        trigger_reference = first(row, ("trigger_reference_price", "trigger_reference", "trigger_price",
+                                        "trigger_level", "referenzkurs", "kurslevel", "strukturlevel"))
+        if trigger and trigger_reference:
+            comparator = re.search(
+                r"(?i)(>=|<=|>|<|\büber\b|\boberhalb(?:\s+von)?\b|\bunter\b|\bunterhalb(?:\s+von)?\b)",
+                trigger,
+            )
+            if comparator and not re.search(
+                r"(?i)(?:>=|<=|>|<|\büber\b|\boberhalb(?:\s+von)?\b|\bunter\b|\bunterhalb(?:\s+von)?\b)\s*[+-]?\d+(?:[.,]\d+)?",
+                trigger,
+            ):
+                trigger = f"{trigger[:comparator.start()]}{comparator.group(1)} {trigger_reference}"
+        setup_type = first(row, ("setup_typ", "setup", "signal_typ"))
+        pattern = first(row, ("pattern", "muster", "chartmuster"))
+        setup_description = "; ".join(
+            value for value in (
+                f"Scanner-Setup: {setup_type}" if setup_type else "",
+                f"Chartmuster: {pattern}" if pattern and pattern.casefold() not in {"kein", "keins", "none", "n/a"} else "",
+            ) if value
+        )
+        trigger_is_objective = (
+            _is_objectively_verifiable_trigger(trigger, data_cutoff, source_name)
+            and _objective_trigger_direction_matches(trigger, direction)
+        )
         entry = first(row, ("entry", "einstieg", "entry_price", "einstiegskurs"))
         stop = first(row, ("stop", "stop_loss", "stopp"))
         tp1 = first(row, ("tp1", "target", "kursziel", "take_profit"))
@@ -20603,7 +20620,7 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         confirmed = any(token in status for token in (
             "confirmed", "bestaetigt", "bestätigt", "freigegeben",
             "valide", "gültig", "gueltig",
-        )) and bool(trigger)
+        )) and trigger_is_objective
         # TP2 is optional at entry; the binding entry contract is CRV1 >= 1.
         levels_complete = all((entry, stop, tp1, crv))
         try:
@@ -20620,7 +20637,7 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
             group = "EREIGNIS ABWARTEN"
         elif confirmed and plan_valid:
             group = "JETZT TECHNISCH PRÜFEN"
-        elif trigger and plan_valid:
+        elif trigger_is_objective and plan_valid:
             group = "AUF TRIGGER WARTEN"
         else:
             # A trigger without a complete numeric plan (or CRV >= 1) is not
@@ -20636,7 +20653,10 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
             "technical_confirmation": technical_confirmation,
             "counterargument": counterargument, "data_gaps": data_gaps,
             "rule_status": rule_status,
-            "trigger": trigger, "entry": entry, "stop": stop, "tp1": tp1,
+            "trigger": trigger if trigger_is_objective else "",
+            "trigger_is_objective": trigger_is_objective,
+            "setup_description": setup_description,
+            "entry": entry, "stop": stop, "tp1": tp1,
             "tp2": tp2, "crv": crv, "event_dependencies": event_dependencies, "group": group,
         })
 
@@ -20810,11 +20830,12 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         item for item in records
         if item["group"] == "JETZT TECHNISCH PRÜFEN" and has_confirmed_setup_evidence(item)
     ]
-    watch_rows = [item for item in records if (
-        item["group"] == "AUF TRIGGER WARTEN" and item["trigger"]
-    ) or (
-        item["group"] == "EREIGNIS ABWARTEN" and item.get("event_dependencies")
-    )]
+    # The compact WATCHLIST contains only source-bound, dated price/structure
+    # triggers. Event-dependent candidates remain in their dedicated group.
+    watch_rows = [
+        item for item in records
+        if item["group"] == "AUF TRIGGER WARTEN" and item.get("trigger_is_objective")
+    ]
     rejected_rows = [item for item in records if item["group"] == "VERWERFEN / INVALIDIERT"]
     m06_blocks = [
         "BESTÄTIGTE SETUPS: " + ("0 bestätigte Setups – Begründung: keine Quelle liefert eine explizite technische Bestätigung mit vollständigen, quellenbelegten Pflichtfeldern." if not confirmed_rows else "\n".join(
@@ -20822,7 +20843,7 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
             for x in confirmed_rows
         )),
         "WATCHLIST: " + ("0 Watchlist-Einträge – Begründung: keine Quelle liefert einen überprüfbaren Kurs-/Strukturtrigger für eine Watchlist-Freigabe." if not watch_rows else "\n".join(
-            f"Name: {x['name']} ({x['ticker']}) | Setup-ID: {display_setup_id(x)} | Quelle: {x['source']} | Status: {x['status']} | Begründung: {x['reason'] or 'Trigger wird abgewartet'} | Trigger: {x['trigger'] or x.get('event_dependencies', 'Ereignisabhängigkeit')}"
+            f"Name: {x['name']} ({x['ticker']}) | Setup-ID: {display_setup_id(x)} | Quelle: {x['source']} | Status: {x['status']} | Richtung: {x['direction']} | Datenstichtag: {x['data_cutoff']} | Begründung: {x['reason'] or 'Trigger wird abgewartet'} | Trigger: {x['trigger']}"
             for x in watch_rows
         )),
         "VERWORFENE KANDIDATEN: " + ("0 Kandidaten – Begründung: keine Quelle kennzeichnet einen Kandidaten ausdrücklich als verworfen." if not rejected_rows else "\n".join(
@@ -20849,7 +20870,7 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
             trigger = item["trigger"] or (
                 "Ereignisabhängigkeit: " + str(event_value)
                 if event_value else
-                "Kein quellenbelegter Kurs-/Strukturtrigger; daher keine technische Freigabe."
+                "NICHT VERFÜGBAR (kein objektiv prüfbarer Kurs-/Strukturtrigger in der strukturierten Quelle enthalten)"
             )
             entry = item["entry"] or "NICHT VERFÜGBAR (nicht in der strukturierten Quelle enthalten)"
             stop = item["stop"] or "NICHT VERFÜGBAR (nicht in der strukturierten Quelle enthalten)"
@@ -20866,7 +20887,8 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
                 f"  - Sektor: {sector_text}\n  - Richtung: {direction_text}\n"
                 f"  - Verknüpfte These: {thesis_text}\n  - Datenstichtag: {cutoff_text}\n"
                 f"  - Trigger: {trigger}\n"
-                f"  - Einstieg: {entry}\n  - Stop: {stop}\n"
+                + (f"  - Setup-Beschreibung (kein Triggernachweis): {item['setup_description']}\n" if item.get("setup_description") else "")
+                + f"  - Einstieg: {entry}\n  - Stop: {stop}\n"
                 f"  - TP1: {tp1}\n  - TP2: {tp2}\n  - CRV: {crv}\n"
                 f"  - Gegenargument: {reason}\n"
                 f"  - Regel-/Datenstatus: {rule}\n"
@@ -20875,7 +20897,27 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         blocks.append("\n".join(rendered))
     blocks.extend(m06_blocks)
     new_body = "\n\n".join(blocks) + "\n"
-    return text[:match.start("body")] + new_body + text[match.end("body"):]
+    text = text[:match.start("body")] + new_body + text[match.end("body"):]
+    confirmed_count = len(confirmed_rows)
+    setup_status = (
+        f"Setup-Status: {confirmed_count} bestätigte Setups "
+        "(technische Prüfkandidaten und Watchlist sind keine bestätigten Trades; Details in Abschnitt 5)."
+    )
+    executive_match = re.search(
+        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1\s*[.·]\s*Trading-Radar[^\r\n]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2(?:\s*[.·](?!\d)|\s+)|\Z)",
+        text,
+    )
+    if executive_match:
+        executive_body = executive_match.group("body")
+        if re.search(r"(?im)^\s*Setup-Status\s*:", executive_body):
+            executive_body = re.sub(r"(?im)^\s*Setup-Status\s*:[^\r\n]*", setup_status, executive_body, count=1)
+        else:
+            title_line = re.search(r"(?im)^\s*(?:\*\*)?EXECUTIVE ENTSCHEIDUNG(?:\*\*)?\s*$", executive_body)
+            insert_at = title_line.end() if title_line else 0
+            executive_body = executive_body[:insert_at] + "\n" + setup_status + executive_body[insert_at:]
+        text = text[:executive_match.start("body")] + executive_body + text[executive_match.end("body"):]
+    return text
 
 def _trading_radar_marktrotation_zu_kandidaten(text):
     """Connect measured sector rotation to source-backed scanner candidates.

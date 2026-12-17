@@ -2730,6 +2730,8 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             crv_text = field((r"CRV", r"Chance-Risiko"))
             counter = field((r"Gegenargument", r"Risiko"))
             rule_data = field((r"Regel-/Datenstatus", r"Regelstatus", r"Datenstatus"))
+            source = field((r"Quelle", r"Source"))
+            data_cutoff = field((r"Datenstichtag", r"Daten-Cut-?off", r"Datenstand"))
             status_ok = bool(allowed_candidate_status.search(record))
             nontradable = bool(re.search(r"NICHT HANDELBAR|VERWERFEN\s*/\s*INVALIDIERT", record, re.IGNORECASE))
             level_labels = (
@@ -2744,7 +2746,8 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 or _is_explicit_unavailable(record, labels)
                 for labels in level_labels
             )
-            required = (asset, trigger, counter, rule_data)
+            trigger_present = bool(trigger) or _is_explicit_unavailable(record, (r"Trigger", r"Bestätigung", r"Bestaetigung"))
+            required = (asset, trigger_present, counter, rule_data)
             # TP2 is optional at entry; CRV1 is measured against TP1.
             numeric_values = (entry_text, stop_text, tp1_text, crv_text)
             numeric_ok = all(parse_number(value) is not None for value in numeric_values)
@@ -2762,10 +2765,12 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                         "oder NICHT VERFÜGBAR für Einstieg/Stop/TP1/TP2/CRV."
                     )
                 continue
-            if not all((asset, trigger, entry_text, stop_text, tp1_text, crv_text, counter, rule_data)) or not numeric_ok or not status_ok:
+            trigger_ok = _is_objectively_verifiable_trigger(trigger, data_cutoff, source)
+            if not all((asset, trigger, entry_text, stop_text, tp1_text, crv_text, counter, rule_data)) or not numeric_ok or not status_ok or not trigger_ok:
                 errors.append(
                     f"M-09: Kandidat {candidate_index} benötigt eigene Asset-/Trigger-/Einstiegs-/Stop-/TP-/CRV-/"
-                    "Gegenargument-/Regelstatusfelder und einen zulässigen Status; Zahlen müssen numerisch sein."
+                    "Gegenargument-/Regelstatusfelder, Quelle und Datenstichtag; der Trigger muss eine "
+                    "numerische Kurs-/Strukturbedingung enthalten. Zahlen müssen numerisch sein."
                 )
                 continue
 
@@ -2837,6 +2842,14 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 # A direction token inside an unavailable field is itself a
                 # contradictory assertion, even if the price geometry agrees.
                 invalid_geometry = True
+            if (is_long or is_short) and not _objective_trigger_direction_matches(
+                trigger, "LONG" if is_long else "SHORT"
+            ):
+                errors.append(
+                    f"M-09: Kandidat {candidate_index} ({asset}) hat einen objektiven Trigger, "
+                    "dessen Richtung nicht zur Handelsrichtung passt."
+                )
+                continue
 
             if invalid_geometry:
                 errors.append(
@@ -3299,13 +3312,16 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                     r"(?i)(?:Trigger|Kurslevel|Strukturlevel|Auslöser)\s*[:=]\s*([^|;\r\n]+)",
                     content,
                 )
-                has_trigger = bool(
-                    trigger_match
-                    and not re.fullmatch(
-                        r"(?i)(?:NICHT VERFÜGBAR|FEHLT|UNBEKANNT|UNKLAR|"
-                        r"überprüfbarer Kurs-/Strukturtrigger fehlt|nicht ableitbar)[.! ]*",
-                        trigger_match.group(1).strip(),
-                    )
+                trigger_text = trigger_match.group(1).strip() if trigger_match else None
+                cutoff_match = re.search(r"(?i)Datenstichtag\s*[:=]\s*(\d{4}-\d{2}-\d{2})", content)
+                source_match = re.search(r"(?i)(?:Quelle|Source)\s*[:=]\s*([^|;\r\n]+)", content)
+                direction_match = re.search(r"(?i)Richtung\s*[:=]\s*(LONG|SHORT|KAUF|VERKAUF|BUY|SELL)\b", content)
+                has_trigger = _is_objectively_verifiable_trigger(
+                    trigger_text,
+                    cutoff_match.group(1) if cutoff_match else None,
+                    source_match.group(1) if source_match else None,
+                ) and bool(direction_match) and _objective_trigger_direction_matches(
+                    trigger_text, direction_match.group(1) if direction_match else None
                 )
                 if not (has_identity and has_source and has_reason and (has_trigger or label.casefold() == "verworfene kandidaten")):
                     errors.append(f"M-06: Einträge in '{label}' benötigen Identität, Quelle, Begründung/Status und bei Watchlist/Setups einen überprüfbaren Trigger.")
@@ -3376,6 +3392,10 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                     direction = _label_value(record, (r"Richtung",))
                     if not direction or direction.strip().upper() not in {"LONG", "SHORT"}:
                         errors.append(f"M-06: Bestätigtes Setup {index} hat keine gültige Handelsrichtung LONG/SHORT.")
+                    elif not _objective_trigger_direction_matches(
+                        _label_value(record, (r"Trigger",)), direction
+                    ):
+                        errors.append(f"M-06: Bestätigtes Setup {index} hat einen Trigger, der der Handelsrichtung widerspricht oder nicht zugeordnet werden kann.")
                     thesis_value = _label_value(record, (r"Verknüpfte\s+These", r"Thesen-ID"))
                     if not thesis_value or _MISSING_VALUE_RE.fullmatch(thesis_value.strip()):
                         errors.append(f"M-06: Bestätigtes Setup {index} ist keiner belastbaren These zugeordnet.")
@@ -3404,6 +3424,35 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                         except ValueError:
                             errors.append(f"M-06: Bestätigtes Setup {index} hat ein ungültiges CRV.")
 
+
+    # The first page must show the exact confirmed-setup count from section 5.
+    executive_setup_lines = re.findall(
+        r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?Setup-Status(?:\*\*)?\s*:\s*([^\r\n]+)",
+        _section_body(text, 1, SECTION_NAMES[0]),
+    )
+    confirmed_count = None
+    if candidate_section:
+        confirmed_heading_for_count = re.search(
+            r"(?im)^\s*(?:BESTÄTIGTE\s+SETUPS|FREIGEGEBENE\s+SETUPS)\s*:",
+            candidate_section,
+        )
+        if confirmed_heading_for_count:
+            confirmed_tail = candidate_section[confirmed_heading_for_count.end():]
+            next_summary = re.search(r"(?im)^\s*(?:WATCHLIST|VERWORFENE\s+KANDIDATEN|ABGELEHNTE\s+KANDIDATEN)\s*:", confirmed_tail)
+            confirmed_body_for_count = confirmed_tail[:next_summary.start()] if next_summary else confirmed_tail
+            explicit_zero = bool(re.search(r"(?i)\b0\s+bestätigte\s+Setups\b|\bkeine\s+bestätigten\s+Setups\b", confirmed_body_for_count))
+            if explicit_zero:
+                confirmed_count = 0
+            else:
+                confirmed_count = len(re.findall(r"(?im)^\s*(?:[-*•]\s*)?(?:Name|Asset/Ticker|Ticker)\s*:", confirmed_body_for_count))
+    if len(executive_setup_lines) != 1:
+        errors.append("M-06: Setup-Status mit bestätigter Setup-Anzahl muss auf der ersten Reportseite genau einmal erscheinen.")
+    elif confirmed_count is not None:
+        front_count_match = re.search(r"(?i)\b(\d+)\s+bestätigte\s+Setups\b", executive_setup_lines[0])
+        if not front_count_match or int(front_count_match.group(1)) != confirmed_count:
+            errors.append(
+                f"M-06: Setup-Status auf der ersten Reportseite widerspricht Abschnitt 5 (erwartet {confirmed_count})."
+            )
 
     # Legacy three-scenario content validation was retired in Phase 4.
     # The canonical MAKROPHASE block is validated in validate_report().
@@ -3514,6 +3563,113 @@ def _m02_expected_common_session_date(at: datetime.datetime) -> datetime.date | 
     return min(vix_date, dxy_date)
 
 
+def _is_objectively_verifiable_trigger(trigger: str | None, data_cutoff: str | None, source: str | None) -> bool:
+    """Require a source-bound, dated numeric price/structure condition.
+
+    Setup labels such as "Pullback-Zone" or "Breakout" describe a pattern but
+    are not independently testable trigger conditions. The comparator and
+    reference level must be explicit; no threshold is inferred here.
+    """
+    trigger_text = str(trigger or "").strip()
+    cutoff_text = str(data_cutoff or "").strip()
+    source_text = str(source or "").strip()
+    if (
+        not trigger_text
+        or not source_text
+        or _MISSING_VALUE_RE.fullmatch(source_text)
+        or re.match(r"(?i)^(?:NICHT VERFÜGBAR|FEHLT|UNBEKANNT|UNKLAR)\b", source_text)
+    ):
+        return False
+    if not re.search(r"\d{4}-\d{2}-\d{2}", cutoff_text):
+        return False
+    date_match = re.search(r"\d{4}-\d{2}-\d{2}", cutoff_text)
+    try:
+        datetime.date.fromisoformat(date_match.group(0))
+    except (TypeError, ValueError):
+        return False
+    level_match = re.search(
+        r"(?i)(?:>=|<=|>|<|\büber\b|\boberhalb(?:\s+von)?\b|"
+        r"\bunter\b|\bunterhalb(?:\s+von)?\b)\s*"
+        r"(?P<level>[+-]?\d+(?:[.,]\d+)?)(?=$|[\s,;|.)])",
+        trigger_text,
+    )
+    if not level_match:
+        return False
+    try:
+        level = float(level_match.group("level").replace(",", "."))
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(level) and level > 0
+
+
+def _objective_trigger_direction_matches(trigger: str | None, direction: str | None) -> bool:
+    """Check only the sign of an explicitly stated trigger comparator."""
+    match = re.search(
+        r"(?i)(>=|>|<=|<|\büber\b|\boberhalb(?:\s+von)?\b|\bunter\b|\bunterhalb(?:\s+von)?\b)\s*"
+        r"[+-]?\d+(?:[.,]\d+)?(?=$|[\s,;|.)])",
+        str(trigger or ""),
+    )
+    if not match:
+        return False
+    token = match.group(1).casefold()
+    direction_value = str(direction or "").strip().casefold()
+    long_direction = direction_value in {"long", "kauf", "buy"}
+    short_direction = direction_value in {"short", "verkauf", "sell"}
+    upward = token in {">", ">=", "über", "oberhalb", "oberhalb von"}
+    downward = token in {"<", "<=", "unter", "unterhalb", "unterhalb von"}
+    return (upward and long_direction) or (downward and short_direction)
+
+
+def _dated_risk_metric_conflicts(text: str) -> list[str]:
+    """Reject conflicting DXY/VIX values for the same instrument and date.
+
+    Historical and current observations remain separate. This validates only
+    internal same-date consistency; it does not pretend to re-fetch history.
+    """
+    patterns = {
+        "DXY": re.compile(
+            r"(?i)(?:US-Dollar-Index\s+)?DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
+            r"\s*(?:[:=]|\bbei\b)\s*([+-]?\d+(?:[.,]\d+)?)"
+        ),
+        "VIX": re.compile(
+            r"(?i)(?:Cboe\s+Volatility\s+Index(?:\s*\(\^VIX\))?|"
+            r"Volatilität\s+VIX|\bVIX)\s*(?:[:=]|\bbei\b)"
+            r"\s*([+-]?\d+(?:[.,]\d+)?)"
+        ),
+    }
+    observations: dict[tuple[str, str], list[float]] = {}
+    for line in str(text or "").splitlines():
+        line_matches = []
+        for instrument, pattern in patterns.items():
+            line_matches.extend((match.start(), match.end(), instrument, match) for match in pattern.finditer(line))
+        line_matches.sort(key=lambda item: item[0])
+        for index, (_start, end, instrument, match) in enumerate(line_matches):
+            next_start = line_matches[index + 1][0] if index + 1 < len(line_matches) else len(line)
+            # A narrative line can contain several unrelated observations.
+            # Bind the date after this metric, before the next metric begins.
+            date_match = re.search(
+                r"(?i)Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})",
+                line[end:next_start],
+            )
+            if not date_match:
+                continue
+            try:
+                observed_date = datetime.date.fromisoformat(date_match.group(1)).isoformat()
+                value = float(match.group(1).replace(",", "."))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                observations.setdefault((instrument, observed_date), []).append(value)
+    errors = []
+    for (instrument, observed_date), values in sorted(observations.items()):
+        if values and max(values) - min(values) > 0.005:
+            errors.append(
+                f"M-11-{instrument}: Widersprüchliche {instrument}-Werte für denselben "
+                f"Datenstichtag {observed_date}: {values}."
+            )
+    return errors
+
+
 def validate_executive_market_metric_consistency(text: str) -> list[str]:
     """Reject contradictory current breadth/sector RS values in sections 1 and 2.
 
@@ -3610,39 +3766,77 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
                     )
                     break
 
-    def sector_values(section: str, ticker: str, label: str) -> list[float]:
-        pattern = re.compile(
-            rf"(?i)(?:{label}\s*\(\s*{ticker}\s*\)|\b{ticker}\b)"
-            r"[^\r\n]{0,120}?\b3M(?:[- ]Relative[- ]Stärke)?\s*(?:bei|:)?\s*([+-]?\d+(?:[.,]\d+)?)\s*%"
+    matrix_cutoff_match = re.search(
+        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(\d{4}-\d{2}-\d{2})", snapshot.group(1)
+    ) if snapshot else None
+    matrix_cutoff = matrix_cutoff_match.group(1) if matrix_cutoff_match else None
+
+    def sector_values(section: str, ticker: str, label: str, *, default_date: str | None = None):
+        prefix = rf"(?:{label}\s*\(\s*{ticker}\s*\)|\b{ticker}\b)"
+        patterns = (
+            re.compile(
+                rf"(?i){prefix}[^\r\n]{{0,180}}?\b3M(?:[- ](?:RS|Relative[- ]Stärke))?\s*(?:bei|:)?\s*"
+                r"([+-]?\d+(?:[.,]\d+)?)\s*%"
+            ),
+            # Rotation leader/laggard summaries use the inverse order:
+            # ticker (value 3M-RS). Treat them as corroborating observations.
+            re.compile(
+                rf"(?i){prefix}\s*\(\s*([+-]?\d+(?:[.,]\d+)?)\s*%\s*"
+                r"3M(?:[- ](?:RS|Relative[- ]Stärke))?\s*\)"
+            ),
         )
-        return [
-            float(match.group(1).replace(",", "."))
-            for match in pattern.finditer(section)
-        ]
+        observations = []
+        for pattern in patterns:
+            for match in pattern.finditer(section):
+                line_start = section.rfind("\n", 0, match.start()) + 1
+                line_end = section.find("\n", match.end())
+                line = section[line_start:len(section) if line_end < 0 else line_end]
+                date_match = re.search(r"(?i)Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})", line)
+                observed_date = date_match.group(1) if date_match else default_date
+                try:
+                    value = float(match.group(1).replace(",", "."))
+                except (TypeError, ValueError):
+                    continue
+                observations.append((value, observed_date))
+        return observations
 
     for ticker, label in (("XLE", "Energie-ETF"), ("XLV", "Gesundheit-ETF")):
-        matrix_values = sector_values(asset, ticker, label)
-        unique_matrix = set(matrix_values)
-        if len(unique_matrix) > 1:
+        matrix_observations = sector_values(asset, ticker, label, default_date=matrix_cutoff)
+        if not matrix_observations:
+            continue
+        # Multiple values for the same matrix cutoff are a hard conflict. If
+        # the matrix itself has no date, retain the legacy strict comparison.
+        matrix_dates = {observed_date for _value, observed_date in matrix_observations}
+        if len(matrix_dates) > 1:
+            errors.append(f"M-11-SEKTOR-RS: Abschnitt 4 mischt Datenstichtage für {ticker}.")
+            continue
+        matrix_values = {value for value, _observed_date in matrix_observations}
+        if len(matrix_values) > 1:
             errors.append(
                 f"M-11-SEKTOR-RS: Abschnitt 4 enthält mehrere widersprüchliche 3M-Werte für {ticker}."
             )
             continue
-        if not unique_matrix:
-            continue
-        authoritative = next(iter(unique_matrix))
-        executive_values = sector_values(executive_current, ticker, label)
-        if any(abs(value - authoritative) > 1e-9 for value in executive_values):
-            errors.append(
-                f"M-11-SEKTOR-RS: Executive-Abschnitt widerspricht dem "
-                f"Abschnitt-4-Matrixwert für {ticker} ({authoritative:+.2f} %)."
-            )
-        thesis_values = sector_values(thesis, ticker, label)
-        if any(abs(value - authoritative) > 1e-9 for value in thesis_values):
-            errors.append(
-                f"M-11-SEKTOR-RS: Thesenabschnitt/Kompaktregister widerspricht dem "
-                f"Abschnitt-4-Matrixwert für {ticker} ({authoritative:+.2f} %)."
-            )
+        authoritative = next(iter(matrix_values))
+        authoritative_date = next(iter(matrix_dates))
+        for section_name, section in (("Executive-Abschnitt", executive_current), ("Thesenabschnitt/Kompaktregister", thesis)):
+            observations = sector_values(section, ticker, label)
+            for value, observed_date in observations:
+                if authoritative_date and observed_date is None:
+                    errors.append(
+                        f"M-11-SEKTOR-RS: {section_name} nennt {ticker} ohne Datenstichtag; "
+                        f"Matrixstichtag ist {authoritative_date}."
+                    )
+                elif authoritative_date and observed_date != authoritative_date:
+                    # Historical values remain valid evidence, but are not
+                    # directly comparable with the current matrix observation.
+                    continue
+                elif abs(value - authoritative) > 1e-9:
+                    errors.append(
+                        f"M-11-SEKTOR-RS: {section_name} widerspricht dem "
+                        f"Abschnitt-4-Matrixwert für {ticker} ({authoritative:+.2f} %; "
+                        f"Stichtag {authoritative_date or 'nicht ausgewiesen'})."
+                    )
+    errors.extend(_dated_risk_metric_conflicts(text))
     return errors
 
 

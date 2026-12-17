@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -494,8 +495,18 @@ def _build_component_trace(api_payload: dict, identity: dict) -> dict:
     }
 
 
+TRACE_POLL_ATTEMPTS = 5
+TRACE_POLL_INTERVAL_SECONDS = 2.0
+
+
 def finalize_workflow_trace() -> int:
-    """Attach the read-only GitHub step timeline without changing gate outcomes."""
+    """Attach a stable read-only pre-finalizer timeline without changing gates.
+
+    GitHub's Jobs API can briefly report an already-finished preceding step as
+    in_progress while the current trace-finalizer step is running. Retry only
+    that incomplete timeline; do not wait for the job itself to finish (which
+    is impossible from inside the same job).
+    """
     try:
         end = json.loads(END_FILE.read_text(encoding="utf-8"))
         summary = json.loads(SUMMARY_FILE.read_text(encoding="utf-8"))
@@ -509,6 +520,27 @@ def finalize_workflow_trace() -> int:
         return 0
 
     payload, error = _fetch_workflow_jobs()
+    candidate_trace = None
+    if not error:
+        for attempt in range(TRACE_POLL_ATTEMPTS):
+            candidate_trace = _build_component_trace(payload, identity)
+            counts = candidate_trace.get("counts") or {}
+            retryable_partial = (
+                candidate_trace.get("status") == "PARTIAL"
+                and (
+                    int(counts.get("unfinished", 0) or 0) > 0
+                    or int(counts.get("missing_timestamps", 0) or 0) > 0
+                    or int(counts.get("jobs_missing_trace_finalizer", 0) or 0) > 0
+                )
+            )
+            if not retryable_partial:
+                break
+            if attempt + 1 >= TRACE_POLL_ATTEMPTS:
+                break
+            time.sleep(TRACE_POLL_INTERVAL_SECONDS)
+            payload, error = _fetch_workflow_jobs()
+            if error:
+                break
     if error:
         trace = {
             "component_trace_schema_version": 1,
@@ -522,7 +554,7 @@ def finalize_workflow_trace() -> int:
             "captured_at_utc": datetime.now(timezone.utc).isoformat(),
         }
     else:
-        trace = _build_component_trace(payload, identity)
+        trace = candidate_trace if candidate_trace is not None else _build_component_trace(payload, identity)
 
     end["component_trace"] = trace
     summary["component_trace"] = trace
