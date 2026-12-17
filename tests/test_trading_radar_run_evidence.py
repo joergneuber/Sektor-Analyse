@@ -526,6 +526,51 @@ class RunEvidenceTests(unittest.TestCase):
             )
 
 
+    def test_trace_finalize_retries_eventually_consistent_in_progress_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            end_file = root / "end.json"
+            summary_file = root / "summary.json"
+            identity = {
+                "workflow_run_id": "12345", "workflow_run_attempt": "1",
+                "commit_sha": "a" * 40, "source_file_hashes": {},
+                "gate_results": {"TRADING_RADAR_REPORT_GATE": "PASS"},
+            }
+            end = {"phase": "end", "run_identity": identity, "sources": []}
+            summary = {"start": {"phase": "start"}, "end": end, "run_identity": identity}
+            end_file.write_text(json.dumps(end), encoding="utf-8")
+            summary_file.write_text(json.dumps(summary), encoding="utf-8")
+            prior_step = {
+                "name": "Prior artifact upload", "number": 7,
+                "started_at": "2026-12-17T05:11:13Z", "completed_at": None,
+            }
+            partial = {"jobs": [{
+                "run_id": 12345, "run_attempt": 1, "head_sha": "a" * 40,
+                "name": "run-scripts", "steps": [
+                    {**prior_step, "status": "in_progress", "conclusion": None},
+                    {"name": evidence.TRACE_FINALIZER_STEP_NAME, "number": 8, "status": "in_progress", "conclusion": None},
+                ],
+            }]}
+            completed = {"jobs": [{
+                "run_id": 12345, "run_attempt": 1, "head_sha": "a" * 40,
+                "name": "run-scripts", "steps": [
+                    {**prior_step, "status": "completed", "conclusion": "success",
+                     "completed_at": "2026-12-17T05:11:15Z"},
+                    {"name": evidence.TRACE_FINALIZER_STEP_NAME, "number": 8, "status": "in_progress", "conclusion": None},
+                ],
+            }]}
+            with patch.object(evidence, "ROOT", root), \
+                 patch.object(evidence, "END_FILE", end_file), \
+                 patch.object(evidence, "SUMMARY_FILE", summary_file), \
+                 patch.object(evidence, "_fetch_workflow_jobs", side_effect=[(partial, None), (completed, None)]) as fetch, \
+                 patch.object(evidence.time, "sleep"):
+                self.assertEqual(evidence.finalize_workflow_trace(), 0)
+            trace = json.loads(end_file.read_text(encoding="utf-8"))["component_trace"]
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(trace["status"], "COMPLETE")
+            self.assertEqual(trace["counts"]["unfinished"], 0)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,8 @@ def report_fixture(*, quantity_line="", tab2_count=2, ohlcv_warning=True):
         json.dumps(comparison_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     sections = [
-        "1. Trading-Radar\nBasis und Lagebild mit ausführlicher Markteinordnung und nachvollziehbarem Kontext.\n"
+        "1. Trading-Radar\nSetup-Status: 0 bestätigte Setups (technische Prüfkandidaten sind keine Trades; Details in Abschnitt 5).\n"
+        "Basis und Lagebild mit ausführlicher Markteinordnung und nachvollziehbarem Kontext.\n"
         "- Marktregime: Selektives Risk-on mit defensiver Rotation.\n"
         "Marktregime-Datenstichtag: 2026-10-30\n"
         "- Datenstand UTC: 2026-10-30T21:30:00Z\n"
@@ -66,7 +67,7 @@ def report_fixture(*, quantity_line="", tab2_count=2, ohlcv_warning=True):
         "Sektoren: 1M/3M NICHT VERFÜGBAR (Datenlücke: keine vergleichbaren Reihen).\n"
         "Anlageklassen: 1M/3M NICHT VERFÜGBAR (Datenlücke: keine vergleichbaren Reihen).\n"
         "Vergleich von Assetklassen und Marktregimen.",
-        "5. Technische Kandidaten\nTicker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.\n"
+        "5. Technische Kandidaten\nTicker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.\n"
         "Kandidatenquellen: Scanner-Quellen geprüft (2 Quellen).\n"
         "BESTÄTIGTE SETUPS: Keine bestätigten Setups. Begründung: Im geprüften Datenstand kein vollständig bestätigtes Setup.\n"
         "WATCHLIST: Keine Watchlist-Einträge. Begründung: Keine belastbaren Kurs-/Strukturtrigger aus den verfügbaren Daten ableitbar.\n"
@@ -246,7 +247,7 @@ class ReportGateTests(unittest.TestCase):
         self.assertFalse(any("M-08" in e for e in gate.validate_report(text)))
 
     def test_m09_requires_actionable_candidate_fields(self):
-        text = report_fixture().replace("JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.", "Ein technischer Kandidat ist vorhanden, aber ohne konkrete Handlungsfelder.")
+        text = report_fixture().replace("JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.", "Ein technischer Kandidat ist vorhanden, aber ohne konkrete Handlungsfelder.")
         errors = gate.validate_report(text)
         self.assertTrue(any("M-09" in e for e in errors), errors)
 
@@ -320,7 +321,7 @@ class ReportGateTests(unittest.TestCase):
 
     def test_m09_accepts_explicit_no_actionable_candidates(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.",
             "Keine belastbaren technischen Kandidaten; fehlende Voraussetzungen werden nicht als Setup ausgegeben.",
         )
         self.assertEqual(gate.validate_report(text), [])
@@ -456,32 +457,37 @@ class ReportGateTests(unittest.TestCase):
 
     def test_m09_rejects_implausible_long_stop_above_entry(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
-            "Ticker: AAA | Richtung: LONG | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 105 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | Richtung: LONG | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 105 | TP1: 110 | TP2: 120 | CRV: 2",
         )
         errors = gate.validate_report(text)
         self.assertTrue(any("unplausible Stop-/TP1-Lage" in error for error in errors), errors)
 
     def test_m09_accepts_explicit_short_direction_and_short_crv_geometry(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
-            "Ticker: AAA | Richtung: SHORT | JETZT TECHNISCH PRÜFEN | Trigger: Breakdown | Einstieg: 100 | Stop: 105 | TP1: 90 | TP2: 80 | CRV: 2",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | Richtung: SHORT | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakdown unter 100 | Einstieg: 100 | Stop: 105 | TP1: 90 | TP2: 80 | CRV: 2",
         )
         errors = gate.validate_report(text)
         self.assertFalse(any("M-09" in error for error in errors), errors)
 
     def test_m09_accepts_explicit_long_direction_and_long_crv_geometry(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
-            "Ticker: AAA | Richtung: LONG | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | Richtung: LONG | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
         )
         errors = gate.validate_report(text)
         self.assertFalse(any("M-09" in error for error in errors), errors)
 
+    def test_m09_rejects_trigger_comparator_that_conflicts_with_long_direction(self):
+        text = report_fixture().replace("Trigger: Breakout über 100", "Trigger: Breakdown unter 100")
+        errors = gate.validate_report(text)
+        self.assertTrue(any("objektiven Trigger" in error and "Richtung" in error for error in errors), errors)
+
     def test_m09_infers_short_direction_when_direction_is_missing(self):
         # Regression for the former bug: the valid SHORT geometry used the
         # LONG risk formula and produced a negative risk.
-        text = report_fixture().replace(
+        text = report_fixture().replace("Trigger: Breakout über 100", "Trigger: Breakdown unter 100").replace(
             "Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
             "Einstieg: 100 | Stop: 105 | TP1: 90 | TP2: 80 | CRV: 2",
         )
@@ -509,16 +515,16 @@ class ReportGateTests(unittest.TestCase):
 
     def test_m09_rejects_unknown_explicit_direction_instead_of_inferring(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
-            "Ticker: AAA | Richtung: NEUTRAL | JETZT TECHNISCH PRÜFEN | Trigger: Breakdown | Einstieg: 100 | Stop: 105 | TP1: 90 | TP2: 80 | CRV: 2",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | Richtung: NEUTRAL | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakdown unter 100 | Einstieg: 100 | Stop: 105 | TP1: 90 | TP2: 80 | CRV: 2",
         )
         errors = gate.validate_report(text)
         self.assertTrue(any("unplausible Stop-/TP1-Lage" in error for error in errors), errors)
 
     def test_m09_rejects_explicit_direction_contradicting_tp1_geometry(self):
         text = report_fixture().replace(
-            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
-            "Ticker: AAA | Richtung: SHORT | JETZT TECHNISCH PRÜFEN | Trigger: Breakdown | Einstieg: 100 | Stop: 105 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2",
+            "Ticker: AAA | Richtung: SHORT | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakdown unter 100 | Einstieg: 100 | Stop: 105 | TP1: 110 | TP2: 120 | CRV: 2",
         )
         errors = gate.validate_report(text)
         self.assertTrue(any("unplausible Stop-/TP1-Lage" in error for error in errors), errors)
@@ -541,11 +547,11 @@ class ReportGateTests(unittest.TestCase):
     def test_m09_candidate_fields_are_not_borrowed_from_another_record(self):
         candidate_block = (
             "5. Technische Kandidaten\n"
-            "- Ticker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Risiko vorhanden | Regelstatus: valide\n"
+            "- Ticker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Risiko vorhanden | Regelstatus: valide\n"
             "- Ticker: BBB | AUF TRIGGER WARTEN | Trigger: fehlt"
         )
         text = report_fixture().replace(
-            "5. Technische Kandidaten\nTicker: AAA | JETZT TECHNISCH PRÜFEN | Trigger: Breakout | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.",
+            "5. Technische Kandidaten\nTicker: AAA | JETZT TECHNISCH PRÜFEN | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | Trigger: Breakout über 100 | Einstieg: 100 | Stop: 95 | TP1: 110 | TP2: 120 | CRV: 2 | Gegenargument: Datenlücke geprüft; Regelstatus: valide.",
             candidate_block,
         )
         errors = gate.validate_report(text)
@@ -583,7 +589,7 @@ class ReportGateTests(unittest.TestCase):
             "BESTÄTIGTE SETUPS: Keine bestätigten Setups. Begründung: Im geprüften Datenstand kein vollständig bestätigtes Setup.",
             "BESTÄTIGTE SETUPS: 0 bestätigte Setups – Begründung: kein bestätigter Trigger.\n"
             "- Name: Alpha AG (ABC) | Setup-ID: S-1 | Quelle: Setups.csv | Status: valide | "
-            "Begründung: Alles ok | Trigger: Breakout",
+            "Begründung: Alles ok | Trigger: Breakout über 100",
         )
         errors = gate.validate_report(report)
         self.assertTrue(
@@ -594,7 +600,7 @@ class ReportGateTests(unittest.TestCase):
     def test_m06_rejects_source_validity_as_substitute_for_confirmed_setup_evidence(self):
         report = report_fixture().replace(
             "BESTÄTIGTE SETUPS: Keine bestätigten Setups. Begründung: Im geprüften Datenstand kein vollständig bestätigtes Setup.",
-            "BESTÄTIGTE SETUPS:\n- Name: Alpha AG (ABC) | Setup-ID: S-1 | Quelle: Setups.csv | Status: valide | Begründung: Alles ok | Trigger: Breakout",
+            "BESTÄTIGTE SETUPS:\n- Name: Alpha AG (ABC) | Setup-ID: S-1 | Quelle: Setups.csv | Status: valide | Begründung: Alles ok | Trigger: Breakout über 100",
         )
         errors = gate.validate_report(report)
         self.assertTrue(any("Bestätigtes Setup 1 ist nicht technisch nachgewiesen" in error for error in errors), errors)
@@ -606,7 +612,7 @@ class ReportGateTests(unittest.TestCase):
             "  Richtung: LONG | Verknüpfte These: TH-1\n"
             "  Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30\n"
             "  Einstieg: 100 | Stop: 95 | CRV: 2.0\n"
-            "  Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout"
+            "  Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout über 100"
         )
         report = report_fixture().replace(
             "BESTÄTIGTE SETUPS: Keine bestätigten Setups. Begründung: Im geprüften Datenstand kein vollständig bestätigtes Setup.",
@@ -621,7 +627,7 @@ class ReportGateTests(unittest.TestCase):
             "- Name: Alpha AG (ABC) | Setup-ID: S-1 | Quelle: Setups.csv | Richtung: LONG | "
             "Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | "
             "Einstieg: 100 | Stop: 95 | CRV: 0.9 | Gegenargument: keines | Datenlücken: keine | "
-            "Regel-/Datenstatus: PASS | Trigger: Breakout"
+            "Regel-/Datenstatus: PASS | Trigger: Breakout über 100"
         )
         report = report_fixture().replace(
             "BESTÄTIGTE SETUPS: Keine bestätigten Setups. Begründung: Im geprüften Datenstand kein vollständig bestätigtes Setup.",
@@ -838,8 +844,8 @@ def test_m06_allows_distinct_setup_ids_for_same_ticker_in_same_group():
     )
     new = (
         "BESTÄTIGTE SETUPS:\n"
-        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: 100\n"
-        "- Name: Alpha AG (ABC) | Setup-ID: trendwende|bodenbildung|doppelboden | Quelle: Trendwende_Setups.csv | Richtung: LONG | Verknüpfte These: TH-2 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: 95"
+        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout über 100\n"
+        "- Name: Alpha AG (ABC) | Setup-ID: trendwende|bodenbildung|doppelboden | Quelle: Trendwende_Setups.csv | Richtung: LONG | Verknüpfte These: TH-2 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout über 95"
     )
     assert old in base
     report = base.replace(old, new)
@@ -854,8 +860,8 @@ def test_m06_rejects_duplicate_same_setup_identity_for_same_ticker():
     )
     duplicate = (
         "BESTÄTIGTE SETUPS:\n"
-        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: 100\n"
-        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups_backup.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: 100"
+        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout über 100\n"
+        "- Name: Alpha AG (ABC) | Setup-ID: trendfolge|pullback|hammer | Quelle: Setups_backup.csv | Richtung: LONG | Verknüpfte These: TH-1 | Technische Bestätigung: BESTÄTIGT | Datenstichtag: 2026-10-30 | Einstieg: 100 | Stop: 95 | CRV: 2.0 | Gegenargument: keines | Datenlücken: keine | Regel-/Datenstatus: PASS | Trigger: Breakout über 100"
     )
     assert old in base
     errors = gate.validate_report(base.replace(old, duplicate))
@@ -2251,6 +2257,124 @@ def test_tab2_indented_and_bullet_ticker_records_remain_detected():
     assert any("Tab-2-Zählung widerspricht" in e for e in errors), errors
     assert any("Tab-2-Quellzeilennummer fehlt" in e for e in errors), errors
 
+
+
+def test_sector_rs_parser_recognizes_matrix_short_form_3m_rs():
+    text = """1. Trading-Radar
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 %.
+2. Thesen-Update
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 %.
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Sektoren (SPY-relative Verhältnis-RS):
+- Energie-ETF (XLE) 1M-RS -4.56%; 3M-RS -2.50%
+- Gesundheit-ETF (XLV) 1M-RS -0.24%; 3M-RS +14.59%
+5. Technische Kandidaten
+Keine.
+6. Portfolio & Risiko
+Keine.
+7. MSCI-Vergleich
+Keine.
+8. Daten-/Prüfanhang
+Keine.
+"""
+    assert gate.validate_executive_market_metric_consistency(text) == []
+    tampered = text.replace("3M-RS -2.50%", "3M-RS -9.99%")
+    findings = gate.validate_executive_market_metric_consistency(tampered)
+    assert any("M-11-SEKTOR-RS" in item for item in findings), findings
+
+
+def test_sector_rs_different_dates_are_not_compared_as_same_observation():
+    text = """1. Trading-Radar
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- gemeinsamer abgeschlossener Datenstichtag 2026-12-16
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -3.67 % (Quelle: Yahoo Finance, Datenstichtag: 2026-12-14).
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Sektoren (SPY-relative Verhältnis-RS):
+- Energie-ETF (XLE) 1M-RS -4.56%; 3M-RS -2.50%
+5. Technische Kandidaten
+Keine.
+6. Portfolio & Risiko
+Keine.
+7. MSCI-Vergleich
+Keine.
+8. Daten-/Prüfanhang
+Keine.
+"""
+    assert gate.validate_executive_market_metric_consistency(text) == []
+    same_date_conflict = text.replace("Datenstichtag: 2026-12-14", "Datenstichtag: 2026-12-16")
+    findings = gate.validate_executive_market_metric_consistency(same_date_conflict)
+    assert any("M-11-SEKTOR-RS" in item for item in findings), findings
+
+
+def test_dated_dxy_vix_duplicates_must_agree_but_distinct_dates_may_differ():
+    text = (
+        "DXY: 105.92 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-14); "
+        "DXY: 105.92 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-14); "
+        "DXY: 106.62 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16); "
+        "VIX: 24.61 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-14); "
+        "VIX: 24.61 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-14); "
+        "VIX: 23.77 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16)"
+    )
+    assert gate._dated_risk_metric_conflicts(text) == []
+    tampered = text.replace("DXY: 105.92", "DXY: 999.99", 1)
+    findings = gate._dated_risk_metric_conflicts(tampered)
+    assert any("M-11-DXY" in item for item in findings), findings
+    tampered_vix = text.replace("VIX: 24.61", "VIX: 999.99", 1)
+    findings = gate._dated_risk_metric_conflicts(tampered_vix)
+    assert any("M-11-VIX" in item for item in findings), findings
+
+
+def test_m06_rejects_generic_watchlist_trigger_without_numeric_reference():
+    report = report_fixture().replace(
+        "WATCHLIST: Keine Watchlist-Einträge. Begründung: Keine belastbaren Kurs-/Strukturtrigger aus den verfügbaren Daten ableitbar.",
+        "WATCHLIST: Name: Example AG (EXA) | Setup-ID: S-1 | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | "
+        "Status: achtung | Begründung: Setup wird beobachtet | Trigger: Pullback-Zone",
+    )
+    findings = gate.validate_report(report)
+    assert any("M-06: Einträge in 'Watchlist'" in item for item in findings), findings
+
+
+def test_m06_accepts_source_bound_dated_numeric_watchlist_trigger():
+    report = report_fixture().replace(
+        "WATCHLIST: Keine Watchlist-Einträge. Begründung: Keine belastbaren Kurs-/Strukturtrigger aus den verfügbaren Daten ableitbar.",
+        "WATCHLIST: Name: Example AG (EXA) | Setup-ID: S-1 | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | "
+        "Status: achtung | Richtung: LONG | Begründung: Trigger wird abgewartet | Trigger: Breakout über 101.25 USD",
+    )
+    findings = gate.validate_report(report)
+    assert not any("M-06: Einträge in 'Watchlist'" in item for item in findings), findings
+
+
+def test_m06_rejects_watchlist_trigger_with_conflicting_direction():
+    report = report_fixture().replace(
+        "WATCHLIST: Keine Watchlist-Einträge. Begründung: Keine belastbaren Kurs-/Strukturtrigger aus den verfügbaren Daten ableitbar.",
+        "WATCHLIST: Name: Example AG (EXA) | Setup-ID: S-1 | Quelle: Setups.csv | Datenstichtag: 2026-10-30 | "
+        "Status: achtung | Richtung: SHORT | Begründung: Trigger wird abgewartet | Trigger: Breakout über 101.25 USD",
+    )
+    findings = gate.validate_report(report)
+    assert any("M-06: Einträge in 'Watchlist'" in item for item in findings), findings
+
+
+def test_objective_trigger_requires_numeric_condition_source_and_date():
+    assert gate._is_objectively_verifiable_trigger("Breakout über 123.45 USD", "2026-12-16", "Setups.csv")
+    assert not gate._is_objectively_verifiable_trigger("Breakout", "2026-12-16", "Setups.csv")
+    assert not gate._is_objectively_verifiable_trigger("Breakout über 123.45", None, "Setups.csv")
+    assert not gate._is_objectively_verifiable_trigger("Breakout über 123.45", "2026-12-16", "")
+    assert gate._objective_trigger_direction_matches("Breakout über 123.45", "LONG")
+    assert gate._objective_trigger_direction_matches("Breakdown unter 123.45", "SHORT")
+    assert not gate._objective_trigger_direction_matches("Breakout über 123.45", "SHORT")
+    assert not gate._objective_trigger_direction_matches("Breakout über 200-Tage-Hoch", "LONG")
+
+
+def test_first_page_setup_count_must_match_confirmed_summary():
+    report = report_fixture().replace("Setup-Status: 0 bestätigte Setups", "Setup-Status: 7 bestätigte Setups")
+    findings = gate.validate_report(report)
+    assert any("Setup-Status auf der ersten Reportseite widerspricht Abschnitt 5" in item for item in findings), findings
 
 
 def test_market_metric_consistency_gate_rejects_breadth_and_sector_rs_conflicts():

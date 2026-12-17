@@ -78,7 +78,8 @@ def test_candidate_source_normalizer_preserves_distinct_records_and_filters_nont
                 "risiken": ["Momentum zu schwach"],
             }},
             {"name": "Active AG", "ticker": "ACT", "status": "ACHTUNG",
-             "trigger": "Breakout über bestätigten Widerstand",
+             "trigger": "Breakout über bestätigten Widerstand", "trigger_price": "101",
+             "data_cutoff": "2026-10-30", "direction": "LONG",
              "entry": "100", "stop": "95", "tp1": "110", "crv": "2.0"},
         ]
     }), encoding="utf-8")
@@ -202,7 +203,7 @@ def test_report_gate_ignores_candidate_section_preamble_as_a_candidate_record():
     assert validate is not None
     # Validate the full fixture with a report that has the remaining headings.
     full = (
-        "1. Trading-Radar\nIndizes/Marktbreite: S&P 500 +1.0%; Marktbreite 8/11.\n"
+        "1. Trading-Radar\nSetup-Status: 0 bestätigte Setups (Details in Abschnitt 5).\nIndizes/Marktbreite: S&P 500 +1.0%; Marktbreite 8/11.\n"
         "Zinsen/Renditen: US 10Y Treasury bei 4.5%.\nDollar/Liquidität/Volatilität: VIX 18.0 und Dollarproxy DXY 100.0.\n"
         "Marktregime: Restriktives Zinsregime mit selektiver Rotation.\n"
         "Basisszenario: NICHT ABLEITBAR – Datenlücke: Indikatoren fehlen.\n"
@@ -223,7 +224,7 @@ def test_report_gate_ignores_candidate_section_preamble_as_a_candidate_record():
     )
     errors = validate_report(full)
     assert not any("M-09: Kandidat 1 benötigt" in error for error in errors)
-    assert not any("M-06:" in error for error in errors)
+    assert not any("M-06:" in error for error in errors), errors
     assert audit_market_first_content(full) == [] or not any(
         "Kandidat" in error or "Kandidatengruppe" in error
         for error in audit_market_first_content(full)
@@ -585,7 +586,8 @@ def test_m06_event_dependency_is_assigned_to_event_wait_group(tmp_path):
     )
     assert "EREIGNIS ABWARTEN:\n" in result
     assert "Ereignisabhängigkeit: FOMC 2026-11-05" in result
-    assert "WATCHLIST: Name: Event Candidate (EVT)" in result
+    assert "WATCHLIST: 0 Watchlist-Einträge" in result
+    assert "Statusgruppe: EREIGNIS ABWARTEN" in result
 
 
 def test_m09_tp2_is_optional_when_entry_plan_has_crv1_at_least_one():
@@ -655,9 +657,8 @@ def test_m03_m06_parse_actual_scanner_csv_schema_status2_setup_pattern_and_crv1(
     assert "Kandidatenquellen-Prüfstatus: VOLLSTÄNDIG" in result
     assert "Asset/Ticker: Alpha AG (AAA)" in result
     assert "Scanner-Setup: Pullback-Zone; Chartmuster: Hammer" in result
-    assert "Statusgruppe: JETZT TECHNISCH PRÜFEN" in result
+    assert result.count("Statusgruppe: NICHT HANDELBAR") == 2
     assert "Asset/Ticker: Beta AG (BBB)" in result
-    assert "Statusgruppe: AUF TRIGGER WARTEN" in result
     assert "TP2: NICHT VERFÜGBAR" in result
 
 
@@ -1940,7 +1941,7 @@ def test_m06_source_status_valide_does_not_create_confirmed_setup_without_explic
             metals.name: str(metals),
         }
     )
-    assert "Statusgruppe: JETZT TECHNISCH PRÜFEN" in result
+    assert "Statusgruppe: NICHT HANDELBAR" in result
     assert "BESTÄTIGTE SETUPS: 0 bestätigte Setups" in result
     assert "Technische Bestätigung: VALIDE" not in result
 
@@ -1949,9 +1950,9 @@ def test_m06_complete_explicit_technical_confirmation_is_preserved_in_confirmed_
     source = tmp_path / "Setups(2026-11-06).csv"
     source.write_text(
         "Ticker;Name;Setup_Typ;Pattern;Status2;CRV1;Einstieg;Stop;TP1;Richtung;Thesis_ID;Datenstichtag;"
-        "Technische_Bestaetigung;Gegenargument;Datenluecken;Regel_Datenstatus\n"
+        "Technische_Bestaetigung;Gegenargument;Datenluecken;Regel_Datenstatus;Trigger\n"
         "AAA;Alpha AG;Pullback-Zone;Hammer;BESTÄTIGT;1,95;100,00 EUR;95,00 EUR;110;LONG;TH-1;2026-11-06;"
-        "BESTÄTIGT;Momentum kann nachlassen;keine;PASS\n",
+        "BESTÄTIGT;Momentum kann nachlassen;keine;PASS;Breakout über 101\n",
         encoding="utf-8",
     )
     trendwende = tmp_path / "Trendwende_Setups(2026-11-06).csv"
