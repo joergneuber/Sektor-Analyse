@@ -3833,9 +3833,19 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
                         r"(?i)(?:gemeinsamer(?: abgeschlossener)?\s+)?Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})",
                         observation_text[match.end():],
                     )
+                    # Source citations sometimes carry an explicit ISO date
+                    # without repeating the literal label "Datenstichtag".
+                    # Accept that date only when it is attached to a Quelle
+                    # field on the same observation line; never borrow an
+                    # unrelated date from another line or section.
+                    source_date_match = re.search(
+                        r"(?i)\bQuelle\s*[:=][^\r\n]*?\b(20\d{2}-\d{2}-\d{2})\b",
+                        observation_text[match.end():],
+                    )
                     observed_date = (
                         date_match.group(1) if date_match
                         else line_date_match.group(1) if line_date_match
+                        else source_date_match.group(1) if source_date_match
                         else default_date
                     )
                     try:

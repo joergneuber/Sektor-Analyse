@@ -1699,6 +1699,19 @@ def audit_market_first_content(report: str) -> list[str]:
     if compact_register:
         compact_register_body = thesis_content[compact_register.start():]
         thesis = thesis_content[:compact_register.start()]
+    # A validated compact register is itself an admissible structured thesis
+    # source when the readable prose record is absent. Previously the early
+    # `if not thesis` branch rejected this exact case before the strict compact
+    # parser (below) could verify its ID, version, status, timestamps and fields.
+    compact_register_comparison_pass = bool(
+        compact_register_body
+        and re.search(
+            r"(?im)^\s*THESENREGISTER-VERGLEICH\s*:\s*PASS\s*$",
+            thesis_full,
+        )
+    )
+    if not thesis and compact_register_comparison_pass:
+        thesis = compact_register_body
     candidates = body_for("technische kandidaten")
     portfolio = body_for("portfolio_auswirkung")
     if five_headings:

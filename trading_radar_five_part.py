@@ -218,7 +218,11 @@ def select_recent_closed_positions(
 
 
 def _position_identity_key(row: Mapping[str, Any]) -> tuple[str, ...] | None:
-    for field in ("Trade-ID", "Trade_ID", "Position-ID", "Position_ID", "Positions-ID", "ID", "Nr."):
+    # "Nr." is a display/order column in the Google Sheets export, not a
+    # durable trade identifier. Excel exposes it as e.g. 1.0 while the Sheets
+    # API/CSV export commonly serializes the same value as "1". Using it as
+    # identity therefore makes the exact same 53 trades appear unrelated.
+    for field in ("Trade-ID", "Trade_ID", "Position-ID", "Position_ID", "Positions-ID", "ID"):
         value = str(row.get(field, "")).strip()
         if value:
             return ("ROW_ID", field.casefold(), value.casefold())
@@ -429,6 +433,12 @@ def _compare_secondary_positions(primary: list[dict[str, Any]], secondary: list[
                 continue
             primary_value = left.get(primary_key, "")
             secondary_value = right.get(secondary_key, "")
+            # The secondary workbook is a plausibility source, not a complete
+            # duplicate of the master schema. Blank cells are non-assertions:
+            # they neither contradict nor replace a populated master value.
+            # Compare only when both sources actually provide a value.
+            if not str(primary_value or "").strip() or not str(secondary_value or "").strip():
+                continue
             if _normalize_comparison_value(primary_value) != _normalize_comparison_value(secondary_value):
                 field_differences.append({
                     "ticker": str(left.get("Ticker", "")), "entry_date": identity[2], "field": field,

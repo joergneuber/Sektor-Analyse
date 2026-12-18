@@ -1804,13 +1804,19 @@ def lade_langfrist_dateien_von_drive():
 def lade_sekundaere_positionsdatei_von_drive():
     """Lädt Offene_Positionen.xlsx nur als read-only Plausibilitätsquelle."""
     lokaler_name = "Offene_Positionen.xlsx"
+    drive_name = "Offene_Positionen"
     try:
         service = get_drive_service()
         if service is None:
             return None
+        # Google-Sheets-Dateien haben in Drive keinen ".xlsx"-Suffix.
+        # Der Suffix gehört ausschließlich zum lokalen XLSX-Exportnamen.
+        # Die frühere Suche nach "Offene_Positionen.xlsx" fand deshalb das
+        # Google-Sheet nicht, obwohl der spätere 10.5-Export es korrekt fand.
         query = (
-            f"name = '{lokaler_name}' and '{DRIVE_FOLDER_ID}' in parents "
-            "and trashed = false"
+            f"name = '{drive_name}' and "
+            "mimeType = 'application/vnd.google-apps.spreadsheet' and "
+            f"'{DRIVE_FOLDER_ID}' in parents and trashed = false"
         )
         result = service.files().list(
             q=query, spaces="drive", fields="files(id,name,modifiedTime,size)",
@@ -2800,7 +2806,9 @@ def _trading_radar_vorbericht_text_gueltig(text):
     if not re.search(r"(?i)EXECUTIVE\s+ENTSCHEIDUNG", inhalt):
         return False
     if not re.search(
-        r"(?i)(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:",
+        r"(?i)(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+        r"Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?\s*:",
         inhalt,
     ):
         return False
@@ -2960,7 +2968,9 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
         return None
     body = section.group(1)
     heading = re.search(
-        r"(?i)(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:",
+        r"(?i)(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+        r"Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?\s*:",
         body,
     )
     if not heading:
@@ -2969,12 +2979,13 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
     statements = []
     for line in tail.splitlines():
         stripped = line.strip()
+        boundary_text = re.sub(r"^(?:\*\*|__|\*)|(?:\*\*|__|\*)$", "", stripped).strip()
         if not stripped:
             # The report formatter inserts blank lines between numbered
             # delta entries. They are presentation-only and must not truncate
             # the predecessor comparison after the first statement.
             continue
-        if re.match(r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Verlierer-Kandidaten|Nächste beobachtbare)", stripped):
+        if re.match(r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Verlierer-Kandidaten|Nächste beobachtbare)", boundary_text):
             break
         match = re.match(r"^(?:[-*•]\s*)?(?:\d+[.)]\s*)(.+?)\s*$", stripped)
         if match:
@@ -3698,13 +3709,15 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
     section_end = section.end() + section_end_match.start() if section_end_match else len(text)
     section_text = text[section.start():section_end]
     heading = re.search(
-        r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht[ \t]*:[ \t]*$",
+        r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+        r"Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?[ \t]*:[ \t]*$",
         section_text,
     )
     if not heading:
         return text
     strongest = re.search(
-        r"(?im)^[ \t]*Stärkste Belege\s*:",
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?Stärkste Belege(?:\*\*|__|\*)?\s*:",
         section_text[heading.end():],
     )
     if not strongest:
@@ -4315,10 +4328,13 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                 if removed_items:
                     break
                 continue
+            boundary_text = re.sub(
+                r"^(?:\*\*|__|\*)|(?:\*\*|__|\*)$", "", stripped
+            ).strip()
             if re.match(
                 r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|"
                 r"Verlierer-Kandidaten|Nächste beobachtbare)",
-                stripped,
+                boundary_text,
             ):
                 break
             item = re.match(r"^(?:[-*•]\s*)?(?:\d+[.)]\s*)?(.+?)\s*$", stripped)
@@ -26624,10 +26640,10 @@ def speichere_ergebnis(text, eingabedateien=None):
         text = _trading_radar_berichtsfelder_normalisieren(text)
         text = _trading_radar_name_ticker_normalisieren(text, eingabedateien)
         text = _trading_radar_unbelegte_stopnaehe_neutralisieren(text)
-        validation_errors.extend(
-            "Name/Ticker: " + finding
-            for finding in globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
-        )
+        # Name/Ticker findings are evaluated on the final public report below.
+        # The legacy draft can contain transient/multi-entity lines that the
+        # five-part renderer later removes or splits; carrying those early
+        # findings forward creates stale false blockers.
         # Canonicalize model Markdown labels ("**Label:**" -> "**Label**:")
         # before validators parse them. This fixes field recognition at source,
         # rather than weakening the report gate.
@@ -27938,6 +27954,30 @@ if __name__ == "__main__":
         )
         with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
             report_handle.write(report_text)
+        with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+            report_text = report_handle.read()
+        # Re-run the source-bound issuer/ticker check against the exact public
+        # five-part report, not the pre-render legacy draft. Apply only the
+        # existing deterministic normalizer; unresolved or mismatched identities
+        # remain blockers and are never guessed or silently aliased.
+        report_text = _trading_radar_name_ticker_normalisieren(
+            report_text, eingabedateien or {}
+        )
+        final_name_ticker_findings = list(
+            globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
+        )
+        if final_name_ticker_findings:
+            fachlich_final = "NICHT_FINAL"
+            finality_findings.extend(
+                "Name/Ticker: " + str(finding)
+                for finding in final_name_ticker_findings
+            )
+        with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+            report_handle.write(
+                _trading_radar_report_text_with_final_status_at_eof(
+                    report_text, fachlich_final
+                )
+            )
         with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
             report_text = report_handle.read()
         persisted_public_findings = []
