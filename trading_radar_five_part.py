@@ -437,7 +437,9 @@ def _compare_secondary_positions(primary: list[dict[str, Any]], secondary: list[
             # duplicate of the master schema. Blank cells are non-assertions:
             # they neither contradict nor replace a populated master value.
             # Compare only when both sources actually provide a value.
-            if not str(primary_value or "").strip() or not str(secondary_value or "").strip():
+            if primary_value is None or secondary_value is None:
+                continue
+            if not str(primary_value).strip() or not str(secondary_value).strip():
                 continue
             if _normalize_comparison_value(primary_value) != _normalize_comparison_value(secondary_value):
                 field_differences.append({

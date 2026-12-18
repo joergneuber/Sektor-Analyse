@@ -1802,65 +1802,19 @@ def lade_langfrist_dateien_von_drive():
 
 
 def lade_sekundaere_positionsdatei_von_drive():
-    """Lädt Offene_Positionen.xlsx nur als read-only Plausibilitätsquelle."""
-    lokaler_name = "Offene_Positionen.xlsx"
-    drive_name = "Offene_Positionen"
-    try:
-        service = get_drive_service()
-        if service is None:
-            return None
-        # Google-Sheets-Dateien haben in Drive keinen ".xlsx"-Suffix.
-        # Der Suffix gehört ausschließlich zum lokalen XLSX-Exportnamen.
-        # Die frühere Suche nach "Offene_Positionen.xlsx" fand deshalb das
-        # Google-Sheet nicht, obwohl der spätere 10.5-Export es korrekt fand.
-        query = (
-            f"name = '{drive_name}' and "
-            "mimeType = 'application/vnd.google-apps.spreadsheet' and "
-            f"'{DRIVE_FOLDER_ID}' in parents and trashed = false"
-        )
-        result = service.files().list(
-            q=query, spaces="drive", fields="files(id,name,modifiedTime,size)",
-            orderBy="modifiedTime desc", pageSize=10,
-        ).execute()
-        files = result.get("files", [])
-        if not files:
-            print("INFO: Sekundäre Positions-Plausibilitätsquelle Offene_Positionen.xlsx fehlt; Master-Quelle bleibt maßgeblich.")
-            return None
-        if len(files) > 1:
-            raise RuntimeError(
-                "Mehrere sekundäre Offene_Positionen.xlsx im Projektordner; "
-                "Plausibilitätsquelle ist nicht eindeutig: "
-                + ", ".join(f"{item.get('id')} (modified={item.get('modifiedTime')})" for item in files)
-            )
-        request = service.files().get_media(fileId=files[0]["id"])
-        temp_path = lokaler_name + ".download.tmp"
-        try:
-            with io.FileIO(temp_path, "wb") as handle:
-                downloader = MediaIoBaseDownload(handle, request)
-                done = False
-                while not done:
-                    _, done = downloader.next_chunk()
-            import openpyxl
-            workbook = openpyxl.load_workbook(temp_path, read_only=True, data_only=True)
-            if not workbook.sheetnames:
-                raise RuntimeError("Sekundäre Positionsdatei enthält keine Tabellenblätter")
-            workbook.close()
-            os.replace(temp_path, lokaler_name)
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-        print(
-            f"INFO: Sekundäre Positions-Plausibilitätsquelle geladen: {files[0].get('name')} "
-            f"| modified={files[0].get('modifiedTime')} | Drive-ID={files[0].get('id')}"
-        )
-        return lokaler_name
-    except Exception as exc:
-        print(
-            f"WARNUNG: Sekundäre Positions-Plausibilitätsquelle nicht lesbar "
-            f"({type(exc).__name__}: {exc}); Master-Quelle bleibt unverändert."
-        )
-        return None
+    """Defer the secondary Google-Sheet export to the authoritative 10.5 stage.
 
+    The 10.5 stage exports and validates this Google Sheet with
+    ``export_media``. An early ``get_media`` download is invalid for native
+    Google Sheets and can emit a misleading "missing" state before the later
+    export has completed. This placeholder deliberately makes no availability
+    claim; 10.5 writes the final path or a definitive warning.
+    """
+    print(
+        "INFO: Sekundäre Positionsquelle noch nicht abschließend bewertet; "
+        "maßgeblicher Export und Status folgen im 10.5-Drive-Export."
+    )
+    return None
 
 def lade_hebeltrader_datei_von_drive(lokaler_pfad):
     """Synchronisiert die aktuellste HEBELTRADER-Datei aus Drive.
@@ -27734,6 +27688,12 @@ def _gemini_schreibe_github_outputs(
             handle.write(f"{key}={value}\n")
 
 
+def _trading_radar_final_name_ticker_source_files():
+    """Return the exact source map captured for this run's final public audit."""
+    source_files = globals().get("_GEMINI_EINGABEDATEIEN_AUSWERTUNG")
+    return source_files if isinstance(source_files, dict) else {}
+
+
 if __name__ == "__main__":
     _TRADING_RADAR_FIVE_PART_RENDER_ENABLED = True
     print("Gemini-Auswertung gestartet...")
@@ -27961,7 +27921,7 @@ if __name__ == "__main__":
         # existing deterministic normalizer; unresolved or mismatched identities
         # remain blockers and are never guessed or silently aliased.
         report_text = _trading_radar_name_ticker_normalisieren(
-            report_text, eingabedateien or {}
+            report_text, _trading_radar_final_name_ticker_source_files()
         )
         final_name_ticker_findings = list(
             globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
