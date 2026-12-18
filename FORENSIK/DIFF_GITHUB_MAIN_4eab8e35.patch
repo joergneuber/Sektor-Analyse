@@ -1,0 +1,2796 @@
+diff --git a/Trading_Radar_Alleinauswertung.py b/Trading_Radar_Alleinauswertung.py
+index 775183b..c165170 100644
+--- a/Trading_Radar_Alleinauswertung.py
++++ b/Trading_Radar_Alleinauswertung.py
+@@ -89,7 +89,7 @@ from collections import defaultdict
+ from trading_radar_neuauswertung import (
+     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
+ )
+-from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, validate_ohlcv_audit, SECTOR_ETF_LABELS
++from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
+ from trading_radar_report_gate import (
+     validate_report as validate_trading_radar_report,
+     validate_five_part_report as validate_trading_radar_five_part_report,
+@@ -103,6 +103,8 @@ from trading_radar_five_part import (
+     build_technical_annex as _build_trading_radar_technical_annex,
+     render_five_part_report as _render_trading_radar_five_part_report,
+     restore_legacy_thesis_json_before_events as _restore_trading_radar_thesis_json,
++    public_section_matches as _trading_radar_public_section_matches,
++    _mask_fenced_code as _trading_radar_mask_markdown_code,
+ )
+ 
+ # Findings from the report-save validation stage are carried to post-save gates.
+@@ -125,8 +127,117 @@ _METAL_FUTURES = {
+     "PA=F": r"(?:Palladium|Palladium Futures?|Palladium Future)",
+ }
+ 
++def _trading_radar_xlsx_download_tmp_path(destination_path: str) -> str:
++    """Return a temporary download path that retains the .xlsx suffix for openpyxl."""
++    destination = os.fspath(destination_path)
++    stem, suffix = os.path.splitext(destination)
++    if suffix.casefold() != ".xlsx":
++        raise ValueError(f"XLSX-Zielpfad muss auf .xlsx enden: {destination}")
++    return stem + ".download.tmp.xlsx"
++
++
++def _trading_radar_export_google_sheet_xlsx(
++    service,
++    spreadsheet_id: str,
++    destination_path: str,
++    *,
++    required_tabs: tuple[str, ...] = (),
++    required_sheet: str | None = None,
++    required_header: str = "Ticker",
++) -> str:
++    """Export a live Google Sheet as a validated, atomic XLSX snapshot."""
++    if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
++        raise ValueError("Google-Sheet-ID fehlt")
++    destination = os.fspath(destination_path)
++    temporary = _trading_radar_xlsx_download_tmp_path(destination)
++    if os.path.exists(destination):
++        os.remove(destination)
++    if os.path.exists(temporary):
++        os.remove(temporary)
++    try:
++        request = service.files().export_media(
++            fileId=spreadsheet_id,
++            mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++        )
++        raw = request.execute()
++        if not isinstance(raw, (bytes, bytearray)) or not raw:
++            raise RuntimeError("Google-Drive-XLSX-Export lieferte keine Bytes")
++        with open(temporary, "wb") as handle:
++            handle.write(raw)
++
++        import openpyxl
++        workbook = openpyxl.load_workbook(temporary, read_only=True, data_only=True)
++        try:
++            sheet_names = list(workbook.sheetnames)
++            missing_tabs = set(required_tabs) - set(sheet_names)
++            if missing_tabs:
++                raise RuntimeError(
++                    "XLSX enthält nicht alle erforderlichen Tabs: "
++                    + ", ".join(sorted(missing_tabs))
++                )
++            if required_sheet:
++                if required_sheet not in sheet_names:
++                    raise RuntimeError(
++                        f"XLSX enthält den erforderlichen Tabellenreiter '{required_sheet}' nicht"
++                    )
++                sheets_to_check = [workbook[required_sheet]]
++            elif required_tabs:
++                sheets_to_check = [workbook[name] for name in required_tabs]
++            else:
++                sheets_to_check = [workbook[name] for name in sheet_names[:1]]
++            for worksheet in sheets_to_check:
++                header_rows = list(
++                    worksheet.iter_rows(min_row=1, max_row=5, values_only=True)
++                )
++                if not any(
++                    required_header in {str(value or "").strip() for value in row}
++                    for row in header_rows
++                ):
++                    raise RuntimeError(
++                        f"XLSX-Tab '{worksheet.title}' enthält keine "
++                        f"{required_header}-Kopfzeile in den ersten fünf Zeilen"
++                    )
++        finally:
++            workbook.close()
++        os.replace(temporary, destination)
++        return destination
++    except Exception:
++        if os.path.exists(temporary):
++            os.remove(temporary)
++        raise
++
++
+ def _trading_radar_report_sections(report_text: str) -> dict[int, str]:
++    """Return canonical logical sections for either public five-part or legacy reports.
++
++    Logical keys preserve the old validator contract:
++      1 market, 2 theses, 3 events, 4 relative strength, 5 candidates,
++      6 portfolio, 8 technical annex.
++    """
+     text = str(report_text or "")
++    five_matches = _trading_radar_public_section_matches(text)
++    if five_matches:
++        logical_numbers = {
++            "gesamtmarkt und marktregime": 1,
++            "relative stärke und kapitalrotation": 4,
++            "thesen, szenarien und vorschau": 2,
++            "technische kandidaten und trading": 5,
++            "portfolio-auswirkung": 6,
++        }
++        result: dict[int, str] = {}
++        for index, match in enumerate(five_matches):
++            number = logical_numbers[match.group("title").strip().casefold()]
++            end = five_matches[index + 1].start() if index + 1 < len(five_matches) else len(text)
++            result.setdefault(number, text[match.end():end])
++        market = result.get(1, "")
++        event_start = market.find("[[TRADING_RADAR_EVENTS_BEGIN]]")
++        event_end = market.find("[[TRADING_RADAR_EVENTS_END]]")
++        if event_start >= 0 and event_end > event_start:
++            result[3] = market[event_start + len("[[TRADING_RADAR_EVENTS_BEGIN]]"):event_end]
++        else:
++            result[3] = ""
++        return result
++
+     matches = list(_SECTION_RE.finditer(text))
+     result: dict[int, str] = {}
+     for index, match in enumerate(matches):
+@@ -605,6 +716,74 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
+     for line in executive_current.splitlines():
+         errors.extend(_trading_radar_validate_current_index_summary_line(line, index_metrics))
+ 
++    # VIX and DXY are part of the canonical executive risk block. Their
++    # repeated values must agree with the exact same-run live snapshot.
++    snapshot_vix_values = {
++        float(value.replace(",", "."))
++        for value in re.findall(
++            r"(?i)(?:\bVIX\b|\^VIX)\)?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
++            snapshot,
++        )
++    }
++    snapshot_dxy_values = {
++        float(value.replace(",", "."))
++        for value in re.findall(
++            r"(?i)\bDXY\s*(?:\([^)]*\))?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
++            snapshot,
++        )
++    }
++    snapshot_date_match = re.search(
++        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
++        snapshot,
++    )
++    snapshot_date = snapshot_date_match.group(1) if snapshot_date_match else None
++    summary_without_snapshot = re.sub(
++        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
++        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
++        "",
++        executive_current,
++    )
++    if len(snapshot_vix_values) == 1:
++        expected_vix = next(iter(snapshot_vix_values))
++        for line in summary_without_snapshot.splitlines():
++            date_match = re.search(r"(?i)\bDatenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", line)
++            observation_date = date_match.group(1) if date_match else None
++            for value in re.findall(
++                r"(?i)(?:\bVIX\b|\^VIX)\)?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
++                line,
++            ):
++                actual = float(value.replace(",", "."))
++                if (
++                    abs(actual - expected_vix) > 0.005
++                    and (not observation_date or observation_date == snapshot_date)
++                ):
++                    errors.append(
++                        "Berichtskonsistenz: undatierter/gleichdatiger VIX in der Executive Summary "
++                        f"weicht vom Live-Snapshot ab ({actual:.2f} statt {expected_vix:.2f})."
++                    )
++    elif snapshot_vix_values:
++        errors.append("Berichtskonsistenz: Live-Snapshot enthält widersprüchliche VIX-Werte.")
++    if len(snapshot_dxy_values) == 1:
++        expected_dxy = next(iter(snapshot_dxy_values))
++        for line in summary_without_snapshot.splitlines():
++            date_match = re.search(r"(?i)\bDatenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", line)
++            observation_date = date_match.group(1) if date_match else None
++            for value in re.findall(
++                r"(?i)\bDXY\s*(?:\([^)]*\))?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
++                line,
++            ):
++                actual = float(value.replace(",", "."))
++                if (
++                    abs(actual - expected_dxy) > 0.005
++                    and (not observation_date or observation_date == snapshot_date)
++                ):
++                    errors.append(
++                        "Berichtskonsistenz: undatierter/gleichdatiger DXY/Dollarproxy in der Executive Summary "
++                        f"weicht vom Live-Snapshot ab ({actual:.2f} statt {expected_dxy:.2f})."
++                    )
++    elif snapshot_dxy_values:
++        errors.append("Berichtskonsistenz: Live-Snapshot enthält widersprüchliche DXY-Werte.")
++
+     sector_rows = {}
+     row_pattern = re.compile(
+         r"(?im)^\s*-\s*(?P<label>[^\r\n]+?)\s*\((?P<ticker>XL[A-Z]|XLRE)\)"
+@@ -1326,35 +1505,19 @@ def lade_offenen_positionen_check_tab2():
+             f"modified={master.get('modifiedTime')} | folder={DRIVE_FOLDER_ID}"
+         )
+ 
+-        # Run-bound byte-preserving workbook export of the exact same Drive
+-        # master. This retains both tabs as the source artifact for the annex;
+-        # the CSV/Sheets reads below remain the operational facts pipeline.
++        # Run-bound export of the exact same Drive master. The helper keeps the
++        # temporary file's .xlsx suffix (openpyxl rejects a generic .tmp suffix),
++        # validates both original tabs and atomically publishes the snapshot.
+         master_xlsx_path = os.path.join(os.getcwd(), "Offene Positionen+Check.xlsx")
+-        master_xlsx_tmp = master_xlsx_path + ".download.tmp"
+         if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
+             _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = None
+-        if os.path.exists(master_xlsx_path):
+-            os.remove(master_xlsx_path)
+         try:
+-            export_request = service.files().export_media(
+-                fileId=spreadsheet_id,
+-                mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++            _trading_radar_export_google_sheet_xlsx(
++                service,
++                spreadsheet_id,
++                master_xlsx_path,
++                required_tabs=("Offene Positionen+Check", "Geschlossene Positionen"),
+             )
+-            with io.FileIO(master_xlsx_tmp, "wb") as handle:
+-                downloader = MediaIoBaseDownload(handle, export_request)
+-                done = False
+-                while not done:
+-                    _, done = downloader.next_chunk()
+-            import openpyxl
+-            workbook_check = openpyxl.load_workbook(master_xlsx_tmp, read_only=True, data_only=True)
+-            required_tabs = {"Offene Positionen+Check", "Geschlossene Positionen"}
+-            if not required_tabs.issubset(set(workbook_check.sheetnames)):
+-                raise RuntimeError(
+-                    "Master-XLSX enthält nicht beide erforderlichen Tabs: "
+-                    + ", ".join(sorted(required_tabs - set(workbook_check.sheetnames)))
+-                )
+-            workbook_check.close()
+-            os.replace(master_xlsx_tmp, master_xlsx_path)
+             if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
+                 _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = master_xlsx_path
+             print(f"10.5 MASTER-XLSX: beide Originaltabs exportiert -> {master_xlsx_path}")
+@@ -1363,9 +1526,49 @@ def lade_offenen_positionen_check_tab2():
+                 "WARNUNG 10.5: Vollständiger Master-XLSX-Export nicht verfügbar; "
+                 f"CSV-/Tab-2-Fakten bleiben getrennt, Anlagen-Gate wird sperren ({type(export_exc).__name__}: {export_exc})."
+             )
+-        finally:
+-            if os.path.exists(master_xlsx_tmp):
+-                os.remove(master_xlsx_tmp)
++
++
++        # The independently maintained Offene_Positionen Google Sheet is a
++        # secondary plausibility source. Export the exact Drive file to XLSX;
++        # never substitute the operational CSV or the master sheet for it.
++        secondary_xlsx_path = os.path.join(os.getcwd(), "Offene_Positionen.xlsx")
++        if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
++            _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene_Positionen.xlsx"] = None
++        try:
++            secondary_request = service.files().list(
++                q=f"name='Offene_Positionen' and mimeType='application/vnd.google-apps.spreadsheet' and '{DRIVE_FOLDER_ID}' in parents and trashed=false",
++                spaces="drive",
++                fields="files(id,name,modifiedTime,parents)",
++                orderBy="modifiedTime desc",
++                pageSize=10,
++            )
++            secondary_result = _execute_google_api_request_with_retry(
++                secondary_request, context="Drive-Dateisuche sekundäre Positionsquelle"
++            )
++            secondary_files = secondary_result.get("files", [])
++            if len(secondary_files) != 1:
++                raise RuntimeError(
++                    "Sekundäre Google-Sheet-Quelle 'Offene_Positionen' fehlt oder ist nicht eindeutig "
++                    f"(Treffer={len(secondary_files)})."
++                )
++            secondary_id = secondary_files[0]["id"]
++            _trading_radar_export_google_sheet_xlsx(
++                service,
++                secondary_id,
++                secondary_xlsx_path,
++                required_sheet="Offene_Positionen",
++            )
++            if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
++                _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene_Positionen.xlsx"] = secondary_xlsx_path
++            print(
++                "10.5 SEKUNDÄR-XLSX: Offene_Positionen aus Google Drive exportiert "
++                f"-> {secondary_xlsx_path} | drive_file_id={secondary_id}"
++            )
++        except Exception as secondary_export_exc:
++            print(
++                "WARNUNG 10.5: Sekundärer Positions-XLSX-Export nicht verfügbar; "
++                f"Anlagen-Gate bleibt gesperrt ({type(secondary_export_exc).__name__}: {secondary_export_exc})."
++            )
+ 
+         metadata_request = sheets.spreadsheets().get(
+             spreadsheetId=spreadsheet_id,
+@@ -22933,14 +23136,10 @@ def _trading_radar_kandidaten_aus_abschnitt5(report_text):
+     """
+     if not isinstance(report_text, str):
+         return []
+-    section_match = re.search(
+-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
+-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6\s*[.·]|\Z)",
+-        report_text,
+-    )
+-    if not section_match:
++    body = get_candidate_section_body(report_text)
++    if not body:
+         return []
+-    body = section_match.group(1)
++    body = _trading_radar_mask_markdown_code(body)
+     # OHLCV-Kandidaten sind nur Datensätze mit einer aktiven Prüfrolle.
+     # Explizit als NICHT HANDELBAR oder VERWERFEN/INVALIDIERT markierte
+     # Archiv-/Negativdatensätze bleiben im Bericht sichtbar, dürfen aber nicht
+@@ -26801,7 +27000,7 @@ def speichere_ergebnis(text, eingabedateien=None):
+                 )
+                 validation_errors.extend(
+                     "Finales Fünfteil-Gate: " + finding
+-                    for finding in validate_trading_radar_five_part_report(text)
++                    for finding in validate_trading_radar_five_part_report(text, annex=_annex_result)
+                 )
+                 print(
+                     "TRADING_RADAR_TECHNICAL_ANNEX="
+@@ -27731,14 +27930,122 @@ if __name__ == "__main__":
+                 finality_findings.append("Berichtskonsistenz: " + str(finding))
+         else:
+             print("TRADING_RADAR_REPORT_CONSISTENCY_GATE=PASS")
+-        # All post-save audits have now completed and may have appended content
+-        # or downgraded the status. Persist the single authoritative marker last.
++        # Persist the authoritative marker, then validate the exact bytes that
++        # will be published. This final contract check runs after every append,
++        # normalization and consistency mutation, including the status marker.
+         report_text = _trading_radar_report_text_with_final_status_at_eof(
+             report_text, fachlich_final
+         )
+         with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+             report_handle.write(report_text)
+-        _TRADING_RADAR_FINALITY_FINDINGS = list(finality_findings)
++        with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++            report_text = report_handle.read()
++        persisted_public_findings = []
++        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
++            persisted_public_findings.extend(
++                "Finaler Fünf-Abschnitt-Vertrag: " + finding
++                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"))
++            )
++            persisted_public_findings.extend(
++                "Finales Market-First-Inhaltsaudit: " + finding
++                for finding in audit_market_first_content(report_text)
++            )
++            try:
++                persisted_public_findings.extend(
++                    "Finale Berichtskonsistenz: " + finding
++                    for finding in _trading_radar_validate_report_consistency(report_text)
++                )
++            except Exception as final_consistency_exc:
++                persisted_public_findings.append(
++                    "Finale Berichtskonsistenz konnte nicht geprüft werden: "
++                    f"{type(final_consistency_exc).__name__}: {final_consistency_exc}"
++                )
++        if persisted_public_findings:
++            fachlich_final = "NICHT_FINAL"
++            finality_findings.extend(persisted_public_findings)
++            report_text = _trading_radar_report_text_with_final_status_at_eof(
++                report_text, fachlich_final
++            )
++            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++                report_handle.write(report_text)
++        # Read-back verification: no in-memory-only success can qualify the
++        # published artifact. A failed read-back or marker check is fail-closed.
++        try:
++            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++                persisted_report_text = report_handle.read()
++            persisted_status = re.findall(
++                r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
++                persisted_report_text,
++            )
++            if len(persisted_status) != 1:
++                raise ValueError("gespeicherter Fachstatusmarker fehlt oder ist nicht eindeutig")
++            if persisted_status[0] != fachlich_final:
++                raise ValueError("gespeicherter Fachstatusmarker weicht vom berechneten Status ab")
++            if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
++                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"))
++                if readback_findings:
++                    fachlich_final = "NICHT_FINAL"
++                    finality_findings.extend(
++                        "Read-back Fünf-Abschnitt-Vertrag: " + finding
++                        for finding in readback_findings
++                    )
++                    persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
++                        persisted_report_text, fachlich_final
++                    )
++                    with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++                        report_handle.write(persisted_report_text)
++        except Exception as readback_exc:
++            fachlich_final = "NICHT_FINAL"
++            finality_findings.append(
++                "Read-back-Prüfung des gespeicherten Berichts fehlgeschlagen: "
++                f"{type(readback_exc).__name__}: {readback_exc}"
++            )
++            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++                persisted_report_text = report_handle.read()
++            persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
++                persisted_report_text, fachlich_final
++            )
++            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++                report_handle.write(persisted_report_text)
++        # Final read after any last fail-closed status rewrite. The content
++        # contract is checked against this exact persisted representation too.
++        with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++            persisted_report_text = report_handle.read()
++        final_marker = re.findall(
++            r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
++            persisted_report_text,
++        )
++        if len(final_marker) != 1 or final_marker[0] != fachlich_final:
++            fachlich_final = "NICHT_FINAL"
++            finality_findings.append(
++                "Finaler Read-back: gespeicherter Fachstatusmarker ist nicht eindeutig/konsistent"
++            )
++            persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
++                persisted_report_text, fachlich_final
++            )
++            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++                report_handle.write(persisted_report_text)
++            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++                persisted_report_text = report_handle.read()
++        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
++            final_saved_contract_findings = validate_trading_radar_five_part_report(
++                persisted_report_text, annex=globals().get("_annex_result")
++            )
++            if final_saved_contract_findings:
++                fachlich_final = "NICHT_FINAL"
++                finality_findings.extend(
++                    "Letzte gespeicherte Vertragsprüfung: " + finding
++                    for finding in final_saved_contract_findings
++                )
++                persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
++                    persisted_report_text, fachlich_final
++                )
++                with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
++                    report_handle.write(persisted_report_text)
++                with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
++                    persisted_report_text = report_handle.read()
++        report_text = persisted_report_text
++        _TRADING_RADAR_FINALITY_FINDINGS = list(dict.fromkeys(finality_findings))
+         print(f"TRADING_RADAR_FINALITY_FINDINGS_COUNT={len(finality_findings)}")
+         for finding in finality_findings:
+             safe_finding = re.sub(r"[\r\n]+", " ", str(finding)).strip()
+diff --git a/chatgpt_fallback_paket.py b/chatgpt_fallback_paket.py
+index 6727a5b..056b43e 100644
+--- a/chatgpt_fallback_paket.py
++++ b/chatgpt_fallback_paket.py
+@@ -29,7 +29,6 @@ DATA_PATTERNS = [
+     "Offene Positionen+Check.csv", "Offene Positionen+Check.xlsx",
+     "Offene_Positionen.csv", "Offene_Positionen(*).csv", "Offene_Positionen.xlsx",
+     "Geschlossene Positionen_Tab2.csv",
+-    "NICHT_HANDELBAR_168*.csv", "NICHT_HANDELBAR_168*.json",
+     "Trendwende_Setups(*).csv", "Trendwende_Briefing(*).txt",
+     "Short_Setups(*).csv", "Short_Briefing(*).txt",
+     "Einzel_Check_Aufstiege(*).txt", "Einzel_Check_A_Meldungen(*).txt",
+@@ -243,16 +242,11 @@ PRÜFEN, AUF TRIGGER WARTEN, EREIGNIS ABWARTEN und NICHT HANDELBAR. Watchlist
+ klar von bestätigten Setups trennen. Jeder Kandidat benötigt Identität, Quelle,
+ Status/Begründung, Trigger und Gegenargument. Einstieg, Stop, TP1, TP2 und CRV
+ nur übernehmen, wenn sie aus den Originalquellen belegt oder nach unveränderter
+-bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Die 168 NICHT-HANDELBAR-Datensätze des
+-Hebeltrader-Bereichs sind Nicht-A-Kandidaten und keine fehlenden A-Kandidaten.
+-Wenn sie im aktuellen Tagesbericht unter NICHT HANDELBAR einzeln mit Asset/Ticker,
+-Setup-ID, Quelle, Quellzeile und Statusgruppe ausgewiesen sind, müssen genau diese
+-168 Datensätze unverändert als aktuelle Berichtsevidenz in die technische Anlage
+-übernommen werden. Sie dürfen nicht allein wegen ihrer Statusgruppe das
+-Vollständigkeits-Gate sperren und dürfen niemals zu handelbaren Kandidaten
+-hochgestuft werden. Nicht aus älteren Berichten rekonstruieren. Nur wenn der
+-aktuelle Bericht diese 168 eindeutig identifizierbaren Datensätze nicht vollständig
+-enthält, die konkrete Vollständigkeitslücke benennen.
++bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Nicht handelbare oder verworfene Kandidaten
++dürfen sichtbar bleiben und müssen klar von aktiven Handelschancen getrennt
++werden. Ihre Statusgruppe darf sie niemals zu handelbaren Kandidaten hochstufen.
++Es gibt keine historische feste Sollanzahl und keinen gesonderten historischen
++Vollständigkeitsnachweis im Bericht oder in der technischen Anlage.
+ 
+ INHALTLICHE PFLICHTEN AUS DER UNVERÄNDERTEN MASTER-SPEZIFIKATION
+ Die folgenden bisherigen Master-Bausteine bleiben inhaltlich erhalten, sind
+diff --git a/tests/test_m07_production_parser_boundary.py b/tests/test_m07_production_parser_boundary.py
+index bb50554..5ef20e4 100644
+--- a/tests/test_m07_production_parser_boundary.py
++++ b/tests/test_m07_production_parser_boundary.py
+@@ -33,6 +33,7 @@ def _install_import_stubs():
+                     "normalize_event_section",
+                     "report_explicitly_declares_no_technical_candidates",
+                     "report_has_explicit_empty_candidate_groups",
++                    "get_candidate_section_body",
+                     "validate_ohlcv_audit",
+                 )
+             },
+diff --git a/tests/test_trading_radar_five_part.py b/tests/test_trading_radar_five_part.py
+index 3db3561..26d9609 100644
+--- a/tests/test_trading_radar_five_part.py
++++ b/tests/test_trading_radar_five_part.py
+@@ -15,10 +15,10 @@ def _write_csv(path: Path, headers, rows):
+     return path
+ 
+ 
+-def _legacy_report(nontradable_count=168):
++def _legacy_report(nontradable_count=2):
+     nontradable_rows = "\n".join(
+         f"- Asset/Ticker: Test Asset T{i:03d} (T{i:03d}) | Setup-ID: SETUP-{i:03d} | "
+-        f"Quelle: Hebeltrader_Analyse_Daten(2026-12-17).json | Quellzeile: {i + 1}\n"
++        f"Quelle: aktuelle_Kandidatenquelle.csv | Quellzeile: {i + 1}\n"
+         "  - Statusgruppe: NICHT HANDELBAR"
+         for i in range(nontradable_count)
+     )
+@@ -110,8 +110,8 @@ def test_annex_manifest_hashes_counts_and_original_sources(tmp_path):
+     assert result["manifest"]["record_counts"]["open_positions"] == 2
+     assert result["manifest"]["record_counts"]["closed_positions_full_history"] == 2
+     assert result["manifest"]["record_counts"]["closed_positions_main_report_10_trading_days"] == 0
+-    assert result["manifest"]["record_counts"]["historical_nontradable_present"] == 168
+-    assert result["manifest"]["historical_nontradable_source"]["source_type"] == "current_report_section_5"
++    assert "historical_nontradable_present" not in result["manifest"]["record_counts"]
++    assert "historical_nontradable_source" not in result["manifest"]
+     assert five.validate_technical_annex(Path(result["path"]), result["sha256"]) == []
+     with zipfile.ZipFile(result["path"]) as archive:
+         original_json = next(n for n in archive.namelist() if n.startswith("original_sources/Trade_Story_Universum"))
+@@ -170,47 +170,34 @@ def test_five_part_render_keeps_only_five_main_sections_and_position_subset(tmp_
+     assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in rendered
+     assert "Geschlossene Positionen – letzte 10 tatsächliche Handelstage" in rendered
+     assert "Datei: " + Path(annex["path"]).name in rendered
+-    assert "168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): 168/168" in rendered
++    assert "168 NICHT-HANDELBAR-Datensätze" not in rendered
++    assert five.validate_five_part_contract(rendered, annex=annex) == []
++    from trading_radar_report_gate import validate_five_part_report
++    assert validate_five_part_report(rendered, annex=annex) == []
++    tampered = rendered.replace(
++        "OFFEN #1 | Ticker=ABC.DE",
++        "OFFEN #1 | Ticker=WRONG",
++        1,
++    )
++    findings = five.validate_five_part_contract(tampered, annex=annex)
++    assert any("offene Positionszeilen weichen" in item for item in findings)
+ 
+ 
+-def test_current_report_168_nontradable_records_satisfy_completeness_without_sidecar(tmp_path):
++def test_nontradable_candidate_count_is_not_a_historical_annex_completeness_gate(tmp_path):
+     inputs, closed_csv = _sources(tmp_path)
+-    report = _legacy_report(nontradable_count=168)
++    report = _legacy_report(nontradable_count=2)
+     annex = five.build_technical_annex(
+         report_text=report, input_files=inputs, output_dir=tmp_path,
+         report_date=dt.date(2026, 12, 17), run_id="12345",
+         commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+     )
+     assert annex["manifest"]["completeness_status"] == "COMPLETE"
+-    assert annex["manifest"]["record_counts"]["historical_nontradable_present"] == 168
++    assert "historical_nontradable_source" not in annex["manifest"]
++    assert "historical_nontradable_expected" not in annex["manifest"]["record_counts"]
+     assert five.validate_technical_annex(Path(annex["path"]), annex["sha256"]) == []
+     with zipfile.ZipFile(annex["path"]) as archive:
+-        block = archive.read(
+-            "evidence/nontradable_candidates_from_current_report_section_5.txt"
+-        ).decode("utf-8")
+-    assert block.count("Statusgruppe: NICHT HANDELBAR") == 168
+-    assert "SETUP-167" in block
+-
+-
+-def test_report_evidence_rejects_duplicate_setup_ids():
+-    block = five._extract_nontradable_report_block(_legacy_report())
+-    block = block.replace("SETUP-001", "SETUP-000", 1)
+-    count, valid = five._nontradable_report_block_valid(block)
+-    assert count == 168
+-    assert valid is False
+-
+-
+-def test_incomplete_current_report_nontradable_group_still_fails_closed(tmp_path):
+-    inputs, closed_csv = _sources(tmp_path)
+-    annex = five.build_technical_annex(
+-        report_text=_legacy_report(nontradable_count=167), input_files=inputs, output_dir=tmp_path,
+-        report_date=dt.date(2026, 12, 17), run_id="12345",
+-        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
+-    )
+-    findings = five.validate_technical_annex(Path(annex["path"]), annex["sha256"])
+-    assert annex["manifest"]["completeness_status"] == "INCOMPLETE"
+-    assert any("168 historische" in item for item in findings)
+-    assert any("NICHT-HANDELBAR" in item for item in findings)
++        assert not any("nontradable_candidates_from_current_report_section_5" in name
++                       for name in archive.namelist())
+ 
+ 
+ def test_closed_selection_is_strict_subset_of_full_history(tmp_path):
+@@ -253,7 +240,15 @@ def test_drive_upload_helper_requires_matching_annex_hash_and_complete_manifest(
+ def test_public_report_gate_accepts_exact_five_part_structure():
+     from trading_radar_report_gate import validate_five_part_report
+     body = "\n\n".join(
+-        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
++        f"{index}. {name}\n" + (
++            (
++                "Portfolio-Auswirkung: Positionen werden nachgelagert bewertet.\n"
++                "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
++                "Datensätze: 0\n"
++                "Geschlossene Positionen – letzte 10 tatsächliche Handelstage\n"
++                "Datensätze: 0\nTECHNISCHE ANLAGE\nDatei: annex.zip\nSHA-256: " + "a" * 64
++            ) if index == 5 else f"Beleggebundener Inhalt für Abschnitt {index}."
++        )
+         for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
+     )
+     report = body.replace(
+diff --git a/tests/test_trading_radar_m06_group_parser.py b/tests/test_trading_radar_m06_group_parser.py
+new file mode 100644
+index 0000000..a15f4c6
+--- /dev/null
++++ b/tests/test_trading_radar_m06_group_parser.py
+@@ -0,0 +1,45 @@
++from trading_radar_report_gate import _m06_find_candidate_group_headings
++
++
++def test_m06_ignores_watchlist_mentions_in_prose_and_matches_explicit_heading():
++    section = """Sektor-Abgleich: 0 Watchlist-/Trigger-Kandidaten.
++WATCHLIST: 0 Watchlist-Einträge – Begründung: keine Quelle liefert einen überprüfbaren Trigger.
++VERWORFENE KANDIDATEN: keine verworfenen Kandidaten – Begründung: keine Datensätze.
++"""
++    matches = _m06_find_candidate_group_headings(section)
++
++    assert [label for label, _ in matches] == ["Watchlist", "verworfene Kandidaten"]
++    assert matches[0][1].group(0).strip() == "WATCHLIST:"
++
++
++def test_m06_does_not_treat_unheaded_prose_as_a_watchlist_group():
++    section = "0 Watchlist-/Trigger-Kandidaten; keine bestätigten Setups."
++    assert _m06_find_candidate_group_headings(section) == []
++
++
++def test_m06_recognizes_all_three_explicit_candidate_group_headings():
++    section = """BESTÄTIGTE SETUPS: keine bestätigten Setups – Begründung: keine technische Bestätigung.
++WATCHLIST: 0 Watchlist-Einträge – Begründung: kein überprüfbarer Trigger.
++VERWORFENE KANDIDATEN: keine verworfenen Kandidaten – Begründung: keine Datensätze.
++"""
++    matches = _m06_find_candidate_group_headings(section)
++    assert [label for label, _ in matches] == [
++        "bestätigte Setups", "Watchlist", "verworfene Kandidaten"
++    ]
++
++
++def test_m06_ignores_group_headings_inside_fenced_examples():
++    section = """```text
++WATCHLIST: Fake watchlist
++BESTÄTIGTE SETUPS: Fake confirmed
++VERWORFENE KANDIDATEN: Fake rejected
++```
++Sektor-Abgleich: keine echten Gruppen.
++"""
++    assert _m06_find_candidate_group_headings(section) == []
++
++
++def test_m06_returns_duplicate_explicit_group_headings_for_rejection():
++    section = "WATCHLIST: keine Einträge.\nWATCHLIST: zweiter Block.\n"
++    matches = _m06_find_candidate_group_headings(section)
++    assert [label for label, _ in matches] == ["Watchlist", "Watchlist"]
+diff --git a/tests/test_trading_radar_market_first.py b/tests/test_trading_radar_market_first.py
+index c87246e..f1eb4d0 100644
+--- a/tests/test_trading_radar_market_first.py
++++ b/tests/test_trading_radar_market_first.py
+@@ -4159,3 +4159,119 @@ def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success
+     assert calls == [tuple(symbols)]
+     assert "VIX:" in result and "29.60" in result
+     assert "DXY: 105.96" in result
++
++
++def _five_part_market_first_report(candidate_group="NICHT HANDELBAR", trigger_value="NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)"):
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    return f"""1. Gesamtmarkt und Marktregime
++MAKROPHASE
++Status: NICHT EINDEUTIG
++Phase:
++Sonderzustand: KEINER
++Übergang nach:
++Kurzbegründung: Die verfügbaren Indikatoren liefern keine eindeutige Phasenzuordnung.
++Stützende Evidenz: ISM Manufacturing PMI bei 52,0; Realzins bei 2,0 Prozent.
++Gegenbelege: Uneinheitliche Marktbreite und erhöhte Zinsen.
++Datenlücken und Revisionen: Einzelne Datenreihen weisen unterschiedliche Stichtage auf.
++Makro-Gate: FREIGEGEBEN
++Indizes und Marktbreite: S&P 500 1M +1,0%; Marktbreite 5/11.
++Zinsen und Renditen: 10Y TIPS Realzins 2,0 Prozent.
++Dollar, Liquidität und Volatilität: VIX 20,0; DXY 105,0; M2 23.000.
++Marktregime: Restriktiv-substanzorientiertes Umfeld mit selektiver Kapitalrotation.
++[[TRADING_RADAR_EVENTS_BEGIN]]
++Keine relevanten Ereignisse im geprüften Zeitraum.
++[[TRADING_RADAR_EVENTS_END]]
++
++2. Relative Stärke und Kapitalrotation
++Relative-Stärke-Matrix: Industrie und Gesundheit zeigen relative Stärke; Technologie bleibt zurück.
++
++3. Thesen, Szenarien und Vorschau
++Thesis ID: test_thesis
++Status: BESTÄTIGT
++Gegenbelege: Uneinheitliche Marktbreite und erhöhte Realzinsen.
++Alternative: Konjunkturelle Abschwächung bei anhaltend restriktiven Finanzierungsbedingungen.
++Bestätigungstrigger: PMI bleibt über 50 Punkten.
++Invalidierungstrigger: PMI fällt unter 50 Punkte.
++```TRADING_RADAR_THESEN_JSON
++{{"data_cutoff":"2026-12-18T05:00:00+00:00","theses":[{{"thesis_id":"test_thesis","version":1,"updated_at":"2026-12-18T05:00:00+00:00","data_cutoff":"2026-12-18T05:00:00+00:00","thesis":"Testthese","horizon":"Mittel- bis langfristig","alternative":"Konjunkturelle Abschwächung","evidence":["PMI über 50"],"counter_evidence":["Uneinheitliche Marktbreite"],"confidence":"mittel","confirm_triggers":["PMI bleibt über 50"],"invalidate_triggers":["PMI fällt unter 50"],"event_dependencies":[],"asset_classes":["Aktien"],"candidates":["TEST"],"status":"BESTÄTIGT","replaced_by":null}}]}}
++```
++
++4. Technische Kandidaten und Trading
++JETZT TECHNISCH PRÜFEN: keine Kandidaten
++AUF TRIGGER WARTEN: keine Kandidaten
++EREIGNIS ABWARTEN: keine Kandidaten
++{candidate_group}:
++- Asset/Ticker: Test Corp (TEST) | Setup-ID: TEST-001 | Quelle: Hebeltrader_Analyse_Daten(2026-12-18).json | Quellzeile: 10
++  - Trigger: {trigger_value}
++  - Gegenargument: Kein vollständiger, quellenbelegter Handelsplan vorhanden.
++  - Regel-/Datenstatus: NICHT HANDELBAR – Level und CRV nicht vollständig verifiziert.
++  - Statusgruppe: {candidate_group}
++
++5. Portfolio-Auswirkung
++Portfolio wird nachgelagert bewertet; das Marktuniversum bleibt davon unabhängig.
++"""
++
++
++def test_market_first_audit_accepts_public_five_part_report_and_nontradable_missing_trigger():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report()
++    assert audit_market_first_content(report) == []
++
++
++def test_market_first_audit_still_requires_trigger_for_actionable_candidates():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report(
++        candidate_group="AUF TRIGGER WARTEN",
++        trigger_value="NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)",
++    )
++    findings = audit_market_first_content(report)
++    assert any("Pflichtfeld 'Trigger'" in item for item in findings)
++
++
++def test_market_first_audit_requires_explicit_trigger_field_even_for_nontradable_candidates():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report().replace(
++        "  - Trigger: NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)\n", ""
++    )
++    findings = audit_market_first_content(report)
++    assert any("Trigger muss konkret" in item for item in findings)
++
++
++def test_market_first_audit_rejects_empty_trigger_label_for_nontradable_candidate():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report().replace(
++        "  - Trigger: NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)\n",
++        "  - Trigger:\n",
++    )
++    findings = audit_market_first_content(report)
++    assert any("Trigger muss konkret" in item for item in findings)
++
++
++def test_market_first_audit_rejects_ambiguous_trigger_placeholder_for_nontradable_candidate():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report().replace(
++        "NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)",
++        "TBD",
++    )
++    findings = audit_market_first_content(report)
++    assert any("Trigger muss konkret" in item for item in findings)
++
++
++def test_market_first_audit_does_not_accept_required_market_fields_only_inside_fenced_code():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _five_part_market_first_report()
++    original = "Indizes und Marktbreite: S&P 500 1M +1,0%; Marktbreite 5/11."
++    assert original in report
++    report = report.replace(
++        original,
++        "```text\n" + original + "\n```",
++    )
++    findings = audit_market_first_content(report)
++    assert any("Indizes/Marktbreite" in item for item in findings)
+diff --git a/tests/test_trading_radar_ohlcv_five_part_mapping.py b/tests/test_trading_radar_ohlcv_five_part_mapping.py
+new file mode 100644
+index 0000000..a45ddd1
+--- /dev/null
++++ b/tests/test_trading_radar_ohlcv_five_part_mapping.py
+@@ -0,0 +1,172 @@
++import ast
++import re
++from pathlib import Path
++
++from trading_radar_market_first import (
++    downgrade_ohlcv_affected_candidates,
++    report_explicitly_declares_no_technical_candidates,
++    report_has_explicit_empty_candidate_groups,
++    get_candidate_section_body,
++    validate_ohlcv_audit,
++)
++from trading_radar_five_part import _mask_fenced_code
++
++
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / "Trading_Radar_Alleinauswertung.py"
++TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
++NODE = next(
++    node for node in TREE.body
++    if isinstance(node, ast.FunctionDef)
++    and node.name == "_trading_radar_kandidaten_aus_abschnitt5"
++)
++NAMESPACE = {
++    "re": re,
++    "get_candidate_section_body": get_candidate_section_body,
++    "_trading_radar_mask_markdown_code": _mask_fenced_code,
++}
++exec(compile(ast.Module(body=[NODE], type_ignores=[]), str(SOURCE), "exec"), NAMESPACE)
++extract_candidate_tickers = NAMESPACE["_trading_radar_kandidaten_aus_abschnitt5"]
++
++
++def _report(candidate_group="NICHT HANDELBAR", status_group="NICHT HANDELBAR"):
++    if candidate_group == "NICHT HANDELBAR":
++        candidate = f"""NICHT HANDELBAR:
++- Asset/Ticker: Test Corp (TEST) | Setup-ID: TEST-001 | Quelle: source.json | Quellzeile: 10
++  - Richtung: LONG
++  - Trigger: NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)
++  - Regel-/Datenstatus: Status aus Quelle: NICHT AUSGELESEN; keine Handelsfreigabe.
++  - Statusgruppe: {status_group}
++"""
++    else:
++        candidate = f"""{candidate_group}:
++- Asset/Ticker: Test Corp (TEST) | Setup-ID: TEST-001 | Quelle: source.json | Quellzeile: 10
++  - Richtung: LONG
++  - Trigger: Ausbruch über den quellenbelegten Widerstand.
++  - Regel-/Datenstatus: FREIGEGEBEN
++  - Statusgruppe: {status_group}
++NICHT HANDELBAR: Keine Kandidaten
++"""
++    return f"""1. Gesamtmarkt und Marktregime
++Marktregime: Testmarkt.
++
++2. Relative Stärke und Kapitalrotation
++Relative-Stärke-Matrix: Test.
++
++3. Thesen, Szenarien und Vorschau
++Thesenregister geprüft.
++
++4. Technische Kandidaten und Trading
++JETZT TECHNISCH PRÜFEN: Keine Kandidaten
++AUF TRIGGER WARTEN: Keine Kandidaten
++EREIGNIS ABWARTEN: Keine Kandidaten
++{candidate}
++5. Portfolio-Auswirkung
++Portfolio nachgelagert.
++"""
++
++
++def test_candidate_extractor_uses_public_section_four_and_excludes_nontradable_records():
++    report = _report()
++    assert get_candidate_section_body(report)
++    assert extract_candidate_tickers(report) == []
++
++
++def test_candidate_extractor_maps_active_candidate_from_public_section_four():
++    report = _report(candidate_group="AUF TRIGGER WARTEN", status_group="AUF TRIGGER WARTEN")
++    assert extract_candidate_tickers(report) == ["TEST"]
++
++
++def test_zero_active_candidates_can_coexist_with_classified_nontradable_records():
++    report = _report()
++    assert report_explicitly_declares_no_technical_candidates(report)
++    assert report_has_explicit_empty_candidate_groups(report)
++
++
++def test_zero_active_candidates_fails_if_an_actionable_group_contains_a_candidate():
++    report = _report(candidate_group="JETZT TECHNISCH PRÜFEN", status_group="JETZT TECHNISCH PRÜFEN")
++    assert not report_explicitly_declares_no_technical_candidates(report)
++    assert not report_has_explicit_empty_candidate_groups(report)
++
++
++def test_ohlcv_downgrade_updates_affected_candidate_in_public_section_four():
++    report = _report(candidate_group="AUF TRIGGER WARTEN", status_group="AUF TRIGGER WARTEN")
++    updated = downgrade_ohlcv_affected_candidates(
++        report,
++        {"stale_tickers": ["TEST"], "missing_tickers": [], "recent_invalid_ohlcv_tickers": []},
++    )
++    assert "Regel-/Datenstatus: NICHT HANDELBAR" in updated
++    assert "OHLCV-Datenhinweis: OHLCV für TEST" in updated
++
++
++def test_rejected_candidates_are_nonactionable_and_do_not_break_zero_active_mapping():
++    report = _report()
++    rejected = """- Asset/Ticker: Rejected Corp (REJ) | Setup-ID: REJ-001 | Quelle: source.json | Quellzeile: 11
++  - Trigger: NICHT VERFÜGBAR (verworfen)
++  - Regel-/Datenstatus: VERWERFEN / INVALIDIERT
++  - Statusgruppe: VERWERFEN / INVALIDIERT
++"""
++    report = report.replace("5. Portfolio-Auswirkung", rejected + "\n5. Portfolio-Auswirkung")
++    assert extract_candidate_tickers(report) == []
++    assert report_explicitly_declares_no_technical_candidates(report)
++    assert report_has_explicit_empty_candidate_groups(report)
++
++
++def test_explicit_no_active_candidates_does_not_create_false_ohlcv_mapping_blocker():
++    audit = {
++        "status": "gaps",
++        "universe_count": 892,
++        "covered_count": 892,
++        "affected_candidates": [],
++        "candidate_tickers_checked": [],
++        "unmapped_candidate_tickers": [],
++        "candidate_mapping_complete": False,
++    }
++    assert validate_ohlcv_audit(audit, explicit_no_candidates=True) == []
++    assert validate_ohlcv_audit(audit, explicit_no_candidates=False)
++
++
++def test_candidate_extractor_ignores_fenced_example_candidate_rows():
++    report = _report(candidate_group="AUF TRIGGER WARTEN", status_group="AUF TRIGGER WARTEN")
++    report = report.replace(
++        "- Asset/Ticker: Test Corp (TEST)",
++        "```text\n- Asset/Ticker: Example Corp (FAKE) | Setup-ID: FAKE-1\n```\n- Asset/Ticker: Test Corp (TEST)",
++    )
++    assert extract_candidate_tickers(report) == ["TEST"]
++
++
++def test_ohlcv_downgrade_does_not_modify_candidate_examples_inside_fences():
++    report = _report(candidate_group="AUF TRIGGER WARTEN", status_group="AUF TRIGGER WARTEN")
++    report = report.replace(
++        "AUF TRIGGER WARTEN:\n",
++        "AUF TRIGGER WARTEN:\n```text\n- Asset/Ticker: Example Corp (FAKE)\n```\n",
++    )
++    updated = downgrade_ohlcv_affected_candidates(
++        report,
++        {"stale_tickers": ["FAKE"], "missing_tickers": [], "recent_invalid_ohlcv_tickers": []},
++    )
++    assert updated == report
++
++
++def test_nontradable_group_parser_ignores_fake_candidate_inside_fenced_code():
++    report = _report()
++    report = report.replace(
++        "NICHT HANDELBAR:\n",
++        "NICHT HANDELBAR:\n```text\n"
++        "- Asset/Ticker: Fake Corp (FAKE) | Setup-ID: FAKE-1\n"
++        "  - Statusgruppe: NICHT HANDELBAR\n```\n",
++    )
++    assert report_explicitly_declares_no_technical_candidates(report)
++    assert report_has_explicit_empty_candidate_groups(report)
++
++
++def test_candidate_extractor_ignores_indented_structural_code_example():
++    report = _report(candidate_group="AUF TRIGGER WARTEN", status_group="AUF TRIGGER WARTEN")
++    report = report.replace(
++        "AUF TRIGGER WARTEN:\n",
++        "AUF TRIGGER WARTEN:\n"
++        "    - Asset/Ticker: Fake Corp (FAKE) | Setup-ID: FAKE-1\n"
++        "    - Statusgruppe: AUF TRIGGER WARTEN\n",
++    )
++    assert extract_candidate_tickers(report) == ["TEST"]
+diff --git a/tests/test_trading_radar_positions_xlsx_export.py b/tests/test_trading_radar_positions_xlsx_export.py
+new file mode 100644
+index 0000000..86e1a1e
+--- /dev/null
++++ b/tests/test_trading_radar_positions_xlsx_export.py
+@@ -0,0 +1,198 @@
++import ast
++import os
++from pathlib import Path
++
++import openpyxl
++import pytest
++
++from trading_radar_five_part import (
++    _xlsx_master_position_rows_from_bytes,
++    _xlsx_position_rows_from_bytes,
++)
++
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / "Trading_Radar_Alleinauswertung.py"
++TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
++NODES = [
++    node for node in TREE.body
++    if isinstance(node, ast.FunctionDef)
++    and node.name in {
++        "_trading_radar_xlsx_download_tmp_path",
++        "_trading_radar_export_google_sheet_xlsx",
++    }
++]
++NAMESPACE = {"os": os}
++exec(compile(ast.Module(body=NODES, type_ignores=[]), str(SOURCE), "exec"), NAMESPACE)
++xlsx_download_tmp_path = NAMESPACE["_trading_radar_xlsx_download_tmp_path"]
++export_google_sheet_xlsx = NAMESPACE["_trading_radar_export_google_sheet_xlsx"]
++
++
++class _FakeRequest:
++    def __init__(self, payload):
++        self.payload = payload
++
++    def execute(self):
++        return self.payload
++
++
++class _FakeFiles:
++    def __init__(self, payload):
++        self.payload = payload
++        self.last_args = None
++
++    def export_media(self, **kwargs):
++        self.last_args = kwargs
++        return _FakeRequest(self.payload)
++
++
++class _FakeService:
++    def __init__(self, payload):
++        self._files = _FakeFiles(payload)
++
++    def files(self):
++        return self._files
++
++
++def _xlsx_bytes(tabs):
++    from io import BytesIO
++
++    workbook = openpyxl.Workbook()
++    first = True
++    for name, headers in tabs:
++        if first:
++            sheet = workbook.active
++            sheet.title = name
++            first = False
++        else:
++            sheet = workbook.create_sheet(name)
++        sheet.append(headers)
++        sheet.append(["TEST", "Test Corp"])
++    buffer = BytesIO()
++    workbook.save(buffer)
++    workbook.close()
++    return buffer.getvalue()
++
++
++def test_download_temp_path_retains_xlsx_extension_for_openpyxl(tmp_path):
++    destination = tmp_path / "Offene Positionen+Check.xlsx"
++    temporary = Path(xlsx_download_tmp_path(str(destination)))
++
++    assert temporary.name == "Offene Positionen+Check.download.tmp.xlsx"
++    assert temporary.suffix == ".xlsx"
++
++    workbook = openpyxl.Workbook()
++    sheet = workbook.active
++    sheet.title = "Offene Positionen+Check"
++    sheet.append(["Ticker", "Name"])
++    sheet.append(["TEST", "Test Corp"])
++    workbook.save(temporary)
++    workbook.close()
++
++    reopened = openpyxl.load_workbook(temporary, read_only=True, data_only=True)
++    try:
++        assert reopened.sheetnames == ["Offene Positionen+Check"]
++        assert list(reopened["Offene Positionen+Check"].values)[1] == ("TEST", "Test Corp")
++    finally:
++        reopened.close()
++
++
++def test_download_temp_path_rejects_non_xlsx_destination():
++    with pytest.raises(ValueError, match=r"auf \.xlsx enden"):
++        xlsx_download_tmp_path("Offene Positionen+Check.csv")
++
++
++def test_master_export_validates_both_original_tabs_and_publishes_atomically(tmp_path):
++    payload = _xlsx_bytes([
++        ("Offene Positionen+Check", ["Ticker", "Name"]),
++        ("Geschlossene Positionen", ["Ticker", "Name"]),
++    ])
++    service = _FakeService(payload)
++    destination = tmp_path / "Offene Positionen+Check.xlsx"
++
++    result = export_google_sheet_xlsx(
++        service,
++        "master-id",
++        str(destination),
++        required_tabs=("Offene Positionen+Check", "Geschlossene Positionen"),
++    )
++
++    assert result == str(destination)
++    assert destination.exists()
++    assert service.files().last_args["fileId"] == "master-id"
++    assert service.files().last_args["mimeType"] == (
++        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
++    )
++    workbook = openpyxl.load_workbook(destination, read_only=True, data_only=True)
++    try:
++        assert set(workbook.sheetnames) == {
++            "Offene Positionen+Check", "Geschlossene Positionen"
++        }
++    finally:
++        workbook.close()
++    assert not (tmp_path / "Offene Positionen+Check.download.tmp.xlsx").exists()
++    parsed = _xlsx_master_position_rows_from_bytes(destination.read_bytes())
++    assert len(parsed["open_positions"]) == 1
++    assert len(parsed["closed_positions"]) == 1
++
++
++def test_secondary_export_requires_exact_named_tab_and_validates_ticker_header(tmp_path):
++    payload = _xlsx_bytes([("Offene_Positionen", ["Ticker", "Name"])])
++    service = _FakeService(payload)
++    destination = tmp_path / "Offene_Positionen.xlsx"
++
++    export_google_sheet_xlsx(
++        service,
++        "secondary-id",
++        str(destination),
++        required_sheet="Offene_Positionen",
++    )
++
++    assert destination.exists()
++    workbook = openpyxl.load_workbook(destination, read_only=True, data_only=True)
++    try:
++        assert workbook.sheetnames == ["Offene_Positionen"]
++    finally:
++        workbook.close()
++    parsed = _xlsx_position_rows_from_bytes(destination.read_bytes())
++    assert len(parsed) == 1
++    assert parsed[0]["Ticker"] == "TEST"
++
++
++def test_master_export_fails_closed_when_required_tab_is_missing(tmp_path):
++    payload = _xlsx_bytes([("Offene Positionen+Check", ["Ticker", "Name"])])
++    service = _FakeService(payload)
++    destination = tmp_path / "Offene Positionen+Check.xlsx"
++
++    with pytest.raises(RuntimeError, match="nicht alle erforderlichen Tabs"):
++        export_google_sheet_xlsx(
++            service,
++            "master-id",
++            str(destination),
++            required_tabs=("Offene Positionen+Check", "Geschlossene Positionen"),
++        )
++
++    assert not destination.exists()
++
++
++def test_secondary_export_fails_closed_when_named_tab_is_missing_even_if_first_tab_has_ticker(tmp_path):
++    payload = _xlsx_bytes([("Unrelated", ["Ticker", "Name"])])
++    service = _FakeService(payload)
++    destination = tmp_path / "Offene_Positionen.xlsx"
++
++    with pytest.raises(RuntimeError, match="erforderlichen Tabellenreiter 'Offene_Positionen' nicht"):
++        export_google_sheet_xlsx(
++            service,
++            "secondary-id",
++            str(destination),
++            required_sheet="Offene_Positionen",
++        )
++
++    assert not destination.exists()
++    assert not (tmp_path / "Offene_Positionen.download.tmp.xlsx").exists()
++
++
++def test_secondary_position_parser_rejects_unrelated_first_sheet():
++    payload = _xlsx_bytes([("Unrelated", ["Ticker", "Name"])])
++    with pytest.raises(ValueError, match="Erforderlicher Tabellenreiter fehlt: Offene_Positionen"):
++        _xlsx_position_rows_from_bytes(payload)
+diff --git a/tests/test_trading_radar_public_five_section_contract.py b/tests/test_trading_radar_public_five_section_contract.py
+new file mode 100644
+index 0000000..c8b00bb
+--- /dev/null
++++ b/tests/test_trading_radar_public_five_section_contract.py
+@@ -0,0 +1,303 @@
++import re
++
++import trading_radar_five_part as five
++
++
++def _report(section5=None):
++    bodies = {
++        1: "Marktregime: neutral.\n[[TRADING_RADAR_EVENTS_BEGIN]]\nKeine relevanten Ereignisse.\n[[TRADING_RADAR_EVENTS_END]]",
++        2: "Relative-Stärke-Matrix: Sektor A stärker als SPY.",
++        3: "Thesenregister geprüft.\n```TRADING_RADAR_THESEN_JSON\n{\"data_cutoff\":\"2026-12-18T05:00:00Z\",\"theses\":[]}\n```",
++        4: "Technische Kandidaten: keine Kandidaten.",
++        5: section5 or (
++            "Portfolio-Auswirkung: Positionen werden nachgelagert bewertet.\n"
++            "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
++            "Datensätze: 0\n"
++            "Geschlossene Positionen – letzte 10 tatsächliche Handelstage\n"
++            "Datensätze: 0\nTECHNISCHE ANLAGE\nDatei: annex.zip\nSHA-256: " + "a" * 64
++        ),
++    }
++    return "\n\n".join(
++        f"{index}. {title}\n\n{bodies[index]}"
++        for index, title in enumerate(five.FIVE_SECTION_NAMES, start=1)
++    ) + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
++
++
++def _portfolio_payload(open_count=2, closed_count=1):
++    lines = [
++        "Portfolio-Auswirkung: Positionen und Risiken werden nachgelagert bewertet.",
++        "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)",
++        f"Datensätze: {open_count}",
++    ]
++    lines.extend(f"OFFEN #{i} | Ticker=OPEN{i}" for i in range(1, open_count + 1))
++    lines.extend([
++        "Geschlossene Positionen – letzte 10 tatsächliche Handelstage",
++        f"Datensätze: {closed_count}",
++    ])
++    lines.extend(f"GESCHLOSSEN #{i} | Ticker=CLOSED{i}" for i in range(1, closed_count + 1))
++    lines.extend([
++        "TECHNISCHE ANLAGE",
++        "Datei: annex.zip",
++        "SHA-256: " + "a" * 64,
++    ])
++    return "\n".join(lines)
++
++
++def test_single_contract_maps_all_five_public_sections():
++    report = _report()
++    sections = five.extract_public_sections(report)
++    assert tuple(sections) == five.PUBLIC_SECTION_KEYS
++    assert all(sections[key] for key in five.PUBLIC_SECTION_KEYS)
++    assert five.validate_five_part_contract(report) == []
++
++
++def test_contract_rejects_an_additional_sixth_main_section():
++    report = _report() + "\n\n6. Zusätzlicher Hauptabschnitt\n\nUnzulässiger Inhalt.\n"
++    findings = five.validate_five_part_contract(report)
++    assert any("Zusätzliche nummerierte Hauptabschnitte" in item for item in findings)
++
++
++def test_contract_rejects_wrongly_named_numbered_section_even_when_five_required_sections_exist():
++    report = _report().replace(
++        "2. Relative Stärke und Kapitalrotation",
++        "2. Falscher zusätzlicher Kapitelname",
++    )
++    findings = five.validate_five_part_contract(report)
++    assert any("Zusätzliche nummerierte Hauptabschnitte" in item for item in findings)
++    assert any("Pflichtabschnitt 2" in item for item in findings)
++
++
++def test_numbered_delta_list_entries_are_not_misclassified_as_main_sections():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n1. [GEÄNDERT] Indexstand aktualisiert.\n"
++        "2. [UNVERÄNDERT] PMI unverändert.\n3. [NEU] Neuer Datenpunkt.",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_numbered_lines_inside_fenced_examples_are_not_main_sections():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n```text\n6. Beispielzeile innerhalb eines Codeblocks\n```",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_portfolio_section_requires_both_position_payloads_and_exact_row_counts():
++    good = _report(_portfolio_payload())
++    assert five.validate_five_part_portfolio_content(good) == []
++
++    missing_closed = _report(
++        "Portfolio-Auswirkung: Positionen werden bewertet.\n"
++        "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
++        "Datensätze: 0\nTECHNISCHE ANLAGE\nSHA-256: " + "a" * 64
++    )
++    assert any("offene und geschlossene Positionsblöcke" in item
++               for item in five.validate_five_part_portfolio_content(missing_closed))
++
++    missing_row = _report(_portfolio_payload().replace("OFFEN #2 | Ticker=OPEN2\n", ""))
++    assert any("offene Positionsdaten unvollständig" in item
++               for item in five.validate_five_part_portfolio_content(missing_row))
++
++
++def test_report_gate_uses_central_contract_and_checks_portfolio_chapter():
++    from trading_radar_report_gate import validate_five_part_report
++
++    assert validate_five_part_report(_report(_portfolio_payload())) == []
++    bad = _report("Keine Daten verfügbar.")
++    assert any("Abschnitt 5 enthält keine erkennbare Portfolio-Auswirkung" in item
++               for item in validate_five_part_report(bad))
++
++
++def test_market_first_audit_uses_central_five_section_mapping_and_portfolio_check():
++    from trading_radar_neuauswertung import audit_market_first_content
++
++    report = _report(_portfolio_payload())
++    findings = audit_market_first_content(report)
++    assert not any("Abschnitt 5" in item for item in findings)
++    assert "portfolio_auswirkung" in five.extract_public_sections(report)
++
++
++def test_production_final_readback_validation_is_after_all_post_save_audits():
++    source = open("Trading_Radar_Alleinauswertung.py", encoding="utf-8").read()
++    consistency = source.rfind("_trading_radar_apply_report_consistency_gate(")
++    final_contract = source.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))")
++    readback = source.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"))")
++    assert consistency < final_contract < readback
++    assert "Finales Market-First-Inhaltsaudit" in source
++    assert "annex=globals().get(\"_annex_result\")" in source
++    assert "Read-back-Prüfung des gespeicherten Berichts" in source
++
++
++def test_numbered_sentence_with_blank_line_is_not_misclassified_as_extra_chapter():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\\n2. Der zehnjährige Treasury-Zins lag bei 4,2 %.\\n\\n"
++        "Die Beobachtung gehört zur Markteinordnung.",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_canonical_looking_headings_inside_fenced_example_are_ignored():
++    example = "\\n".join(
++        f"{i}. {name}" for i, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
++    )
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\\n```text\\n" + example + "\\n```",
++    )
++    assert five.validate_five_part_structure(report) == []
++    sections = five.extract_public_sections(report)
++    assert len(sections) == 5
++    assert "```text" in sections["gesamtmarkt_marktregime"]
++
++
++def test_status_tagged_delta_item_followed_by_blank_line_is_not_a_chapter():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\\n3. [UNVERÄNDERT] Kern-CPI 340.7320\\n\\n"
++        "Stärkste Belege bleiben unverändert.",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++
++def test_contract_rejects_plain_additional_heading_without_blank_separator():
++    report = _report() + "\n6. Zusatzabschnitt\nInhalt folgt unmittelbar ohne Leerzeile.\n"
++    findings = five.validate_five_part_contract(report)
++    assert any("Zusätzliche nummerierte Hauptabschnitte" in item for item in findings)
++
++
++def test_contract_accepts_crlf_report_and_ignores_fenced_crlf_heading():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n```text\n6. Nur ein Beispiel\n```",
++    ).replace("\n", "\r\n")
++    assert len(five.public_section_matches(report)) == 5
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_legacy_intermediate_parser_also_accepts_crlf():
++    legacy = "\r\n\r\n".join(
++        f"{index}. {title}\r\n\r\nLegacy-Inhalt {index} mit ausreichender Länge."
++        for index, title in enumerate(five.LEGACY_SECTION_NAMES, start=1)
++    )
++    sections, _ = five._legacy_sections(legacy)
++    assert list(sections) == list(range(1, 9))
++
++
++def test_inline_top_level_numbered_list_item_without_blank_is_not_a_new_chapter():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n1. VIX liegt über seinem 20-Tage-Mittel.\n"
++        "Die Beobachtung wird im Markttext erläutert.",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_fenced_examples_do_not_count_as_legacy_headings_or_duplicate_contract_markers():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n~~~text\n"
++        "1. Trading-Radar\n"
++        "[[TRADING_RADAR_EVENTS_BEGIN]]\n"
++        "[[TRADING_RADAR_EVENTS_END]]\n"
++        "```TRADING_RADAR_THESEN_JSON\n{\"fake\": true}\n```\n"
++        "~~~",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_fenced_portfolio_examples_do_not_count_as_position_rows_or_payload_markers():
++    portfolio = _portfolio_payload(open_count=0, closed_count=0)
++    portfolio += (
++        "\n~~~text\n"
++        "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
++        "Datensätze: 1\nOFFEN #1 | Ticker=FAKE\n"
++        "Geschlossene Positionen – letzte 10 tatsächliche Handelstage\n"
++        "Datensätze: 1\nGESCHLOSSEN #1 | Ticker=FAKE\n"
++        "TECHNISCHE ANLAGE\nSHA-256: " + "b" * 64 + "\n"
++        "~~~"
++    )
++    assert five.validate_five_part_portfolio_content(_report(portfolio)) == []
++
++
++def test_contract_rejects_additional_noun_phrase_heading_with_terminal_period():
++    report = _report().replace(
++        "TRADING_RADAR_FACHLICH_FINAL=FINAL",
++        "2. Zusätzlicher Hauptabschnitt.\n\nUnzulässiger Zusatzinhalt.\nTRADING_RADAR_FACHLICH_FINAL=FINAL",
++    )
++    findings = five.validate_five_part_contract(report)
++    assert any("Zusätzliche nummerierte Hauptabschnitte" in item for item in findings)
++
++
++def test_contract_ignores_four_space_indented_markdown_code_headings_and_markers():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n"
++        "    6. Nur Codebeispiel\n"
++        "    [[TRADING_RADAR_EVENTS_BEGIN]]\n"
++        "    [[TRADING_RADAR_EVENTS_END]]",
++    )
++    assert five.validate_five_part_structure(report) == []
++
++
++def test_portfolio_contract_does_not_count_indented_code_payload_as_real_positions():
++    fake = _portfolio_payload(open_count=0, closed_count=0) + (
++        "\n    Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
++        "    Datensätze: 1\n    OFFEN #1 | Ticker=FAKE\n"
++        "    Geschlossene Positionen – letzte 10 tatsächliche Handelstage\n"
++        "    Datensätze: 1\n    GESCHLOSSEN #1 | Ticker=FAKE"
++    )
++    assert five.validate_five_part_portfolio_content(_report(fake)) == []
++
++
++def test_annex_metadata_must_be_inside_portfolio_section_not_other_sections_or_code(tmp_path):
++    annex_path = tmp_path / "annex.zip"
++    annex_path.write_bytes(b"placeholder")
++    manifest = {
++        "record_counts": {
++            "open_positions": 2,
++            "closed_positions_full_history": 3,
++            "trade_story_candidates": 4,
++            "raw_universe_csv_rows": 5,
++        },
++        "completeness_status": "COMPLETE",
++    }
++    annex = {"path": str(annex_path), "sha256": "a" * 64, "manifest": manifest}
++    metadata = [
++        "Datei: annex.zip", "Schema-Version: 1", "SHA-256: " + "a" * 64,
++        "Offene Positionen: 2", "Geschlossene Positionen (vollständig): 3",
++        "Kandidaten Trade-Story-JSON: 4", "Rohuniversum-CSV: 5", "Anlagenstatus: COMPLETE",
++    ]
++    report = _report(_portfolio_payload())
++    report = report.replace("Marktregime: neutral.", "Marktregime: neutral.\n" + "\n".join(metadata))
++    assert five.validate_report_annex_reference(report, annex)
++    portfolio = five.extract_public_sections(report)["portfolio_auswirkung"]
++    report = report.replace(portfolio, portfolio + "\n" + "\n".join(metadata))
++    assert five.validate_report_annex_reference(report, annex) == []
++
++
++def test_public_contract_maps_case_insensitive_canonical_titles_consistently():
++    report = _report()
++    for title in five.FIVE_SECTION_NAMES:
++        report = report.replace(title, title.lower())
++    assert five.validate_five_part_contract(report) == []
++    sections = five.extract_public_sections(report)
++    assert tuple(sections) == five.PUBLIC_SECTION_KEYS
++
++
++def test_additional_numbered_heading_is_rejected_with_crlf_line_endings():
++    report = _report() + "\r\n6. Zusätzlicher Hauptabschnitt\r\nInhalt folgt unmittelbar.\r\n"
++    findings = five.validate_five_part_contract(report)
++    assert any("Zusätzliche nummerierte Hauptabschnitte" in item for item in findings)
++
++
++def test_longer_nested_fence_with_info_string_does_not_close_outer_code_block():
++    report = _report().replace(
++        "Marktregime: neutral.",
++        "Marktregime: neutral.\n`````text\n````python\n"
++        "6. Fake additional section\n````\n`````",
++    )
++    assert five.validate_five_part_structure(report) == []
+diff --git a/tests/test_trading_radar_report_consistency.py b/tests/test_trading_radar_report_consistency.py
+index 8c88c72..0a44127 100644
+--- a/tests/test_trading_radar_report_consistency.py
++++ b/tests/test_trading_radar_report_consistency.py
+@@ -16,6 +16,8 @@ _HELPER_NAMES = {
+     "_trading_radar_validate_report_consistency",
+     "_trading_radar_validate_market_summary_snapshot_consistency",
+     "_trading_radar_apply_report_consistency_gate",
++    "_trading_radar_index_snapshot_metrics",
++    "_trading_radar_validate_current_index_summary_line",
+ }
+ _SELECTED_NODES = []
+ for _node in _PRODUCTION_TREE.body:
+@@ -26,7 +28,7 @@ for _node in _PRODUCTION_TREE.body:
+         for _target in _node.targets
+     ):
+         _SELECTED_NODES.append(_node)
+-_HELPER_NAMESPACE = {"re": re, "datetime": datetime}
++_HELPER_NAMESPACE = {"re": re, "datetime": datetime, "_trading_radar_public_section_matches": __import__("trading_radar_five_part").public_section_matches}
+ exec(
+     compile(ast.Module(body=_SELECTED_NODES, type_ignores=[]), str(_PRODUCTION_SOURCE), "exec"),
+     _HELPER_NAMESPACE,
+@@ -388,8 +390,13 @@ def test_production_pipeline_wires_consistency_gate_before_final_status_persiste
+         and node.func.id == "_trading_radar_report_text_with_final_status_at_eof"
+     ]
+     assert len(consistency_calls) == 1
+-    assert len(final_status_calls) == 1
+-    assert consistency_calls[0] < final_status_calls[0]
++    assert len(final_status_calls) >= 2
++    assert consistency_calls[0] < min(final_status_calls)
++    source_text = _PRODUCTION_SOURCE.read_text(encoding="utf-8")
++    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))") > consistency_calls[0]
++    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"))") > source_text.rfind(
++        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))"
++    )
+ 
+     downgrade_blocks = [
+         node for node in ast.walk(main_function)
+@@ -430,3 +437,69 @@ Relative Stärke.
+     findings = validate_event_period_provenance(report)
+     assert len(findings) == 1
+     assert "EXAMPLE_RELEASE" in findings[0]
++
++
++def _five_part_consistency_report(risk_line, breadth_line):
++    return f"""1. Gesamtmarkt und Marktregime
++{risk_line}
++{breadth_line}
++<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
++- Datenstand UTC: 2026-12-18T05:23:54+00:00
++- Index S&P 500 (^GSPC): letzter Schluss 100.00; 1M +1.00%; 3M +2.00%.
++- Volatilität VIX: 20.00 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-17.
++- Dollar-Proxy DXY (DX-Y.NYB): 105.00 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-17.
++- SMA50: 0/9; gemeinsamer abgeschlossener Datenstichtag 2026-12-17 (XNYS).
++<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
++[[TRADING_RADAR_EVENTS_BEGIN]]
++Keine relevanten Ereignisse.
++[[TRADING_RADAR_EVENTS_END]]
++
++2. Relative Stärke und Kapitalrotation
++Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21 vorherige gemeinsame Sitzungen, 3M=63):
++- Rohstoff-ETF (XLB) 1M-RS +1.00%; 3M-RS +2.00%
++
++3. Thesen, Szenarien und Vorschau
++Thesenregister geprüft.
++
++4. Technische Kandidaten und Trading
++JETZT TECHNISCH PRÜFEN: keine Kandidaten
++AUF TRIGGER WARTEN: keine Kandidaten
++EREIGNIS ABWARTEN: keine Kandidaten
++NICHT HANDELBAR: keine Kandidaten
++
++5. Portfolio-Auswirkung
++Portfolio wird nachgelagert bewertet.
++"""
++
++
++def test_five_part_consistency_gate_reads_public_sections_and_flags_undated_live_conflicts():
++    report = _five_part_consistency_report(
++        "Dollar/Liquidität/Volatilität: VIX: 22.00; DXY: 106.62; Liquidität restriktiv.",
++        "Quantitative Marktbreite (SMA50): 2/11.",
++    )
++    findings = validate_report_consistency(report)
++    assert any("Marktbreite 2/11" in item for item in findings), findings
++    assert any("VIX" in item and "22.00" in item for item in findings), findings
++    assert any("DXY" in item and "106.62" in item for item in findings), findings
++
++
++def test_five_part_consistency_gate_allows_explicitly_dated_prior_observations():
++    report = _five_part_consistency_report(
++        "Dollar/Liquidität/Volatilität: VIX: 22.00; DXY: 106.62; Datenstichtag: 2026-12-16.",
++        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-16): 2/11.",
++    )
++    assert validate_report_consistency(report) == []
++
++
++def test_five_part_section_mapping_extracts_event_subblock_and_relative_strength():
++    report = _five_part_consistency_report(
++        "Dollar/Liquidität/Volatilität: VIX: 20.00; DXY: 105.00.",
++        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-17): 0/9.",
++    )
++    sections = _HELPER_NAMESPACE["_trading_radar_report_sections"](report)
++    assert "Dollar/Liquidität" in sections[1]
++    assert "Thesenregister" in sections[2]
++    assert "Keine relevanten Ereignisse" in sections[3]
++    assert "Relative-Stärke-Matrix" in sections[4]
++    assert "JETZT TECHNISCH PRÜFEN" in sections[5]
++    assert "Portfolio wird" in sections[6]
+diff --git a/trading_radar_five_part.py b/trading_radar_five_part.py
+index d5d901d..b67b461 100644
+--- a/trading_radar_five_part.py
++++ b/trading_radar_five_part.py
+@@ -32,12 +32,12 @@ LEGACY_SECTION_NAMES = (
+     "Technische Kandidaten", "Portfolio & Risiko", "MSCI-Vergleich", "Daten-/Prüfanhang",
+ )
+ LEGACY_HEADER_RE = re.compile(
+-    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-8])[ \t]*[.·][ \t]*(?P<title>[^\r\n]+?)[ \t]*$"
++    r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?P<number>[1-8])[ \t]*[.·][ \t]*(?P<title>[^\r\n]+?)[ \t]*\r?$"
+ )
+ FIVE_HEADER_RE = re.compile(
+-    r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-5])[ \t]*[.·][ \t]*"
++    r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?P<number>[1-5])[ \t]*[.·][ \t]*"
+     r"(?P<title>Gesamtmarkt und Marktregime|Relative Stärke und Kapitalrotation|"
+-    r"Thesen, Szenarien und Vorschau|Technische Kandidaten und Trading|Portfolio-Auswirkung)[ \t]*$"
++    r"Thesen, Szenarien und Vorschau|Technische Kandidaten und Trading|Portfolio-Auswirkung)[ \t]*\r?$"
+ )
+ EVENTS_BEGIN = "[[TRADING_RADAR_EVENTS_BEGIN]]"
+ EVENTS_END = "[[TRADING_RADAR_EVENTS_END]]"
+@@ -327,7 +327,7 @@ def _xlsx_master_position_rows(path: Path) -> dict[str, list[dict[str, Any]]]:
+ 
+ 
+ def _xlsx_position_rows_from_bytes(raw: bytes) -> list[dict[str, Any]]:
+-    return _xlsx_sheet_records_from_bytes(raw, "Offene_Positionen", fallback_first_sheet=True)
++    return _xlsx_sheet_records_from_bytes(raw, "Offene_Positionen", fallback_first_sheet=False)
+ 
+ 
+ def _xlsx_position_rows(path: Path) -> list[dict[str, Any]]:
+@@ -558,46 +558,6 @@ def build_technical_annex(
+         raw_csv_headers = next(reader, [])
+         raw_csv_rows = sum(1 for row in reader if any(str(value).strip() for value in row))
+ 
+-    # The current daily report itself contains the complete Hebeltrader
+-    # NICHT-HANDELBAR status group. Preserve that exact section as run-bound
+-    # evidence when no separate raw export is supplied; these are non-A
+-    # candidates, not missing A-candidates and not trade approvals.
+-    nontradable_source = _find_input(input_files, "NICHT_HANDELBAR_168")
+-    nontradable_count = 0
+-    nontradable_bytes = b""
+-    nontradable_status_valid = False
+-    nontradable_archive_path = None
+-    nontradable_source_type = None
+-    if nontradable_source:
+-        nontradable_bytes = nontradable_source.read_bytes()
+-        try:
+-            nontradable_count, nontradable_status_valid = _nontradable_records_valid(
+-                nontradable_bytes, nontradable_source.suffix,
+-            )
+-            nontradable_archive_path = f"original_sources/{nontradable_source.name}"
+-            nontradable_source_type = "separate_original_export"
+-            if not nontradable_status_valid:
+-                errors.append("168er Originalquelle enthält nicht ausschließlich explizit NICHT HANDELBAR markierte Datensätze mit eindeutiger Setup-ID")
+-        except Exception as exc:
+-            errors.append(f"168er Originalquelle nicht parsebar: {type(exc).__name__}: {exc}")
+-    else:
+-        report_block = _extract_nontradable_report_block(report_text)
+-        nontradable_count, nontradable_status_valid = _nontradable_report_block_valid(report_block)
+-        if report_block and nontradable_status_valid:
+-            nontradable_bytes = report_block.encode("utf-8")
+-            nontradable_archive_path = "evidence/nontradable_candidates_from_current_report_section_5.txt"
+-            nontradable_source_type = "current_report_section_5"
+-        else:
+-            missing_sources.append(
+-                "Aktueller Tagesbericht enthält keine vollständige, eindeutig identifizierbare "
+-                "NICHT-HANDELBAR-Statusgruppe mit 168 Datensätzen"
+-            )
+-            if report_block:
+-                errors.append(
+-                    f"NICHT-HANDELBAR-Statusgruppe im aktuellen Bericht ist unvollständig oder ungültig: "
+-                    f"{nontradable_count}/168 Datensätze; eindeutige Setup-ID/Quelle/Quellzeile und Status erforderlich"
+-                )
+-
+     source_files: dict[str, bytes] = {}
+     if open_path:
+         source_files[f"original_sources/{open_path.name}"] = open_path.read_bytes()
+@@ -611,8 +571,6 @@ def build_technical_annex(
+         source_files[f"original_sources/{json_path.name}"] = json_bytes
+     if raw_csv_bytes:
+         source_files[f"original_sources/{raw_csv_path.name}"] = raw_csv_bytes
+-    if nontradable_bytes and nontradable_archive_path:
+-        source_files[nontradable_archive_path] = nontradable_bytes
+ 
+     external_evidence_files = []
+     evidence_candidates: dict[str, Path] = {}
+@@ -649,8 +607,8 @@ def build_technical_annex(
+         external_evidence_files.append(record)
+ 
+     # Preserve the report's old technical appendix as separate source evidence.
+-    # The 168 non-tradable rows are preserved verbatim from the explicit current
+-    # report block above; this legacy appendix is not used as a substitute.
++    # Public candidate records remain in section 4; no historical fixed-count
++    # reconciliation is part of the annex completeness contract.
+     legacy_appendix = ""
+     try:
+         sections, _ = _legacy_sections(report_text)
+@@ -692,23 +650,9 @@ def build_technical_annex(
+             "closed_positions_main_report_10_trading_days": len(selected_closed),
+             "trade_story_candidates": candidate_count,
+             "raw_universe_csv_rows": raw_csv_rows,
+-            "historical_nontradable_expected": 168,
+-            "historical_nontradable_present": nontradable_count,
+         },
+         "candidate_status_counts": candidate_statuses,
+         "secondary_open_positions_comparison": secondary_open_comparison,
+-        "historical_nontradable_source": {
+-            "archive_path": nontradable_archive_path,
+-            "source_type": nontradable_source_type,
+-            "source_description": (
+-                "Exakter NICHT-HANDELBAR-Block aus Abschnitt 5 des aktuellen Tagesberichts"
+-                if nontradable_source_type == "current_report_section_5"
+-                else "Separate Originalexportdatei" if nontradable_source_type else None
+-            ),
+-            "identity_fields": ["Asset/Ticker", "Setup-ID", "Quelle", "Quellzeile"],
+-            "record_count": nontradable_count,
+-            "status_and_unique_identity_valid": nontradable_status_valid,
+-        },
+         "primary_csv_export_comparison": {
+             "open_positions_field_differences": open_export_differences,
+             "closed_positions_field_differences": closed_export_differences,
+@@ -717,8 +661,8 @@ def build_technical_annex(
+         "raw_universe_csv_columns": raw_csv_headers,
+         "missing_sources": missing_sources,
+         "validation_errors": errors,
+-        "completeness_status": "COMPLETE" if not missing_sources and not errors and nontradable_count == 168 else "INCOMPLETE",
+-        "scope": "Original Trade-Story JSON/CSV are copied byte-for-byte; the 168 non-A Hebeltrader NICHT-HANDELBAR rows are preserved from the current report section 5 when no separate raw export is supplied; position rows come from the current authoritative Google Drive master export.",
++        "completeness_status": "COMPLETE" if not missing_sources and not errors else "INCOMPLETE",
++        "scope": "Original Trade-Story JSON/CSV are copied byte-for-byte; position rows come from the current authoritative Google Drive master export. Non-tradable candidate records remain in the public candidate section but are not subject to a historical fixed-count reconciliation.",
+     }
+     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+     archive_path = output_dir / f"Trading_Radar_Anlage({report_date.isoformat()}).zip"
+@@ -738,110 +682,6 @@ def _canonical_row_key(row: Mapping[str, Any]) -> str:
+     return json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+ 
+ 
+-def _extract_nontradable_report_block(report_text: str) -> str:
+-    """Return the exact NICHT-HANDELBAR block from section 5 of this report."""
+-    try:
+-        sections, _ = _legacy_sections(report_text)
+-    except (TypeError, ValueError):
+-        return ""
+-    candidate_section = sections.get(5, "")
+-    heading = re.search(r"(?im)^[ \t]*(?:[-*]\s*)?NICHT HANDELBAR\s*:?\s*$", candidate_section)
+-    if not heading:
+-        return ""
+-    tail = candidate_section[heading.end():]
+-    next_group = re.search(
+-        r"(?im)^[ \t]*(?:[-*]\s*)?(?:JETZT TECHNISCH PRÜFEN|AUF TRIGGER WARTEN|"
+-        r"EREIGNIS ABWARTEN|VERWERFEN\s*/\s*INVALIDIERT)\s*:?\s*$",
+-        tail,
+-    )
+-    block = tail[:next_group.start()] if next_group else tail
+-    return block.strip("\r\n \t") + ("\n" if block.strip() else "")
+-
+-
+-def _nontradable_report_block_valid(block: str | bytes) -> tuple[int, bool]:
+-    """Validate report-carried non-A rows by stable Setup-ID and explicit provenance."""
+-    if isinstance(block, bytes):
+-        try:
+-            block = block.decode("utf-8-sig")
+-        except UnicodeDecodeError:
+-            return 0, False
+-    starts = list(re.finditer(r"(?m)^\s*-\s*Asset/Ticker:\s*", str(block)))
+-    if not starts:
+-        return 0, False
+-    records = [
+-        str(block)[start.start():starts[index + 1].start() if index + 1 < len(starts) else len(str(block))]
+-        for index, start in enumerate(starts)
+-    ]
+-    setup_ids = []
+-    valid = True
+-    for record in records:
+-        identity = re.search(
+-            r"(?im)^\s*-\s*Asset/Ticker:\s*(?P<asset>.+?)\s*\|\s*"
+-            r"Setup-ID:\s*(?P<setup>[A-Za-z0-9._:-]+)\s*\|\s*"
+-            r"Quelle:\s*(?P<source>[^|\r\n]+)\s*\|\s*"
+-            r"Quellzeile:\s*(?P<line>[^\r\n]+)\s*$",
+-            record,
+-        )
+-        status = re.findall(r"(?im)^\s*-\s*Statusgruppe:\s*([^\r\n]+?)\s*$", record)
+-        if (
+-            not identity
+-            or not identity.group("asset").strip()
+-            or not re.search(r"(?i)Hebeltrader_Analyse_Daten", identity.group("source"))
+-            or not re.fullmatch(r"\d+(?:\s*,\s*\d+)*", identity.group("line").strip())
+-            or len(status) != 1
+-            or status[0].strip().upper() != "NICHT HANDELBAR"
+-        ):
+-            valid = False
+-            continue
+-        setup_ids.append(identity.group("setup").strip())
+-    unique = len(setup_ids) == len(records) and len(set(setup_ids)) == len(setup_ids)
+-    return len(records), bool(valid and unique)
+-
+-
+-def _nontradable_records_valid(raw: bytes, suffix: str) -> tuple[int, bool]:
+-    """Validate explicit non-tradable status plus stable record identity."""
+-    identity_fields = (
+-        "setup_id", "Setup-ID", "setupId", "candidate_id", "candidateId",
+-        "record_id", "recordId", "id", "ID", "Trade-ID", "Trade_ID",
+-    )
+-
+-    def identity(record: Mapping[str, Any]) -> str | None:
+-        for field in identity_fields:
+-            value = str(record.get(field, "")).strip()
+-            if value:
+-                return field.casefold() + ":" + value.casefold()
+-        ticker = str(record.get("Ticker") or record.get("ticker") or record.get("Asset/Ticker") or "").strip()
+-        source = str(record.get("Quelle") or record.get("source") or "").strip()
+-        source_line = str(record.get("Quellzeile") or record.get("source_line") or "").strip()
+-        if ticker and source and source_line:
+-            return "source-row:" + "|".join((ticker.casefold(), source.casefold(), source_line.casefold()))
+-        return None
+-
+-    if suffix.lower() == ".json":
+-        payload = json.loads(raw.decode("utf-8-sig"))
+-        records = payload if isinstance(payload, list) else payload.get("records", payload.get("candidates", []))
+-        if not isinstance(records, list):
+-            return 0, False
+-        valid = all(
+-            isinstance(record, dict)
+-            and any(str(record.get(field, "")).strip().upper() == "NICHT HANDELBAR"
+-                    for field in ("status", "Status", "status_group", "status_label", "Statusgruppe", "Regelstatus", "tradeability_status", "Handelsstatus"))
+-            for record in records
+-        )
+-        identities = [identity(record) for record in records if isinstance(record, dict)]
+-        unique = len(identities) == len(records) and None not in identities and len(set(identities)) == len(identities)
+-        return len(records), bool(valid and unique)
+-    headers, records = _csv_rows_from_bytes(raw)
+-    status_fields = [h for h in headers if re.search(r"(?i)(status|gruppe)", h)]
+-    valid = bool(status_fields) and all(
+-        any(str(record.get(field, "")).strip().upper() == "NICHT HANDELBAR" for field in status_fields)
+-        for record in records
+-    )
+-    identities = [identity(record) for record in records]
+-    unique = len(identities) == len(records) and None not in identities and len(set(identities)) == len(identities)
+-    return len(records), bool(valid and unique)
+-
+-
+ def _csv_rows_from_bytes(raw: bytes) -> tuple[list[str], list[dict[str, str]]]:
+     text = raw.decode("utf-8-sig")
+     sample = text[:8192]
+@@ -1028,25 +868,6 @@ def validate_technical_annex(path: Path, expected_sha256: str | None = None) ->
+                 raw_keys = [_canonical_row_key(row) for row in raw_rows]
+                 if len(raw_keys) != len(set(raw_keys)):
+                     errors.append("Rohuniversum-CSV enthält vollständig doppelte Datensätze")
+-            nontradable_source = manifest.get("historical_nontradable_source", {})
+-            nontradable_archive_path = nontradable_source.get("archive_path")
+-            if nontradable_archive_path:
+-                if nontradable_archive_path not in names:
+-                    errors.append("Nachweisdatei der 168 NICHT-HANDELBAR-Datensätze fehlt im ZIP")
+-                else:
+-                    nontradable_raw = archive.read(nontradable_archive_path)
+-                    if nontradable_source.get("source_type") == "current_report_section_5":
+-                        actual_nontradable_count, actual_nontradable_valid = _nontradable_report_block_valid(nontradable_raw)
+-                    else:
+-                        actual_nontradable_count, actual_nontradable_valid = _nontradable_records_valid(
+-                            nontradable_raw, Path(nontradable_archive_path).suffix,
+-                        )
+-                    if actual_nontradable_count != nontradable_source.get("record_count"):
+-                        errors.append("168er Nachweisquelle: Datensatzanzahl widerspricht Manifest")
+-                    if not actual_nontradable_valid or not nontradable_source.get("status_and_unique_identity_valid"):
+-                        errors.append("168er Nachweisquelle: Status-/Identitätsprüfung nicht bestanden")
+-            if counts.get("historical_nontradable_expected") != 168 or counts.get("historical_nontradable_present") != 168:
+-                errors.append("168 historische NICHT-HANDELBAR-Datensätze sind nicht vollständig durch den aktuellen Nachweis belegt")
+             if manifest.get("completeness_status") != "COMPLETE":
+                 errors.append("Technische Anlage ist laut Manifest nicht vollständig")
+             errors.extend(manifest.get("validation_errors", []))
+@@ -1103,19 +924,6 @@ def render_five_part_report(
+     if thesis_block and thesis_block not in section3:
+         section3 += "\n\n" + thesis_block
+     section4 = sections[5].strip()
+-    nontradable_evidence = manifest.get("historical_nontradable_source", {})
+-    if (
+-        manifest.get("record_counts", {}).get("historical_nontradable_present") != 168
+-        or nontradable_evidence.get("status_and_unique_identity_valid") is not True
+-    ):
+-        errors.append(
+-            "NICHT-HANDELBAR-Statusgruppe ist im aktuellen Lauf nicht vollständig "
+-            "mit 168 eindeutigen Setup-IDs, Quellen und Quellzeilen belegt"
+-        )
+-        section4 += (
+-            "\n\nNICHT-HANDELBAR-Statusgruppe: VOLLSTÄNDIGKEIT NICHT NACHWEISBAR; "
+-            "die technische Anlage weist die aktuelle Statusgruppe nicht vollständig nach."
+-        )
+     section5 = sections[6].strip()
+     if sections[7].strip():
+         section5 += "\n\nBenchmark- und Performancevergleich (aus dem bisherigen MSCI-Vergleich):\n" + sections[7].strip()
+@@ -1163,7 +971,6 @@ def render_five_part_report(
+         f"Rohuniversum-CSV: {manifest.get('record_counts', {}).get('raw_universe_csv_rows', 'FEHLT')}\n"
+         f"Sekundärabgleich offene Positionen: {manifest.get('secondary_open_positions_comparison', {}).get('status', 'NOT_AVAILABLE')} "
+         f"(Feldabweichungen: {len(manifest.get('secondary_open_positions_comparison', {}).get('field_differences', []))})\n"
+-        f"168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): {manifest.get('record_counts', {}).get('historical_nontradable_present', 0)}/168\n"
+         f"Anlagenstatus: {manifest.get('completeness_status', 'INCOMPLETE')}\n"
+     )
+     parts = []
+@@ -1201,9 +1008,157 @@ def render_five_part_report(
+     return final, list(dict.fromkeys(errors))
+ 
+ 
++PUBLIC_SECTION_KEYS = (
++    "gesamtmarkt_marktregime",
++    "relative_staerke_kapitalrotation",
++    "thesen_szenarien_vorschau",
++    "technische_kandidaten_trading",
++    "portfolio_auswirkung",
++)
++PUBLIC_SECTION_KEY_BY_NAME = {name.casefold(): key for name, key in zip(FIVE_SECTION_NAMES, PUBLIC_SECTION_KEYS)}
++def _fenced_code_ranges(text: str) -> list[tuple[int, int]]:
++    """Return source offsets occupied by Markdown fenced code blocks."""
++    ranges: list[tuple[int, int]] = []
++    open_fence: tuple[str, int, int] | None = None
++    offset = 0
++    for line in str(text or "").splitlines(keepends=True):
++        marker = re.match(r"^[ \t]{0,3}(`{3,}|~{3,})", line)
++        if marker:
++            token = marker.group(1)
++            char = token[0]
++            if open_fence is None:
++                open_fence = (char, len(token), offset)
++            elif char == open_fence[0] and len(token) >= open_fence[1]:
++                # A Markdown closing fence may contain only trailing whitespace.
++                # A longer nested fence with an info string is code content, not a close.
++                suffix = line[marker.end():].strip(" \t\r\n")
++                if not suffix:
++                    ranges.append((open_fence[2], offset + len(line)))
++                    open_fence = None
++        offset += len(line)
++    if open_fence is not None:
++        ranges.append((open_fence[2], len(str(text or ""))))
++    return ranges
++
++
++def _mask_fenced_code(text: str) -> str:
++    """Mask fenced code and indented structural examples without hiding nested lists."""
++    source = str(text or "")
++    masked = list(source)
++    for start, end in _fenced_code_ranges(source):
++        for index in range(start, end):
++            if masked[index] not in "\r\n":
++                masked[index] = " "
++    offset = 0
++    structural_example = re.compile(
++        r"(?i)^(?:#{1,6}[ \t]*)?\d{1,2}[.)·][ \t]+|"
++        r"\[\[TRADING_RADAR_EVENTS_(?:BEGIN|END)\]\]|"
++        r"TRADING_RADAR_THESEN_JSON|TECHNISCHE ANLAGE|"
++        r"Vollständiger offener Positionsbestand|Geschlossene Positionen|"
++        r"Datei:|Schema-Version:|SHA-256:|Datensätze:|OFFEN #|GESCHLOSSEN #|"
++        r"JETZT TECHNISCH PRÜFEN:|AUF TRIGGER WARTEN:|EREIGNIS ABWARTEN:|"
++        r"NICHT HANDELBAR:|VERWERFEN / INVALIDIERT:|"
++        r"BESTÄTIGTE SETUPS:|FREIGEGEBENE SETUPS:|WATCHLIST:|"
++        r"VERWORFENE KANDIDATEN:|ABGELEHNTE KANDIDATEN:|"
++        r"(?:[-*•][ \t]*)?(?:Asset/Ticker|Ticker|Symbol)[ \t]*[:：=]|"
++        r"Indizes(?:/| und )Marktbreite:|Zinsen(?:/| und )Renditen:|"
++        r"Dollar(?:/|, )Liquidität(?:/| und )Volatilität:|Marktregime:"
++    )
++    for line in source.splitlines(keepends=True):
++        content = line.rstrip("\r\n")
++        indented = re.match(r"^(?: {4,}|\t+)(.*)$", content)
++        if indented and structural_example.match(indented.group(1).lstrip()):
++            for index in range(offset, offset + len(line)):
++                if masked[index] not in "\r\n":
++                    masked[index] = " "
++        offset += len(line)
++    return "".join(masked)
++
++
++def public_section_matches(report: str):
++    """Find canonical public headings outside fenced code examples."""
++    text = str(report or "")
++    ranges = _fenced_code_ranges(text)
++    return [
++        match for match in FIVE_HEADER_RE.finditer(text)
++        if not any(start <= match.start() < end for start, end in ranges)
++    ]
++
++
++PUBLIC_NUMBERED_LINE_RE = re.compile(
++    r"(?m)^(?P<indent>[ \t]{0,3})(?P<markdown>#{1,6}[ \t]*)?"
++    r"(?P<number>\d{1,2})[.)·][ \t]+(?P<title>[^\r\n]+?)[ \t]*$"
++)
++
++
++def extract_public_sections(report: str) -> dict[str, str]:
++    """Extract the five canonical public sections using the single report contract."""
++    text = str(report or "")
++    matches = public_section_matches(text)
++    sections: dict[str, str] = {}
++    for index, match in enumerate(matches):
++        title = match.group("title").strip()
++        key = PUBLIC_SECTION_KEY_BY_NAME.get(title.casefold())
++        if key is None or key in sections:
++            continue
++        next_start = matches[index + 1].start() if index + 1 < len(matches) else len(text)
++        sections[key] = text[match.end():next_start].strip("\r\n ")
++    return sections
++
++
++def _additional_public_heading_lines(report: str) -> list[str]:
++    """Find extra top-level numbered headings while ignoring fenced examples."""
++    text = str(report or "")
++    lines = text.splitlines()
++    extras: list[str] = []
++    expected = {(i, name.casefold()) for i, name in enumerate(FIVE_SECTION_NAMES, 1)}
++    fence_ranges = _fenced_code_ranges(text)
++    offset = 0
++    for index, raw_line in enumerate(text.splitlines(keepends=True)):
++        line = raw_line.rstrip("\r\n")
++        in_fence = any(start <= offset < end for start, end in fence_ranges)
++        offset += len(raw_line)
++        if in_fence:
++            continue
++        match = PUBLIC_NUMBERED_LINE_RE.match(line)
++        if not match:
++            continue
++        number = int(match.group("number"))
++        title = match.group("title").strip()
++        if (number, title.casefold()) in expected:
++            continue
++        if re.match(r"(?i)^\[(?:NEU|GEÄNDERT|GEANDERT|UNVERÄNDERT|UNVERAENDERT)\]", title):
++            continue
++        is_markdown_heading = bool(match.group("markdown"))
++        next_line_blank = index + 1 < len(lines) and not lines[index + 1].strip()
++        terminal_sentence_punctuation = bool(re.search(r"[.!?;][ \t]*$", title))
++        # Preserve ordinary numbered prose when it contains a recognizable
++        # finite predicate; a noun-phrase heading with terminal punctuation
++        # must still be rejected. Status-tagged delta rows are handled above.
++        german_english_finite_verbs = {
++            "ist", "sind", "war", "waren", "wird", "werden", "wurde", "wurden",
++            "hat", "haben", "hatte", "hatten", "lag", "lagen", "liegt", "liegen",
++            "bleibt", "bleiben", "beträgt", "betragen", "notiert", "notieren",
++            "stieg", "stiegen", "fiel", "fielen", "zeigt", "zeigen", "weist", "weisen",
++            "kann", "können", "dürfte", "dürften", "erreicht", "erreichen", "verzeichnet",
++            "verzeichnen", "is", "are", "was", "were", "has", "have", "shows", "trades",
++            "rose", "fell", "stands", "remains",
++        }
++        words = {word.casefold() for word in re.findall(r"[A-Za-zÄÖÜäöüß]+", title)}
++        sentence_like = terminal_sentence_punctuation and bool(words & german_english_finite_verbs)
++        # A plain numbered top-level heading is still a heading when its body
++        # follows immediately (without a blank line). Clear sentence-like
++        # observations and explicitly status-tagged delta rows remain content.
++        if is_markdown_heading or (not sentence_like and (next_line_blank or number > 5)):
++            extras.append(f"{number}. {title}")
++    return extras
++
++
+ def validate_five_part_structure(report: str) -> list[str]:
+-    errors = []
+-    matches = list(FIVE_HEADER_RE.finditer(str(report or "")))
++    text = str(report or "")
++    errors: list[str] = []
++    visible_text = _mask_fenced_code(text)
++    matches = public_section_matches(text)
+     found = [(int(m.group("number")), m.group("title").strip()) for m in matches]
+     expected = list(enumerate(FIVE_SECTION_NAMES, start=1))
+     for number, title in expected:
+@@ -1213,8 +1168,11 @@ def validate_five_part_structure(report: str) -> list[str]:
+             errors.append(f"Pflichtabschnitt {number} ({title}): erwartet einmal, gefunden {count}")
+     if len(matches) != 5 or [int(m.group("number")) for m in matches] != [1, 2, 3, 4, 5]:
+         errors.append("Der Hauptbericht muss exakt fünf Hauptabschnitte in Soll-Reihenfolge enthalten")
++    extra_headings = _additional_public_heading_lines(text)
++    if extra_headings:
++        errors.append("Zusätzliche nummerierte Hauptabschnitte unzulässig: " + "; ".join(extra_headings))
+     legacy_headings = [
+-        match for match in LEGACY_HEADER_RE.finditer(str(report or ""))
++        match for match in LEGACY_HEADER_RE.finditer(visible_text)
+         if int(match.group("number")) <= len(LEGACY_SECTION_NAMES)
+         and match.group("title").strip().casefold()
+         == LEGACY_SECTION_NAMES[int(match.group("number")) - 1].casefold()
+@@ -1224,27 +1182,135 @@ def validate_five_part_structure(report: str) -> list[str]:
+             "Legacy-Hauptüberschriften im öffentlichen Fünfteilbericht verblieben: "
+             + ", ".join(f"{m.group('number')}. {m.group('title')}" for m in legacy_headings)
+         )
+-    for match in matches:
+-        later = next((m.start() for m in matches if m.start() > match.start()), len(report))
+-        body = report[match.end():later]
++    for index, match in enumerate(matches):
++        later = matches[index + 1].start() if index + 1 < len(matches) else len(text)
++        body = text[match.end():later]
+         if len(re.sub(r"[\W_]", "", body, flags=re.UNICODE)) < 20:
+             errors.append(f"Pflichtabschnitt {match.group('number')} enthält zu wenig Inhalt")
+-    thesis_blocks = list(re.finditer(r"(?is)```TRADING_RADAR_THESEN_JSON\s*.*?```", report))
++    thesis_fences = _fenced_code_ranges(text)
++    thesis_blocks = [
++        match for match in re.finditer(r"(?im)^[ \t]*```TRADING_RADAR_THESEN_JSON\s*.*?```", text, re.S)
++        if any(start == text.rfind("\n", 0, match.start()) + 1 for start, end in thesis_fences)
++    ]
+     if len(thesis_blocks) != 1:
+         errors.append("Abschnitt 3 muss genau einen strukturierten TRADING_RADAR_THESEN_JSON-Block enthalten")
+     elif len(matches) >= 4 and not (matches[2].end() < thesis_blocks[0].start() < matches[3].start()):
+         errors.append("TRADING_RADAR_THESEN_JSON-Block liegt nicht in Abschnitt 3")
+-    if report.count(EVENTS_BEGIN) != 1 or report.count(EVENTS_END) != 1:
++    event_starts = list(re.finditer(re.escape(EVENTS_BEGIN), visible_text))
++    event_ends = list(re.finditer(re.escape(EVENTS_END), visible_text))
++    if len(event_starts) != 1 or len(event_ends) != 1:
+         errors.append("Ereignis-Subblock muss genau einen Start- und Endmarker in Abschnitt 1 enthalten")
+-    elif report.index(EVENTS_BEGIN) > report.index(EVENTS_END):
++    elif event_starts[0].start() > event_ends[0].start():
+         errors.append("Ereignis-Subblock-Marker sind falsch angeordnet")
+-    elif not (matches and matches[0].start() < report.index(EVENTS_BEGIN) < report.index(EVENTS_END) < matches[1].start()):
++    elif not (matches and matches[0].start() < event_starts[0].start() < event_ends[0].start() < matches[1].start()):
+         errors.append("Ereignis-Subblock liegt nicht vollständig innerhalb Abschnitt 1")
+     return errors
+ 
+ 
++def validate_five_part_portfolio_content(
++    report: str, *, require_position_payload: bool = False
++) -> list[str]:
++    """Validate portfolio prose and, for production, both complete position payloads."""
++    sections = extract_public_sections(report)
++    body = _mask_fenced_code(sections.get("portfolio_auswirkung", ""))
++    errors: list[str] = []
++    if not body:
++        return ["Abschnitt 5 (Portfolio-Auswirkung) fehlt oder ist leer"]
++    if not re.search(r"(?i)portfolio|position|benchmark|performance|risiko|exponierung", body):
++        errors.append("Abschnitt 5 enthält keine erkennbare Portfolio-Auswirkung")
++    open_marker = "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)"
++    closed_marker = "Geschlossene Positionen – letzte 10 tatsächliche Handelstage"
++    portfolio_lines = {line.strip() for line in body.splitlines()}
++    has_open = open_marker in portfolio_lines
++    has_closed = closed_marker in portfolio_lines
++    if require_position_payload and not (has_open and has_closed):
++        errors.append("Abschnitt 5: vollständige offene und geschlossene Positionsblöcke fehlen")
++    if has_open or has_closed or require_position_payload:
++        if not has_open or not has_closed:
++            errors.append("Abschnitt 5: offene und geschlossene Positionsblöcke müssen gemeinsam vorhanden sein")
++        for marker, prefix, label in (
++            (open_marker, "OFFEN", "offene Positionsdaten"),
++            (closed_marker, "GESCHLOSSEN", "geschlossene Positionsdaten"),
++        ):
++            if marker not in body:
++                continue
++            tail = body.split(marker, 1)[1]
++            count_match = re.match(r"\s*Datensätze:\s*(\d+)\s*(?:\r?\n|$)", tail)
++            if not count_match:
++                errors.append(f"Abschnitt 5: Datensatzzahl für {label} fehlt/ungültig")
++                continue
++            declared = int(count_match.group(1))
++            rows = re.findall(rf"(?m)^{prefix} #(\d+) \|", tail)
++            expected_indices = [str(i) for i in range(1, declared + 1)]
++            if rows != expected_indices:
++                errors.append(
++                    f"Abschnitt 5: {label} unvollständig oder nicht fortlaufend "
++                    f"(deklarierte {declared}, gefundene Zeilen {len(rows)})"
++                )
++        if "TECHNISCHE ANLAGE" not in portfolio_lines or not re.search(r"(?im)^SHA-256:\s*[0-9a-f]{64}\s*$", body):
++            errors.append("Abschnitt 5: technische Anlage mit SHA-256-Referenz fehlt")
++    return errors
++
++
++def validate_five_part_portfolio_against_annex(
++    report: str, annex: Mapping[str, Any]
++) -> list[str]:
++    """Bind the saved section-5 rows and annex reference to the exact run-bound ZIP."""
++    errors: list[str] = []
++    annex_path = Path(str(annex.get("path", "")))
++    if not annex_path.is_file():
++        return ["Abschnitt 5: referenzierte technische Anlage fehlt beim finalen Read-back"]
++    try:
++        with zipfile.ZipFile(annex_path, "r") as archive:
++            positions = json.loads(archive.read("positions/positions.json").decode("utf-8"))
++        open_rows = positions.get("open_positions", [])
++        closed_rows = positions.get("main_report_closed_positions_last_10_trading_days", [])
++
++        def expected_rows(rows: list[dict[str, Any]], prefix: str) -> list[str]:
++            output = []
++            for index, row in enumerate(rows, start=1):
++                fields = [f"{key}={value}" for key, value in row.items() if str(value).strip()]
++                output.append(f"{prefix} #{index} | " + " | ".join(fields))
++            return output
++
++        sections = extract_public_sections(report)
++        body = _mask_fenced_code(sections.get("portfolio_auswirkung", ""))
++        actual_open = [line for line in body.splitlines() if line.startswith("OFFEN #")]
++        actual_closed = [line for line in body.splitlines() if line.startswith("GESCHLOSSEN #")]
++        if actual_open != expected_rows(open_rows, "OFFEN"):
++            errors.append("Abschnitt 5: gespeicherte offene Positionszeilen weichen von positions.json der Anlage ab")
++        if actual_closed != expected_rows(closed_rows, "GESCHLOSSEN"):
++            errors.append("Abschnitt 5: gespeicherte geschlossene Positionszeilen weichen von positions.json der Anlage ab")
++    except Exception as exc:
++        errors.append(
++            "Abschnitt 5: Positionspayload der technischen Anlage nicht verifizierbar: "
++            f"{type(exc).__name__}: {exc}"
++        )
++    errors.extend(validate_report_annex_reference(report, annex))
++    errors.extend(validate_technical_annex(annex_path, annex.get("sha256")))
++    return list(dict.fromkeys(errors))
++
++
++def validate_five_part_contract(
++    report: str, *, require_position_payload: bool = True,
++    annex: Mapping[str, Any] | None = None,
++) -> list[str]:
++    """Single public contract used by production and upload gates."""
++    errors = validate_five_part_structure(report)
++    errors.extend(
++        validate_five_part_portfolio_content(
++            report, require_position_payload=require_position_payload
++        )
++    )
++    if annex is not None:
++        errors.extend(validate_five_part_portfolio_against_annex(report, annex))
++    return list(dict.fromkeys(errors))
++
++
+ def validate_report_annex_reference(report: str, annex: Mapping[str, Any]) -> list[str]:
+     errors = []
++    sections = extract_public_sections(report)
++    portfolio_body = _mask_fenced_code(sections.get("portfolio_auswirkung", ""))
+     path = Path(str(annex.get("path", "")))
+     if not path.is_file():
+         errors.append("Report referenziert eine nicht vorhandene technische Anlage")
+@@ -1258,10 +1324,10 @@ def validate_report_annex_reference(report: str, annex: Mapping[str, Any]) -> li
+         f"Geschlossene Positionen (vollständig): {manifest.get('record_counts', {}).get('closed_positions_full_history', 'FEHLT')}",
+         f"Kandidaten Trade-Story-JSON: {manifest.get('record_counts', {}).get('trade_story_candidates', 'FEHLT')}",
+         f"Rohuniversum-CSV: {manifest.get('record_counts', {}).get('raw_universe_csv_rows', 'FEHLT')}",
+-        f"168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): {manifest.get('record_counts', {}).get('historical_nontradable_present', 0)}/168",
+         f"Anlagenstatus: {manifest.get('completeness_status', 'INCOMPLETE')}",
+     ]
++    portfolio_lines = {line.strip() for line in portfolio_body.splitlines()}
+     for line in expected_lines:
+-        if line not in report:
+-            errors.append(f"Anlagenreferenz im Hauptbericht fehlt/abweichend: {line}")
++        if line not in portfolio_lines:
++            errors.append(f"Anlagenreferenz in Abschnitt 5 fehlt/abweichend: {line}")
+     return errors
+diff --git a/trading_radar_market_first.py b/trading_radar_market_first.py
+index dcade60..704d0c3 100644
+--- a/trading_radar_market_first.py
++++ b/trading_radar_market_first.py
+@@ -4783,8 +4783,142 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
+ 
+ 
+ 
++def _trading_radar_candidate_section_bounds(report_text: str) -> tuple[int, int] | None:
++    """Locate the candidate section through the canonical public contract or legacy layout."""
++    if not isinstance(report_text, str):
++        return None
++    from trading_radar_five_part import (
++        FIVE_SECTION_NAMES, _mask_fenced_code, public_section_matches,
++    )
++
++    public_matches = public_section_matches(report_text)
++    public_candidates = [
++        match for match in public_matches
++        if match.group("title").strip().casefold() == FIVE_SECTION_NAMES[3].casefold()
++    ]
++    if public_candidates:
++        if len(public_candidates) != 1:
++            return None
++        candidate_match = public_candidates[0]
++        later_public = [
++            match for match in public_matches if match.start() > candidate_match.start()
++        ]
++        if not later_public or later_public[0].group("title").strip().casefold() != FIVE_SECTION_NAMES[4].casefold():
++            return None
++        return candidate_match.end(), later_public[0].start()
++
++    masked_report = _mask_fenced_code(report_text)
++    legacy = re.search(
++        r"(?im)^[ \t]{0,3}(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n",
++        masked_report,
++    )
++    if legacy:
++        start = legacy.end()
++        next_heading = re.search(
++            r"(?im)^[ \t]{0,3}(?:#{1,6}\s*)?6\s*[.·]\s*Portfolio\s*&\s*Risiko[^\r\n]*$",
++            masked_report[start:],
++        )
++        return (start, start + next_heading.start()) if next_heading else (start, len(report_text))
++    return None
++
++
++def get_candidate_section_body(report_text: str) -> str:
++    """Return the candidate-section body from either supported report layout."""
++    bounds = _trading_radar_candidate_section_bounds(report_text)
++    if not bounds:
++        return ""
++    start, end = bounds
++    return report_text[start:end]
++
++
++def _candidate_group_bodies(candidate_section: str):
++    from trading_radar_five_part import _mask_fenced_code
++    candidate_section = _mask_fenced_code(candidate_section)
++    required_groups = (
++        "JETZT TECHNISCH PRÜFEN",
++        "AUF TRIGGER WARTEN",
++        "EREIGNIS ABWARTEN",
++        "NICHT HANDELBAR",
++    )
++    group_pattern = re.compile(
++        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*)?("
++        + "|".join(re.escape(group) for group in sorted(required_groups, key=len, reverse=True))
++        + r")(?:\*\*)?[ \t]*[:：][ \t]*([^\r\n]*)$"
++    )
++    matches = list(group_pattern.finditer(candidate_section))
++    if len(matches) != len(required_groups):
++        return None
++    by_group = {}
++    for match in matches:
++        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
++        by_group.setdefault(group, []).append(match)
++    if set(by_group) != set(required_groups) or any(len(items) != 1 for items in by_group.values()):
++        return None
++    bodies = {}
++    ordered = sorted(matches, key=lambda match: match.start())
++    for index, match in enumerate(ordered):
++        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
++        end = ordered[index + 1].start() if index + 1 < len(ordered) else len(candidate_section)
++        inline = (match.group(2) or "").strip()
++        remainder = candidate_section[match.end():end].strip()
++        bodies[group] = "\n".join(part for part in (inline, remainder) if part).strip()
++    return bodies
++
++
++def report_explicitly_declares_no_technical_candidates(report_text: str) -> bool:
++    """True only if all actionable groups are explicitly empty and every remaining record is non-tradable."""
++    return report_has_explicit_empty_candidate_groups(report_text)
++
++
++def report_has_explicit_empty_candidate_groups(report_text: str) -> bool:
++    """Validate all four groups: three actionable groups empty; non-tradable records fully classified."""
++    body = get_candidate_section_body(report_text)
++    if not body:
++        return False
++    groups = _candidate_group_bodies(body)
++    if groups is None:
++        return False
++    empty_marker = re.compile(
++        r"(?i)^(?:keine kandidaten(?: in dieser gruppe)?|0 kandidaten|explizit leer|leer)[ \t.!—-]*$"
++    )
++    candidate_start = re.compile(r"(?im)^[ \t]*[-*•][ \t]+Asset/Ticker\s*[:：=]")
++    # No actionable candidate may be hidden inside a group declared empty.
++    for group in (
++        "JETZT TECHNISCH PRÜFEN",
++        "AUF TRIGGER WARTEN",
++        "EREIGNIS ABWARTEN",
++    ):
++        group_body = groups[group]
++        if candidate_start.search(group_body) or not empty_marker.fullmatch(group_body):
++            return False
++    # The non-tradable group may legitimately contain records. Every such record
++    # must explicitly remain in that group; no actionable record is accepted here.
++    nontradable_body = groups["NICHT HANDELBAR"]
++    starts = list(candidate_start.finditer(nontradable_body))
++    if not starts:
++        return bool(empty_marker.fullmatch(nontradable_body))
++    for index, match in enumerate(starts):
++        end = starts[index + 1].start() if index + 1 < len(starts) else len(nontradable_body)
++        chunk = nontradable_body[match.start():end]
++        status = re.search(
++            r"(?im)^[ \t]*(?:[-*•][ \t]*)?Statusgruppe\s*[:：=]\s*([^\r\n]+)",
++            chunk,
++        )
++        normalized_status = (
++            re.sub(r"\s+", " ", status.group(1)).strip().upper()
++            if status else ""
++        )
++        if normalized_status not in {
++            "NICHT HANDELBAR",
++            "VERWERFEN / INVALIDIERT",
++            "VERWORFEN / INVALIDIERT",
++        }:
++            return False
++    return True
++
++
+ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, Any]) -> str:
+-    """Mark only affected section-5 candidates non-tradable; keep unrelated report usable."""
++    """Mark only affected candidates non-tradable in either report layout."""
+     affected = {
+         str(t).strip().upper()
+         for key in ("missing_tickers", "stale_tickers", "recent_invalid_ohlcv_tickers")
+@@ -4792,44 +4926,44 @@ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, An
+     }
+     if not affected:
+         return report_text
+-    headings = list(re.finditer(r"(?im)^\s*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten\s*$", report_text))
+-    if len(headings) != 1:
+-        return report_text
+-    start = headings[0].end()
+-    next_heading = re.search(r"(?im)^\s*(?:#{1,6}\s*)?6\s*[.·]\s*Portfolio\s*&\s*Risiko\s*$", report_text[start:])
+-    if not next_heading:
++    bounds = _trading_radar_candidate_section_bounds(report_text)
++    if not bounds:
+         return report_text
+-    end = start + next_heading.start()
++    start, end = bounds
+     section = report_text[start:end]
+-    # Candidate blocks begin at a bullet containing Asset/Ticker; field lines remain in the block.
+-    starts = list(re.finditer(r"(?im)^\s*[-*•]\s+.*Asset/Ticker\s*[:：]", section))
++    from trading_radar_five_part import _mask_fenced_code
++    scan_section = _mask_fenced_code(section)
++    starts = list(re.finditer(r"(?im)^[ \t]*[-*•][ \t]+.*Asset/Ticker\s*[:：]", scan_section))
+     if not starts:
+-        starts = list(re.finditer(r"(?im)^\s*[-*•]\s+.*(?:Asset/Ticker|Ticker|Asset)\s*[:：=]", section))
++        starts = list(re.finditer(r"(?im)^[ \t]*[-*•][ \t]+.*(?:Asset/Ticker|Ticker|Asset)\s*[:：=]", scan_section))
+     if not starts:
+         return report_text
+     chunks = []
+     cursor = 0
+-    for i, match in enumerate(starts):
++    for index, match in enumerate(starts):
+         chunks.append(section[cursor:match.start()])
+-        block_end = starts[i+1].start() if i+1 < len(starts) else len(section)
++        block_end = starts[index + 1].start() if index + 1 < len(starts) else len(section)
+         block = section[match.start():block_end]
+-        ticker_values = set(re.findall(r"\(([A-Z0-9.^=!-]+(?:\.[A-Z0-9]+)?)\)", block, re.I))
+-        ticker_values.update(re.findall(r"(?i)(?:Ticker|Asset/Ticker)\s*[:：=]\s*([A-Z0-9.^=!-]+)", block))
++        scan_block = scan_section[match.start():block_end]
++        ticker_values = set(re.findall(r"\(([A-Z0-9.^=!-]+(?:\.[A-Z0-9]+)?)\)", scan_block, re.I))
++        ticker_values.update(re.findall(r"(?i)(?:Ticker|Asset/Ticker)\s*[:：=]\s*([A-Z0-9.^=!-]+)", scan_block))
+         matched_affected = sorted(t.upper() for t in ticker_values if t.upper() in affected)
+-        plain_block = re.sub(r"\*\*([^*]+):\*\*", r"\1:", block)
++        plain_block = re.sub(r"\*\*([^*]+):\*\*", r"\1:", scan_block)
+         existing_nontradable = re.search(
+             r"(?i)(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=]\s*NICHT HANDELBAR",
+             plain_block,
+         )
+         if matched_affected and not existing_nontradable:
+             status_pattern = re.compile(
+-                r"(?im)^\s*(?:[-*•]\s*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=].*$"
++                r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=].*$"
+             )
+             note = "OHLCV für " + ", ".join(matched_affected) + " nicht aktuell/vollständig; Setup bis zur Datenprüfung nicht handelbar"
+             if status_pattern.search(plain_block):
+                 lines = block.splitlines()
++                scan_lines = scan_block.splitlines()
+                 for line_index, line in enumerate(lines):
+-                    plain_line = re.sub(r"\*\*([^*]+):\*\*", r"\1:", line)
++                    scan_line = scan_lines[line_index] if line_index < len(scan_lines) else ""
++                    plain_line = re.sub(r"\*\*([^*]+):\*\*", r"\1:", scan_line)
+                     if re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=]", plain_line):
+                         prefix = re.split(r"[:：=]", plain_line, maxsplit=1)[0].strip().lstrip("-*• ").strip()
+                         lines[line_index] = "  - " + prefix + ": NICHT HANDELBAR"
+@@ -4837,7 +4971,7 @@ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, An
+                 block = "\n".join(lines)
+             else:
+                 block = block.rstrip() + "\n  - Regel-/Datenstatus: NICHT HANDELBAR\n"
+-            if "OHLCV-Datenhinweis:" not in block:
++            if "OHLCV-Datenhinweis:" not in scan_block:
+                 block = block.rstrip() + "\n  - OHLCV-Datenhinweis: " + note + "\n"
+         chunks.append(block)
+         cursor = block_end
+@@ -4846,7 +4980,6 @@ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, An
+     return report_text[:start] + new_section + report_text[end:]
+ 
+ 
+-
+ def validate_ohlcv_audit(audit: Mapping[str, Any], *, explicit_no_candidates: bool = False) -> list[str]:
+     """Validate audit integrity; universe-wide gaps are disclosed, not an automatic report veto.
+ 
+@@ -4922,82 +5055,3 @@ def validate_ohlcv_audit(audit: Mapping[str, Any], *, explicit_no_candidates: bo
+     # globale Datenlücke darf nicht dazu führen, dass betroffene Kandidaten
+     # stillschweigend als handelbar erscheinen.
+     return findings
+-
+-
+-def report_explicitly_declares_no_technical_candidates(report_text: str) -> bool:
+-    """Detect a plain-language zero-candidate declaration without guessing from an empty parse."""
+-    if not isinstance(report_text, str):
+-        return False
+-    section = re.search(
+-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
+-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6(?:\s*[.·](?!\d)|\s+)|\Z)", report_text
+-    )
+-    if not section:
+-        return False
+-    body = section.group(1)
+-    explicit = re.search(
+-        r"(?i)keine belastbaren technischen kandidaten|keine technischen kandidaten|"
+-        r"keine kandidaten|kein kandidat|keine handelsfreigabe", body
+-    )
+-    structured_candidate = re.search(
+-        r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?(?:Asset/Ticker|Ticker|Asset)\s*[:=]", body
+-    )
+-    return bool(explicit and not structured_candidate)
+-
+-
+-def report_has_explicit_empty_candidate_groups(report_text: str) -> bool:
+-    """Return True only when all four required candidate groups explicitly declare zero records.
+-
+-    This is deliberately stricter than a plain-language no-candidate sentence:
+-    the report must contain section 5, all four required groups exactly once,
+-    each group must explicitly be empty, and no candidate record may appear.
+-    """
+-    if not isinstance(report_text, str):
+-        return False
+-    section_match = re.search(
+-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
+-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6(?:\s*[.·](?!\d)|\s+)|\Z)",
+-        report_text,
+-    )
+-    if not section_match:
+-        return False
+-    body = section_match.group(1)
+-    required_groups = (
+-        "JETZT TECHNISCH PRÜFEN",
+-        "AUF TRIGGER WARTEN",
+-        "EREIGNIS ABWARTEN",
+-        "NICHT HANDELBAR",
+-    )
+-    group_pattern = re.compile(
+-        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*)?("
+-        + "|".join(re.escape(group) for group in sorted(required_groups, key=len, reverse=True))
+-        + r")(?:\*\*)?[ \t]*[:：][ \t]*([^\r\n]*)$"
+-    )
+-    matches = list(group_pattern.finditer(body))
+-    if len(matches) != len(required_groups):
+-        return False
+-    by_group = {}
+-    for match in matches:
+-        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
+-        by_group.setdefault(group, []).append(match)
+-    if set(by_group) != set(required_groups) or any(len(v) != 1 for v in by_group.values()):
+-        return False
+-    if re.search(
+-        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Asset/Ticker|Ticker|Asset)(?:\*\*)?[ \t]*[:=]",
+-        body,
+-    ):
+-        return False
+-    empty_markers = re.compile(
+-        r"(?i)^(?:keine kandidaten(?: in dieser gruppe)?|0 kandidaten|explizit leer|leer)[ \t.!—-]*$"
+-    )
+-    for match in matches:
+-        group_body_start = match.end()
+-        later = [m.start() for m in matches if m.start() > match.start()]
+-        group_body_end = min(later) if later else len(body)
+-        group_content = body[group_body_start:group_body_end].strip()
+-        # The inline heading marker is the preferred canonical form. For a
+-        # multiline section, accept a single explicit empty marker and nothing else.
+-        if not empty_markers.fullmatch(match.group(2).strip()):
+-            if not empty_markers.fullmatch(group_content):
+-                return False
+-    return True
+diff --git a/trading_radar_neuauswertung.py b/trading_radar_neuauswertung.py
+index aabb53e..c53d345 100644
+--- a/trading_radar_neuauswertung.py
++++ b/trading_radar_neuauswertung.py
+@@ -10,6 +10,11 @@ from trading_radar_thesen import (
+     TERMINAL_STATUSES,
+     canonicalize_thesis_status,
+ )
++from trading_radar_five_part import (
++    FIVE_SECTION_NAMES, PUBLIC_SECTION_KEY_BY_NAME,
++    extract_public_sections, public_section_matches, validate_five_part_contract,
++    _mask_fenced_code,
++)
+ 
+ RADAR_SECTIONS = (
+     "1 · Trading-Radar", "2 · Thesen-Update", "3 · Ereignisradar",
+@@ -18,12 +23,8 @@ RADAR_SECTIONS = (
+ )
+ # Public output contract. The legacy tuple above is retained for the internal
+ # validation/normalization pipeline; the final renderer emits these five chapters.
+-PUBLIC_RADAR_SECTIONS = (
+-    "1 · Gesamtmarkt und Marktregime",
+-    "2 · Relative Stärke und Kapitalrotation",
+-    "3 · Thesen, Szenarien und Vorschau",
+-    "4 · Technische Kandidaten und Trading",
+-    "5 · Portfolio-Auswirkung",
++PUBLIC_RADAR_SECTIONS = tuple(
++    f"{index} · {title}" for index, title in enumerate(FIVE_SECTION_NAMES, start=1)
+ )
+ # Canonical status vocabulary is imported from the persistence contract.
+ REQUIRED = {"thesis_id", "version", "updated_at", "data_cutoff", "thesis", "horizon", "alternative", "evidence",
+@@ -1588,26 +1589,32 @@ def audit_market_first_content(report: str) -> list[str]:
+     """
+     text = str(report or "")
+     errors: list[str] = []
+-    # Match only the eight canonical report headings. A numbered narrative list
+-    # (e.g. "2. Der 10-jährige Treasury-Zins ...") is not a section boundary.
+-    headings = list(re.finditer(
+-        r"(?im)^\s*(?:#{1,6}\s*)?(?P<number>[1-8])\s*[·.]\s*"
+-        r"(?P<title>Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
+-        r"Technische Kandidaten|Portfolio\s*&\s*Risiko|MSCI-Vergleich|Daten-/Prüfanhang)"
+-        r"\b[^\r\n]*$", text
+-    ))
++    # The public production report has five canonical sections. The legacy
++    # eight-section layout remains supported for pre-render validation only.
++    # A numbered narrative list is never a section boundary.
++    five_headings = public_section_matches(text)
+     bodies: dict[str, str] = {}
+     heading_counts: dict[str, int] = {}
+-    for i, match in enumerate(headings):
+-        title = match.group("title").strip().casefold()
+-        heading_counts[title] = heading_counts.get(title, 0) + 1
+-        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+-        # Keep the first canonical section deterministically. The old assignment
+-        # silently overwrote it when a later duplicate heading appeared, so the
+-        # audit could inspect a different/incomplete body than the one used by
+-        # the pre-save empty-candidate check.
+-        if title not in bodies:
+-            bodies[title] = text[match.end():end]
++    if five_headings:
++        bodies = extract_public_sections(text)
++        for match in five_headings:
++            key = PUBLIC_SECTION_KEY_BY_NAME.get(match.group("title").strip().casefold())
++            if key:
++                heading_counts[key] = heading_counts.get(key, 0) + 1
++    else:
++        legacy_pattern = re.compile(
++            r"(?im)^\s*(?:#{1,6}\s*)?(?P<number>[1-8])\s*[·.]\s*"
++            r"(?P<title>Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
++            r"Technische Kandidaten|Portfolio\s*&\s*Risiko|MSCI-Vergleich|Daten-/Prüfanhang)"
++            r"\b[^\r\n]*$"
++        )
++        legacy_headings = list(legacy_pattern.finditer(_mask_fenced_code(text)))
++        for i, match in enumerate(legacy_headings):
++            key = match.group("title").strip().casefold()
++            heading_counts[key] = heading_counts.get(key, 0) + 1
++            end = legacy_headings[i + 1].start() if i + 1 < len(legacy_headings) else len(text)
++            if key not in bodies:
++                bodies[key] = text[match.end():end]
+     for title, count in heading_counts.items():
+         if count > 1:
+             errors.append(
+@@ -1615,7 +1622,18 @@ def audit_market_first_content(report: str) -> list[str]:
+             )
+ 
+     def body_for(fragment: str) -> str:
+-        return next((body for title, body in bodies.items() if fragment in title), "")
++        public_aliases = {
++            "trading-radar": "gesamtmarkt_marktregime",
++            "assetklassenvergleich": "relative_staerke_kapitalrotation",
++            "thesen-update": "thesen_szenarien_vorschau",
++            "technische kandidaten": "technische_kandidaten_trading",
++            "portfolio-auswirkung": "portfolio_auswirkung",
++        }
++        key = public_aliases.get(fragment.casefold())
++        if key and key in bodies:
++            return _mask_fenced_code(bodies[key])
++        matched_body = next((body for title, body in bodies.items() if fragment in title), "")
++        return _mask_fenced_code(matched_body)
+ 
+     def has_value(
+         block: str, label_pattern: str, *, shared_placeholders: bool = False
+@@ -1682,6 +1700,9 @@ def audit_market_first_content(report: str) -> list[str]:
+         compact_register_body = thesis_content[compact_register.start():]
+         thesis = thesis_content[:compact_register.start()]
+     candidates = body_for("technische kandidaten")
++    portfolio = body_for("portfolio_auswirkung")
++    if five_headings:
++        errors.extend(validate_five_part_contract(text, require_position_payload=False))
+     if not market:
+         errors.append("MARKT-FIRST: Marktregime-Abschnitt fehlt")
+     else:
+@@ -1708,10 +1729,14 @@ def audit_market_first_content(report: str) -> list[str]:
+         def market_field_value(section: str, label: str) -> str | None:
+             # Same grammar as the normalizer: nested bullets and bold/italic
+             # Markdown around labels are presentation, not missing fields.
+-            label_pattern = (
+-                r"Indizes(?:/|\s+und\s+)Marktbreite"
+-                if label == "Indizes/Marktbreite" else re.escape(label)
+-            )
++            label_patterns = {
++                "Indizes/Marktbreite": r"Indizes(?:/|\s+und\s+)Marktbreite",
++                "Zinsen/Renditen": r"Zinsen(?:/|\s+und\s+)Renditen",
++                "Dollar/Liquidität/Volatilität": (
++                    r"Dollar(?:/|,\s*)Liquidität(?:/|\s+und\s+)Volatilität"
++                ),
++            }
++            label_pattern = label_patterns.get(label, re.escape(label))
+             match = re.search(
+                 rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
+                 rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
+@@ -2099,6 +2124,15 @@ def audit_market_first_content(report: str) -> list[str]:
+             "JETZT TECHNISCH PRÜFEN", "AUF TRIGGER WARTEN",
+             "EREIGNIS ABWARTEN", "NICHT HANDELBAR", "VERWERFEN / INVALIDIERT",
+         }
++
++        def labeled_field_value(block: str, pattern: str) -> str | None:
++            match = re.search(
++                rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
++                rf"(?:{pattern})(?:\*\*|__|\*)?[ \t]*[:=][ \t]*([^\r\n]*)",
++                block,
++            )
++            return match.group(1).strip() if match else None
++
+         for idx, pos in enumerate(candidate_starts, 1):
+             end = candidate_starts[idx] if idx < len(candidate_starts) else len(candidates)
+             block = candidates[pos:end]
+@@ -2110,12 +2144,31 @@ def audit_market_first_content(report: str) -> list[str]:
+                 for m in group_matches if m.start() < pos
+             ]
+             enclosing_group = enclosing[-1][1] if enclosing else ""
++            # A non-tradable/rejected record must explicitly state that its
++            # trigger is unavailable; requiring a fabricated actionable trigger
++            # would contradict the source-data and no-invention rules.
++            non_actionable_group = enclosing_group in {
++                "NICHT HANDELBAR", "VERWERFEN / INVALIDIERT",
++            }
+             for field, pattern in (
+                 ("Trigger", r"Trigger"),
+                 ("Gegenargument", r"Gegenargument|Gegenargumente"),
+                 ("Regel-/Datenstatus", r"Regel-/Datenstatus|Regelstatus|Datenstatus"),
+             ):
+-                if not has_value(block, pattern):
++                if field == "Trigger" and non_actionable_group:
++                    trigger_value = labeled_field_value(block, pattern)
++                    unavailable_trigger = bool(re.search(
++                        r"(?i)\b(?:NICHT VERFÜGBAR|NICHT VORHANDEN|KEIN(?:ER)? TRIGGER)\b",
++                        trigger_value or "",
++                    ))
++                    if not trigger_value or (
++                        not has_value(block, pattern) and not unavailable_trigger
++                    ):
++                        errors.append(
++                            f"MARKT-FIRST: {label}: Trigger muss konkret oder ausdrücklich "
++                            "als nicht verfügbar gekennzeichnet sein"
++                        )
++                elif not has_value(block, pattern):
+                     errors.append(f"MARKT-FIRST: {label}: Pflichtfeld '{field}' fehlt oder ist unbelegt")
+             status = re.search(
+                 r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?Statusgruppe(?:\*\*)?\s*[:=]\s*([^\r\n]+)",
+diff --git a/trading_radar_report_gate.py b/trading_radar_report_gate.py
+index 81c14bd..4fff202 100644
+--- a/trading_radar_report_gate.py
++++ b/trading_radar_report_gate.py
+@@ -3257,20 +3257,26 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
+     # must be distinguishable. A source count is not a candidate count.
+     candidate_section = _section_body(text, 5, SECTION_NAMES[4])
+     if candidate_section:
++        from trading_radar_five_part import _mask_fenced_code
++        candidate_section = _mask_fenced_code(candidate_section)
+         if not re.search(r"(?i)Kandidatenquellen\s*:", candidate_section):
+             errors.append("M-06: Verfügbare Kandidatenquellen müssen mit Quelle/Bestand nachvollziehbar ausgewiesen werden.")
+-        group_patterns = (
+-            ("bestätigte Setups", r"(?i)(?:BESTÄTIGTE\s+SETUPS|FREIGEGEBENE\s+SETUPS)"),
+-            ("Watchlist", r"(?i)WATCHLIST"),
+-            ("verworfene Kandidaten", r"(?i)(?:VERWORFENE\s+KANDIDATEN|ABGELEHNTE\s+KANDIDATEN)"),
+-        )
+-        group_matches = []
+-        for label, pattern in group_patterns:
+-            match = re.search(pattern, candidate_section)
+-            if not match:
+-                errors.append(f"M-06: Abschnitt 5 muss den Bereich '{label}' separat ausweisen (auch explizit leer).")
+-            else:
+-                group_matches.append((label, match))
++        group_matches = _m06_find_candidate_group_headings(candidate_section)
++        required_group_labels = {
++            "bestätigte Setups", "Watchlist", "verworfene Kandidaten",
++        }
++        found_group_labels = {label for label, _ in group_matches}
++        group_counts = {label: sum(1 for current, _ in group_matches if current == label)
++                        for label in required_group_labels}
++        for duplicate_label, duplicate_count in group_counts.items():
++            if duplicate_count > 1:
++                errors.append(
++                    f"M-06: Bereich '{duplicate_label}' ist mehrfach ausgewiesen ({duplicate_count})."
++                )
++        for missing_label in sorted(required_group_labels - found_group_labels):
++            errors.append(
++                f"M-06: Abschnitt 5 muss den Bereich '{missing_label}' separat ausweisen (auch explizit leer)."
++            )
+         # A ticker may appear once per status group. Duplicate source rows are
+         # consolidated upstream and retained as multiple Quellzeile references.
+         for label, match in group_matches:
+@@ -3962,14 +3968,38 @@ def validate_thesis_version_consistency(text: str) -> list[str]:
+     return errors
+ 
+ 
+-def validate_five_part_report(text: str) -> list[str]:
++def validate_five_part_report(text: str, *, annex=None) -> list[str]:
+     """Validate the public five-part report after legacy pipeline checks pass.
+ 
+     The internal eight-section validator remains available for the pre-render
+     compatibility representation; this gate validates the exact final artifact.
+     """
+-    from trading_radar_five_part import validate_five_part_structure
+-    return validate_five_part_structure(str(text or ""))
++    from trading_radar_five_part import validate_five_part_contract
++    return validate_five_part_contract(str(text or ""), annex=annex)
++
++
++def _m06_find_candidate_group_headings(candidate_section: str):
++    """Find only explicit candidate-group headings, never prose or code examples."""
++    from trading_radar_five_part import _mask_fenced_code
++    candidate_section = _mask_fenced_code(candidate_section)
++    group_patterns = (
++        (
++            "bestätigte Setups",
++            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:BESTÄTIGTE\s+SETUPS|FREIGEGEBENE\s+SETUPS)[ \t]*:",
++        ),
++        (
++            "Watchlist",
++            r"(?im)^[ \t]*(?:[-*•][ \t]*)?WATCHLIST[ \t]*:",
++        ),
++        (
++            "verworfene Kandidaten",
++            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:VERWORFENE\s+KANDIDATEN|ABGELEHNTE\s+KANDIDATEN)[ \t]*:",
++        ),
++    )
++    matches = []
++    for label, pattern in group_patterns:
++        matches.extend((label, match) for match in re.finditer(pattern, candidate_section))
++    return matches
+ 
+ 
+ def validate_report(text: str) -> list[str]:
