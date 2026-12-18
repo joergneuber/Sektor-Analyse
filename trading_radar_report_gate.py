@@ -3257,20 +3257,26 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     # must be distinguishable. A source count is not a candidate count.
     candidate_section = _section_body(text, 5, SECTION_NAMES[4])
     if candidate_section:
+        from trading_radar_five_part import _mask_fenced_code
+        candidate_section = _mask_fenced_code(candidate_section)
         if not re.search(r"(?i)Kandidatenquellen\s*:", candidate_section):
             errors.append("M-06: Verfügbare Kandidatenquellen müssen mit Quelle/Bestand nachvollziehbar ausgewiesen werden.")
-        group_patterns = (
-            ("bestätigte Setups", r"(?i)(?:BESTÄTIGTE\s+SETUPS|FREIGEGEBENE\s+SETUPS)"),
-            ("Watchlist", r"(?i)WATCHLIST"),
-            ("verworfene Kandidaten", r"(?i)(?:VERWORFENE\s+KANDIDATEN|ABGELEHNTE\s+KANDIDATEN)"),
-        )
-        group_matches = []
-        for label, pattern in group_patterns:
-            match = re.search(pattern, candidate_section)
-            if not match:
-                errors.append(f"M-06: Abschnitt 5 muss den Bereich '{label}' separat ausweisen (auch explizit leer).")
-            else:
-                group_matches.append((label, match))
+        group_matches = _m06_find_candidate_group_headings(candidate_section)
+        required_group_labels = {
+            "bestätigte Setups", "Watchlist", "verworfene Kandidaten",
+        }
+        found_group_labels = {label for label, _ in group_matches}
+        group_counts = {label: sum(1 for current, _ in group_matches if current == label)
+                        for label in required_group_labels}
+        for duplicate_label, duplicate_count in group_counts.items():
+            if duplicate_count > 1:
+                errors.append(
+                    f"M-06: Bereich '{duplicate_label}' ist mehrfach ausgewiesen ({duplicate_count})."
+                )
+        for missing_label in sorted(required_group_labels - found_group_labels):
+            errors.append(
+                f"M-06: Abschnitt 5 muss den Bereich '{missing_label}' separat ausweisen (auch explizit leer)."
+            )
         # A ticker may appear once per status group. Duplicate source rows are
         # consolidated upstream and retained as multiple Quellzeile references.
         for label, match in group_matches:
@@ -3962,14 +3968,38 @@ def validate_thesis_version_consistency(text: str) -> list[str]:
     return errors
 
 
-def validate_five_part_report(text: str) -> list[str]:
+def validate_five_part_report(text: str, *, annex=None) -> list[str]:
     """Validate the public five-part report after legacy pipeline checks pass.
 
     The internal eight-section validator remains available for the pre-render
     compatibility representation; this gate validates the exact final artifact.
     """
-    from trading_radar_five_part import validate_five_part_structure
-    return validate_five_part_structure(str(text or ""))
+    from trading_radar_five_part import validate_five_part_contract
+    return validate_five_part_contract(str(text or ""), annex=annex)
+
+
+def _m06_find_candidate_group_headings(candidate_section: str):
+    """Find only explicit candidate-group headings, never prose or code examples."""
+    from trading_radar_five_part import _mask_fenced_code
+    candidate_section = _mask_fenced_code(candidate_section)
+    group_patterns = (
+        (
+            "bestätigte Setups",
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:BESTÄTIGTE\s+SETUPS|FREIGEGEBENE\s+SETUPS)[ \t]*:",
+        ),
+        (
+            "Watchlist",
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?WATCHLIST[ \t]*:",
+        ),
+        (
+            "verworfene Kandidaten",
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:VERWORFENE\s+KANDIDATEN|ABGELEHNTE\s+KANDIDATEN)[ \t]*:",
+        ),
+    )
+    matches = []
+    for label, pattern in group_patterns:
+        matches.extend((label, match) for match in re.finditer(pattern, candidate_section))
+    return matches
 
 
 def validate_report(text: str) -> list[str]:

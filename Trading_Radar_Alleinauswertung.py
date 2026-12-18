@@ -89,7 +89,7 @@ from collections import defaultdict
 from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
 )
-from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, validate_ohlcv_audit, SECTOR_ETF_LABELS
+from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
     validate_five_part_report as validate_trading_radar_five_part_report,
@@ -103,6 +103,8 @@ from trading_radar_five_part import (
     build_technical_annex as _build_trading_radar_technical_annex,
     render_five_part_report as _render_trading_radar_five_part_report,
     restore_legacy_thesis_json_before_events as _restore_trading_radar_thesis_json,
+    public_section_matches as _trading_radar_public_section_matches,
+    _mask_fenced_code as _trading_radar_mask_markdown_code,
 )
 
 # Findings from the report-save validation stage are carried to post-save gates.
@@ -125,8 +127,117 @@ _METAL_FUTURES = {
     "PA=F": r"(?:Palladium|Palladium Futures?|Palladium Future)",
 }
 
+def _trading_radar_xlsx_download_tmp_path(destination_path: str) -> str:
+    """Return a temporary download path that retains the .xlsx suffix for openpyxl."""
+    destination = os.fspath(destination_path)
+    stem, suffix = os.path.splitext(destination)
+    if suffix.casefold() != ".xlsx":
+        raise ValueError(f"XLSX-Zielpfad muss auf .xlsx enden: {destination}")
+    return stem + ".download.tmp.xlsx"
+
+
+def _trading_radar_export_google_sheet_xlsx(
+    service,
+    spreadsheet_id: str,
+    destination_path: str,
+    *,
+    required_tabs: tuple[str, ...] = (),
+    required_sheet: str | None = None,
+    required_header: str = "Ticker",
+) -> str:
+    """Export a live Google Sheet as a validated, atomic XLSX snapshot."""
+    if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
+        raise ValueError("Google-Sheet-ID fehlt")
+    destination = os.fspath(destination_path)
+    temporary = _trading_radar_xlsx_download_tmp_path(destination)
+    if os.path.exists(destination):
+        os.remove(destination)
+    if os.path.exists(temporary):
+        os.remove(temporary)
+    try:
+        request = service.files().export_media(
+            fileId=spreadsheet_id,
+            mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        raw = request.execute()
+        if not isinstance(raw, (bytes, bytearray)) or not raw:
+            raise RuntimeError("Google-Drive-XLSX-Export lieferte keine Bytes")
+        with open(temporary, "wb") as handle:
+            handle.write(raw)
+
+        import openpyxl
+        workbook = openpyxl.load_workbook(temporary, read_only=True, data_only=True)
+        try:
+            sheet_names = list(workbook.sheetnames)
+            missing_tabs = set(required_tabs) - set(sheet_names)
+            if missing_tabs:
+                raise RuntimeError(
+                    "XLSX enthält nicht alle erforderlichen Tabs: "
+                    + ", ".join(sorted(missing_tabs))
+                )
+            if required_sheet:
+                if required_sheet not in sheet_names:
+                    raise RuntimeError(
+                        f"XLSX enthält den erforderlichen Tabellenreiter '{required_sheet}' nicht"
+                    )
+                sheets_to_check = [workbook[required_sheet]]
+            elif required_tabs:
+                sheets_to_check = [workbook[name] for name in required_tabs]
+            else:
+                sheets_to_check = [workbook[name] for name in sheet_names[:1]]
+            for worksheet in sheets_to_check:
+                header_rows = list(
+                    worksheet.iter_rows(min_row=1, max_row=5, values_only=True)
+                )
+                if not any(
+                    required_header in {str(value or "").strip() for value in row}
+                    for row in header_rows
+                ):
+                    raise RuntimeError(
+                        f"XLSX-Tab '{worksheet.title}' enthält keine "
+                        f"{required_header}-Kopfzeile in den ersten fünf Zeilen"
+                    )
+        finally:
+            workbook.close()
+        os.replace(temporary, destination)
+        return destination
+    except Exception:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+
+
 def _trading_radar_report_sections(report_text: str) -> dict[int, str]:
+    """Return canonical logical sections for either public five-part or legacy reports.
+
+    Logical keys preserve the old validator contract:
+      1 market, 2 theses, 3 events, 4 relative strength, 5 candidates,
+      6 portfolio, 8 technical annex.
+    """
     text = str(report_text or "")
+    five_matches = _trading_radar_public_section_matches(text)
+    if five_matches:
+        logical_numbers = {
+            "gesamtmarkt und marktregime": 1,
+            "relative stärke und kapitalrotation": 4,
+            "thesen, szenarien und vorschau": 2,
+            "technische kandidaten und trading": 5,
+            "portfolio-auswirkung": 6,
+        }
+        result: dict[int, str] = {}
+        for index, match in enumerate(five_matches):
+            number = logical_numbers[match.group("title").strip().casefold()]
+            end = five_matches[index + 1].start() if index + 1 < len(five_matches) else len(text)
+            result.setdefault(number, text[match.end():end])
+        market = result.get(1, "")
+        event_start = market.find("[[TRADING_RADAR_EVENTS_BEGIN]]")
+        event_end = market.find("[[TRADING_RADAR_EVENTS_END]]")
+        if event_start >= 0 and event_end > event_start:
+            result[3] = market[event_start + len("[[TRADING_RADAR_EVENTS_BEGIN]]"):event_end]
+        else:
+            result[3] = ""
+        return result
+
     matches = list(_SECTION_RE.finditer(text))
     result: dict[int, str] = {}
     for index, match in enumerate(matches):
@@ -604,6 +715,74 @@ def _trading_radar_validate_market_summary_snapshot_consistency(report_text):
     index_metrics = _trading_radar_index_snapshot_metrics(snapshot)
     for line in executive_current.splitlines():
         errors.extend(_trading_radar_validate_current_index_summary_line(line, index_metrics))
+
+    # VIX and DXY are part of the canonical executive risk block. Their
+    # repeated values must agree with the exact same-run live snapshot.
+    snapshot_vix_values = {
+        float(value.replace(",", "."))
+        for value in re.findall(
+            r"(?i)(?:\bVIX\b|\^VIX)\)?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
+            snapshot,
+        )
+    }
+    snapshot_dxy_values = {
+        float(value.replace(",", "."))
+        for value in re.findall(
+            r"(?i)\bDXY\s*(?:\([^)]*\))?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
+            snapshot,
+        )
+    }
+    snapshot_date_match = re.search(
+        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    snapshot_date = snapshot_date_match.group(1) if snapshot_date_match else None
+    summary_without_snapshot = re.sub(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        "",
+        executive_current,
+    )
+    if len(snapshot_vix_values) == 1:
+        expected_vix = next(iter(snapshot_vix_values))
+        for line in summary_without_snapshot.splitlines():
+            date_match = re.search(r"(?i)\bDatenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", line)
+            observation_date = date_match.group(1) if date_match else None
+            for value in re.findall(
+                r"(?i)(?:\bVIX\b|\^VIX)\)?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
+                line,
+            ):
+                actual = float(value.replace(",", "."))
+                if (
+                    abs(actual - expected_vix) > 0.005
+                    and (not observation_date or observation_date == snapshot_date)
+                ):
+                    errors.append(
+                        "Berichtskonsistenz: undatierter/gleichdatiger VIX in der Executive Summary "
+                        f"weicht vom Live-Snapshot ab ({actual:.2f} statt {expected_vix:.2f})."
+                    )
+    elif snapshot_vix_values:
+        errors.append("Berichtskonsistenz: Live-Snapshot enthält widersprüchliche VIX-Werte.")
+    if len(snapshot_dxy_values) == 1:
+        expected_dxy = next(iter(snapshot_dxy_values))
+        for line in summary_without_snapshot.splitlines():
+            date_match = re.search(r"(?i)\bDatenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", line)
+            observation_date = date_match.group(1) if date_match else None
+            for value in re.findall(
+                r"(?i)\bDXY\s*(?:\([^)]*\))?\s*:\s*([0-9]+(?:[.,][0-9]+)?)",
+                line,
+            ):
+                actual = float(value.replace(",", "."))
+                if (
+                    abs(actual - expected_dxy) > 0.005
+                    and (not observation_date or observation_date == snapshot_date)
+                ):
+                    errors.append(
+                        "Berichtskonsistenz: undatierter/gleichdatiger DXY/Dollarproxy in der Executive Summary "
+                        f"weicht vom Live-Snapshot ab ({actual:.2f} statt {expected_dxy:.2f})."
+                    )
+    elif snapshot_dxy_values:
+        errors.append("Berichtskonsistenz: Live-Snapshot enthält widersprüchliche DXY-Werte.")
 
     sector_rows = {}
     row_pattern = re.compile(
@@ -1326,35 +1505,19 @@ def lade_offenen_positionen_check_tab2():
             f"modified={master.get('modifiedTime')} | folder={DRIVE_FOLDER_ID}"
         )
 
-        # Run-bound byte-preserving workbook export of the exact same Drive
-        # master. This retains both tabs as the source artifact for the annex;
-        # the CSV/Sheets reads below remain the operational facts pipeline.
+        # Run-bound export of the exact same Drive master. The helper keeps the
+        # temporary file's .xlsx suffix (openpyxl rejects a generic .tmp suffix),
+        # validates both original tabs and atomically publishes the snapshot.
         master_xlsx_path = os.path.join(os.getcwd(), "Offene Positionen+Check.xlsx")
-        master_xlsx_tmp = master_xlsx_path + ".download.tmp"
         if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
             _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = None
-        if os.path.exists(master_xlsx_path):
-            os.remove(master_xlsx_path)
         try:
-            export_request = service.files().export_media(
-                fileId=spreadsheet_id,
-                mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            _trading_radar_export_google_sheet_xlsx(
+                service,
+                spreadsheet_id,
+                master_xlsx_path,
+                required_tabs=("Offene Positionen+Check", "Geschlossene Positionen"),
             )
-            with io.FileIO(master_xlsx_tmp, "wb") as handle:
-                downloader = MediaIoBaseDownload(handle, export_request)
-                done = False
-                while not done:
-                    _, done = downloader.next_chunk()
-            import openpyxl
-            workbook_check = openpyxl.load_workbook(master_xlsx_tmp, read_only=True, data_only=True)
-            required_tabs = {"Offene Positionen+Check", "Geschlossene Positionen"}
-            if not required_tabs.issubset(set(workbook_check.sheetnames)):
-                raise RuntimeError(
-                    "Master-XLSX enthält nicht beide erforderlichen Tabs: "
-                    + ", ".join(sorted(required_tabs - set(workbook_check.sheetnames)))
-                )
-            workbook_check.close()
-            os.replace(master_xlsx_tmp, master_xlsx_path)
             if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
                 _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene Positionen+Check.xlsx"] = master_xlsx_path
             print(f"10.5 MASTER-XLSX: beide Originaltabs exportiert -> {master_xlsx_path}")
@@ -1363,9 +1526,49 @@ def lade_offenen_positionen_check_tab2():
                 "WARNUNG 10.5: Vollständiger Master-XLSX-Export nicht verfügbar; "
                 f"CSV-/Tab-2-Fakten bleiben getrennt, Anlagen-Gate wird sperren ({type(export_exc).__name__}: {export_exc})."
             )
-        finally:
-            if os.path.exists(master_xlsx_tmp):
-                os.remove(master_xlsx_tmp)
+
+
+        # The independently maintained Offene_Positionen Google Sheet is a
+        # secondary plausibility source. Export the exact Drive file to XLSX;
+        # never substitute the operational CSV or the master sheet for it.
+        secondary_xlsx_path = os.path.join(os.getcwd(), "Offene_Positionen.xlsx")
+        if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
+            _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene_Positionen.xlsx"] = None
+        try:
+            secondary_request = service.files().list(
+                q=f"name='Offene_Positionen' and mimeType='application/vnd.google-apps.spreadsheet' and '{DRIVE_FOLDER_ID}' in parents and trashed=false",
+                spaces="drive",
+                fields="files(id,name,modifiedTime,parents)",
+                orderBy="modifiedTime desc",
+                pageSize=10,
+            )
+            secondary_result = _execute_google_api_request_with_retry(
+                secondary_request, context="Drive-Dateisuche sekundäre Positionsquelle"
+            )
+            secondary_files = secondary_result.get("files", [])
+            if len(secondary_files) != 1:
+                raise RuntimeError(
+                    "Sekundäre Google-Sheet-Quelle 'Offene_Positionen' fehlt oder ist nicht eindeutig "
+                    f"(Treffer={len(secondary_files)})."
+                )
+            secondary_id = secondary_files[0]["id"]
+            _trading_radar_export_google_sheet_xlsx(
+                service,
+                secondary_id,
+                secondary_xlsx_path,
+                required_sheet="Offene_Positionen",
+            )
+            if isinstance(_GEMINI_EINGABEDATEIEN_AUSWERTUNG, dict):
+                _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Offene_Positionen.xlsx"] = secondary_xlsx_path
+            print(
+                "10.5 SEKUNDÄR-XLSX: Offene_Positionen aus Google Drive exportiert "
+                f"-> {secondary_xlsx_path} | drive_file_id={secondary_id}"
+            )
+        except Exception as secondary_export_exc:
+            print(
+                "WARNUNG 10.5: Sekundärer Positions-XLSX-Export nicht verfügbar; "
+                f"Anlagen-Gate bleibt gesperrt ({type(secondary_export_exc).__name__}: {secondary_export_exc})."
+            )
 
         metadata_request = sheets.spreadsheets().get(
             spreadsheetId=spreadsheet_id,
@@ -22933,14 +23136,10 @@ def _trading_radar_kandidaten_aus_abschnitt5(report_text):
     """
     if not isinstance(report_text, str):
         return []
-    section_match = re.search(
-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6\s*[.·]|\Z)",
-        report_text,
-    )
-    if not section_match:
+    body = get_candidate_section_body(report_text)
+    if not body:
         return []
-    body = section_match.group(1)
+    body = _trading_radar_mask_markdown_code(body)
     # OHLCV-Kandidaten sind nur Datensätze mit einer aktiven Prüfrolle.
     # Explizit als NICHT HANDELBAR oder VERWERFEN/INVALIDIERT markierte
     # Archiv-/Negativdatensätze bleiben im Bericht sichtbar, dürfen aber nicht
@@ -26801,7 +27000,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 )
                 validation_errors.extend(
                     "Finales Fünfteil-Gate: " + finding
-                    for finding in validate_trading_radar_five_part_report(text)
+                    for finding in validate_trading_radar_five_part_report(text, annex=_annex_result)
                 )
                 print(
                     "TRADING_RADAR_TECHNICAL_ANNEX="
@@ -27731,14 +27930,122 @@ if __name__ == "__main__":
                 finality_findings.append("Berichtskonsistenz: " + str(finding))
         else:
             print("TRADING_RADAR_REPORT_CONSISTENCY_GATE=PASS")
-        # All post-save audits have now completed and may have appended content
-        # or downgraded the status. Persist the single authoritative marker last.
+        # Persist the authoritative marker, then validate the exact bytes that
+        # will be published. This final contract check runs after every append,
+        # normalization and consistency mutation, including the status marker.
         report_text = _trading_radar_report_text_with_final_status_at_eof(
             report_text, fachlich_final
         )
         with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
             report_handle.write(report_text)
-        _TRADING_RADAR_FINALITY_FINDINGS = list(finality_findings)
+        with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+            report_text = report_handle.read()
+        persisted_public_findings = []
+        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
+            persisted_public_findings.extend(
+                "Finaler Fünf-Abschnitt-Vertrag: " + finding
+                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"))
+            )
+            persisted_public_findings.extend(
+                "Finales Market-First-Inhaltsaudit: " + finding
+                for finding in audit_market_first_content(report_text)
+            )
+            try:
+                persisted_public_findings.extend(
+                    "Finale Berichtskonsistenz: " + finding
+                    for finding in _trading_radar_validate_report_consistency(report_text)
+                )
+            except Exception as final_consistency_exc:
+                persisted_public_findings.append(
+                    "Finale Berichtskonsistenz konnte nicht geprüft werden: "
+                    f"{type(final_consistency_exc).__name__}: {final_consistency_exc}"
+                )
+        if persisted_public_findings:
+            fachlich_final = "NICHT_FINAL"
+            finality_findings.extend(persisted_public_findings)
+            report_text = _trading_radar_report_text_with_final_status_at_eof(
+                report_text, fachlich_final
+            )
+            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                report_handle.write(report_text)
+        # Read-back verification: no in-memory-only success can qualify the
+        # published artifact. A failed read-back or marker check is fail-closed.
+        try:
+            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+                persisted_report_text = report_handle.read()
+            persisted_status = re.findall(
+                r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
+                persisted_report_text,
+            )
+            if len(persisted_status) != 1:
+                raise ValueError("gespeicherter Fachstatusmarker fehlt oder ist nicht eindeutig")
+            if persisted_status[0] != fachlich_final:
+                raise ValueError("gespeicherter Fachstatusmarker weicht vom berechneten Status ab")
+            if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
+                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"))
+                if readback_findings:
+                    fachlich_final = "NICHT_FINAL"
+                    finality_findings.extend(
+                        "Read-back Fünf-Abschnitt-Vertrag: " + finding
+                        for finding in readback_findings
+                    )
+                    persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
+                        persisted_report_text, fachlich_final
+                    )
+                    with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                        report_handle.write(persisted_report_text)
+        except Exception as readback_exc:
+            fachlich_final = "NICHT_FINAL"
+            finality_findings.append(
+                "Read-back-Prüfung des gespeicherten Berichts fehlgeschlagen: "
+                f"{type(readback_exc).__name__}: {readback_exc}"
+            )
+            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+                persisted_report_text = report_handle.read()
+            persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
+                persisted_report_text, fachlich_final
+            )
+            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                report_handle.write(persisted_report_text)
+        # Final read after any last fail-closed status rewrite. The content
+        # contract is checked against this exact persisted representation too.
+        with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+            persisted_report_text = report_handle.read()
+        final_marker = re.findall(
+            r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
+            persisted_report_text,
+        )
+        if len(final_marker) != 1 or final_marker[0] != fachlich_final:
+            fachlich_final = "NICHT_FINAL"
+            finality_findings.append(
+                "Finaler Read-back: gespeicherter Fachstatusmarker ist nicht eindeutig/konsistent"
+            )
+            persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
+                persisted_report_text, fachlich_final
+            )
+            with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                report_handle.write(persisted_report_text)
+            with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+                persisted_report_text = report_handle.read()
+        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
+            final_saved_contract_findings = validate_trading_radar_five_part_report(
+                persisted_report_text, annex=globals().get("_annex_result")
+            )
+            if final_saved_contract_findings:
+                fachlich_final = "NICHT_FINAL"
+                finality_findings.extend(
+                    "Letzte gespeicherte Vertragsprüfung: " + finding
+                    for finding in final_saved_contract_findings
+                )
+                persisted_report_text = _trading_radar_report_text_with_final_status_at_eof(
+                    persisted_report_text, fachlich_final
+                )
+                with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                    report_handle.write(persisted_report_text)
+                with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
+                    persisted_report_text = report_handle.read()
+        report_text = persisted_report_text
+        _TRADING_RADAR_FINALITY_FINDINGS = list(dict.fromkeys(finality_findings))
         print(f"TRADING_RADAR_FINALITY_FINDINGS_COUNT={len(finality_findings)}")
         for finding in finality_findings:
             safe_finding = re.sub(r"[\r\n]+", " ", str(finding)).strip()

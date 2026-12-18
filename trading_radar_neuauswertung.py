@@ -10,6 +10,11 @@ from trading_radar_thesen import (
     TERMINAL_STATUSES,
     canonicalize_thesis_status,
 )
+from trading_radar_five_part import (
+    FIVE_SECTION_NAMES, PUBLIC_SECTION_KEY_BY_NAME,
+    extract_public_sections, public_section_matches, validate_five_part_contract,
+    _mask_fenced_code,
+)
 
 RADAR_SECTIONS = (
     "1 · Trading-Radar", "2 · Thesen-Update", "3 · Ereignisradar",
@@ -18,12 +23,8 @@ RADAR_SECTIONS = (
 )
 # Public output contract. The legacy tuple above is retained for the internal
 # validation/normalization pipeline; the final renderer emits these five chapters.
-PUBLIC_RADAR_SECTIONS = (
-    "1 · Gesamtmarkt und Marktregime",
-    "2 · Relative Stärke und Kapitalrotation",
-    "3 · Thesen, Szenarien und Vorschau",
-    "4 · Technische Kandidaten und Trading",
-    "5 · Portfolio-Auswirkung",
+PUBLIC_RADAR_SECTIONS = tuple(
+    f"{index} · {title}" for index, title in enumerate(FIVE_SECTION_NAMES, start=1)
 )
 # Canonical status vocabulary is imported from the persistence contract.
 REQUIRED = {"thesis_id", "version", "updated_at", "data_cutoff", "thesis", "horizon", "alternative", "evidence",
@@ -1588,26 +1589,32 @@ def audit_market_first_content(report: str) -> list[str]:
     """
     text = str(report or "")
     errors: list[str] = []
-    # Match only the eight canonical report headings. A numbered narrative list
-    # (e.g. "2. Der 10-jährige Treasury-Zins ...") is not a section boundary.
-    headings = list(re.finditer(
-        r"(?im)^\s*(?:#{1,6}\s*)?(?P<number>[1-8])\s*[·.]\s*"
-        r"(?P<title>Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
-        r"Technische Kandidaten|Portfolio\s*&\s*Risiko|MSCI-Vergleich|Daten-/Prüfanhang)"
-        r"\b[^\r\n]*$", text
-    ))
+    # The public production report has five canonical sections. The legacy
+    # eight-section layout remains supported for pre-render validation only.
+    # A numbered narrative list is never a section boundary.
+    five_headings = public_section_matches(text)
     bodies: dict[str, str] = {}
     heading_counts: dict[str, int] = {}
-    for i, match in enumerate(headings):
-        title = match.group("title").strip().casefold()
-        heading_counts[title] = heading_counts.get(title, 0) + 1
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
-        # Keep the first canonical section deterministically. The old assignment
-        # silently overwrote it when a later duplicate heading appeared, so the
-        # audit could inspect a different/incomplete body than the one used by
-        # the pre-save empty-candidate check.
-        if title not in bodies:
-            bodies[title] = text[match.end():end]
+    if five_headings:
+        bodies = extract_public_sections(text)
+        for match in five_headings:
+            key = PUBLIC_SECTION_KEY_BY_NAME.get(match.group("title").strip().casefold())
+            if key:
+                heading_counts[key] = heading_counts.get(key, 0) + 1
+    else:
+        legacy_pattern = re.compile(
+            r"(?im)^\s*(?:#{1,6}\s*)?(?P<number>[1-8])\s*[·.]\s*"
+            r"(?P<title>Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
+            r"Technische Kandidaten|Portfolio\s*&\s*Risiko|MSCI-Vergleich|Daten-/Prüfanhang)"
+            r"\b[^\r\n]*$"
+        )
+        legacy_headings = list(legacy_pattern.finditer(_mask_fenced_code(text)))
+        for i, match in enumerate(legacy_headings):
+            key = match.group("title").strip().casefold()
+            heading_counts[key] = heading_counts.get(key, 0) + 1
+            end = legacy_headings[i + 1].start() if i + 1 < len(legacy_headings) else len(text)
+            if key not in bodies:
+                bodies[key] = text[match.end():end]
     for title, count in heading_counts.items():
         if count > 1:
             errors.append(
@@ -1615,7 +1622,18 @@ def audit_market_first_content(report: str) -> list[str]:
             )
 
     def body_for(fragment: str) -> str:
-        return next((body for title, body in bodies.items() if fragment in title), "")
+        public_aliases = {
+            "trading-radar": "gesamtmarkt_marktregime",
+            "assetklassenvergleich": "relative_staerke_kapitalrotation",
+            "thesen-update": "thesen_szenarien_vorschau",
+            "technische kandidaten": "technische_kandidaten_trading",
+            "portfolio-auswirkung": "portfolio_auswirkung",
+        }
+        key = public_aliases.get(fragment.casefold())
+        if key and key in bodies:
+            return _mask_fenced_code(bodies[key])
+        matched_body = next((body for title, body in bodies.items() if fragment in title), "")
+        return _mask_fenced_code(matched_body)
 
     def has_value(
         block: str, label_pattern: str, *, shared_placeholders: bool = False
@@ -1682,6 +1700,9 @@ def audit_market_first_content(report: str) -> list[str]:
         compact_register_body = thesis_content[compact_register.start():]
         thesis = thesis_content[:compact_register.start()]
     candidates = body_for("technische kandidaten")
+    portfolio = body_for("portfolio_auswirkung")
+    if five_headings:
+        errors.extend(validate_five_part_contract(text, require_position_payload=False))
     if not market:
         errors.append("MARKT-FIRST: Marktregime-Abschnitt fehlt")
     else:
@@ -1708,10 +1729,14 @@ def audit_market_first_content(report: str) -> list[str]:
         def market_field_value(section: str, label: str) -> str | None:
             # Same grammar as the normalizer: nested bullets and bold/italic
             # Markdown around labels are presentation, not missing fields.
-            label_pattern = (
-                r"Indizes(?:/|\s+und\s+)Marktbreite"
-                if label == "Indizes/Marktbreite" else re.escape(label)
-            )
+            label_patterns = {
+                "Indizes/Marktbreite": r"Indizes(?:/|\s+und\s+)Marktbreite",
+                "Zinsen/Renditen": r"Zinsen(?:/|\s+und\s+)Renditen",
+                "Dollar/Liquidität/Volatilität": (
+                    r"Dollar(?:/|,\s*)Liquidität(?:/|\s+und\s+)Volatilität"
+                ),
+            }
+            label_pattern = label_patterns.get(label, re.escape(label))
             match = re.search(
                 rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
                 rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
@@ -2099,6 +2124,15 @@ def audit_market_first_content(report: str) -> list[str]:
             "JETZT TECHNISCH PRÜFEN", "AUF TRIGGER WARTEN",
             "EREIGNIS ABWARTEN", "NICHT HANDELBAR", "VERWERFEN / INVALIDIERT",
         }
+
+        def labeled_field_value(block: str, pattern: str) -> str | None:
+            match = re.search(
+                rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
+                rf"(?:{pattern})(?:\*\*|__|\*)?[ \t]*[:=][ \t]*([^\r\n]*)",
+                block,
+            )
+            return match.group(1).strip() if match else None
+
         for idx, pos in enumerate(candidate_starts, 1):
             end = candidate_starts[idx] if idx < len(candidate_starts) else len(candidates)
             block = candidates[pos:end]
@@ -2110,12 +2144,31 @@ def audit_market_first_content(report: str) -> list[str]:
                 for m in group_matches if m.start() < pos
             ]
             enclosing_group = enclosing[-1][1] if enclosing else ""
+            # A non-tradable/rejected record must explicitly state that its
+            # trigger is unavailable; requiring a fabricated actionable trigger
+            # would contradict the source-data and no-invention rules.
+            non_actionable_group = enclosing_group in {
+                "NICHT HANDELBAR", "VERWERFEN / INVALIDIERT",
+            }
             for field, pattern in (
                 ("Trigger", r"Trigger"),
                 ("Gegenargument", r"Gegenargument|Gegenargumente"),
                 ("Regel-/Datenstatus", r"Regel-/Datenstatus|Regelstatus|Datenstatus"),
             ):
-                if not has_value(block, pattern):
+                if field == "Trigger" and non_actionable_group:
+                    trigger_value = labeled_field_value(block, pattern)
+                    unavailable_trigger = bool(re.search(
+                        r"(?i)\b(?:NICHT VERFÜGBAR|NICHT VORHANDEN|KEIN(?:ER)? TRIGGER)\b",
+                        trigger_value or "",
+                    ))
+                    if not trigger_value or (
+                        not has_value(block, pattern) and not unavailable_trigger
+                    ):
+                        errors.append(
+                            f"MARKT-FIRST: {label}: Trigger muss konkret oder ausdrücklich "
+                            "als nicht verfügbar gekennzeichnet sein"
+                        )
+                elif not has_value(block, pattern):
                     errors.append(f"MARKT-FIRST: {label}: Pflichtfeld '{field}' fehlt oder ist unbelegt")
             status = re.search(
                 r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?Statusgruppe(?:\*\*)?\s*[:=]\s*([^\r\n]+)",

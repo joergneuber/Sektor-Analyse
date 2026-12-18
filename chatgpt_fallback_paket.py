@@ -29,7 +29,6 @@ DATA_PATTERNS = [
     "Offene Positionen+Check.csv", "Offene Positionen+Check.xlsx",
     "Offene_Positionen.csv", "Offene_Positionen(*).csv", "Offene_Positionen.xlsx",
     "Geschlossene Positionen_Tab2.csv",
-    "NICHT_HANDELBAR_168*.csv", "NICHT_HANDELBAR_168*.json",
     "Trendwende_Setups(*).csv", "Trendwende_Briefing(*).txt",
     "Short_Setups(*).csv", "Short_Briefing(*).txt",
     "Einzel_Check_Aufstiege(*).txt", "Einzel_Check_A_Meldungen(*).txt",
@@ -243,16 +242,11 @@ PRÜFEN, AUF TRIGGER WARTEN, EREIGNIS ABWARTEN und NICHT HANDELBAR. Watchlist
 klar von bestätigten Setups trennen. Jeder Kandidat benötigt Identität, Quelle,
 Status/Begründung, Trigger und Gegenargument. Einstieg, Stop, TP1, TP2 und CRV
 nur übernehmen, wenn sie aus den Originalquellen belegt oder nach unveränderter
-bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Die 168 NICHT-HANDELBAR-Datensätze des
-Hebeltrader-Bereichs sind Nicht-A-Kandidaten und keine fehlenden A-Kandidaten.
-Wenn sie im aktuellen Tagesbericht unter NICHT HANDELBAR einzeln mit Asset/Ticker,
-Setup-ID, Quelle, Quellzeile und Statusgruppe ausgewiesen sind, müssen genau diese
-168 Datensätze unverändert als aktuelle Berichtsevidenz in die technische Anlage
-übernommen werden. Sie dürfen nicht allein wegen ihrer Statusgruppe das
-Vollständigkeits-Gate sperren und dürfen niemals zu handelbaren Kandidaten
-hochgestuft werden. Nicht aus älteren Berichten rekonstruieren. Nur wenn der
-aktuelle Bericht diese 168 eindeutig identifizierbaren Datensätze nicht vollständig
-enthält, die konkrete Vollständigkeitslücke benennen.
+bestehender Regel berechnet sind. Fehlende Werte niemals erfinden. Nicht handelbare oder verworfene Kandidaten
+dürfen sichtbar bleiben und müssen klar von aktiven Handelschancen getrennt
+werden. Ihre Statusgruppe darf sie niemals zu handelbaren Kandidaten hochstufen.
+Es gibt keine historische feste Sollanzahl und keinen gesonderten historischen
+Vollständigkeitsnachweis im Bericht oder in der technischen Anlage.
 
 INHALTLICHE PFLICHTEN AUS DER UNVERÄNDERTEN MASTER-SPEZIFIKATION
 Die folgenden bisherigen Master-Bausteine bleiben inhaltlich erhalten, sind

@@ -4783,8 +4783,142 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
 
 
 
+def _trading_radar_candidate_section_bounds(report_text: str) -> tuple[int, int] | None:
+    """Locate the candidate section through the canonical public contract or legacy layout."""
+    if not isinstance(report_text, str):
+        return None
+    from trading_radar_five_part import (
+        FIVE_SECTION_NAMES, _mask_fenced_code, public_section_matches,
+    )
+
+    public_matches = public_section_matches(report_text)
+    public_candidates = [
+        match for match in public_matches
+        if match.group("title").strip().casefold() == FIVE_SECTION_NAMES[3].casefold()
+    ]
+    if public_candidates:
+        if len(public_candidates) != 1:
+            return None
+        candidate_match = public_candidates[0]
+        later_public = [
+            match for match in public_matches if match.start() > candidate_match.start()
+        ]
+        if not later_public or later_public[0].group("title").strip().casefold() != FIVE_SECTION_NAMES[4].casefold():
+            return None
+        return candidate_match.end(), later_public[0].start()
+
+    masked_report = _mask_fenced_code(report_text)
+    legacy = re.search(
+        r"(?im)^[ \t]{0,3}(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n",
+        masked_report,
+    )
+    if legacy:
+        start = legacy.end()
+        next_heading = re.search(
+            r"(?im)^[ \t]{0,3}(?:#{1,6}\s*)?6\s*[.·]\s*Portfolio\s*&\s*Risiko[^\r\n]*$",
+            masked_report[start:],
+        )
+        return (start, start + next_heading.start()) if next_heading else (start, len(report_text))
+    return None
+
+
+def get_candidate_section_body(report_text: str) -> str:
+    """Return the candidate-section body from either supported report layout."""
+    bounds = _trading_radar_candidate_section_bounds(report_text)
+    if not bounds:
+        return ""
+    start, end = bounds
+    return report_text[start:end]
+
+
+def _candidate_group_bodies(candidate_section: str):
+    from trading_radar_five_part import _mask_fenced_code
+    candidate_section = _mask_fenced_code(candidate_section)
+    required_groups = (
+        "JETZT TECHNISCH PRÜFEN",
+        "AUF TRIGGER WARTEN",
+        "EREIGNIS ABWARTEN",
+        "NICHT HANDELBAR",
+    )
+    group_pattern = re.compile(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*)?("
+        + "|".join(re.escape(group) for group in sorted(required_groups, key=len, reverse=True))
+        + r")(?:\*\*)?[ \t]*[:：][ \t]*([^\r\n]*)$"
+    )
+    matches = list(group_pattern.finditer(candidate_section))
+    if len(matches) != len(required_groups):
+        return None
+    by_group = {}
+    for match in matches:
+        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
+        by_group.setdefault(group, []).append(match)
+    if set(by_group) != set(required_groups) or any(len(items) != 1 for items in by_group.values()):
+        return None
+    bodies = {}
+    ordered = sorted(matches, key=lambda match: match.start())
+    for index, match in enumerate(ordered):
+        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
+        end = ordered[index + 1].start() if index + 1 < len(ordered) else len(candidate_section)
+        inline = (match.group(2) or "").strip()
+        remainder = candidate_section[match.end():end].strip()
+        bodies[group] = "\n".join(part for part in (inline, remainder) if part).strip()
+    return bodies
+
+
+def report_explicitly_declares_no_technical_candidates(report_text: str) -> bool:
+    """True only if all actionable groups are explicitly empty and every remaining record is non-tradable."""
+    return report_has_explicit_empty_candidate_groups(report_text)
+
+
+def report_has_explicit_empty_candidate_groups(report_text: str) -> bool:
+    """Validate all four groups: three actionable groups empty; non-tradable records fully classified."""
+    body = get_candidate_section_body(report_text)
+    if not body:
+        return False
+    groups = _candidate_group_bodies(body)
+    if groups is None:
+        return False
+    empty_marker = re.compile(
+        r"(?i)^(?:keine kandidaten(?: in dieser gruppe)?|0 kandidaten|explizit leer|leer)[ \t.!—-]*$"
+    )
+    candidate_start = re.compile(r"(?im)^[ \t]*[-*•][ \t]+Asset/Ticker\s*[:：=]")
+    # No actionable candidate may be hidden inside a group declared empty.
+    for group in (
+        "JETZT TECHNISCH PRÜFEN",
+        "AUF TRIGGER WARTEN",
+        "EREIGNIS ABWARTEN",
+    ):
+        group_body = groups[group]
+        if candidate_start.search(group_body) or not empty_marker.fullmatch(group_body):
+            return False
+    # The non-tradable group may legitimately contain records. Every such record
+    # must explicitly remain in that group; no actionable record is accepted here.
+    nontradable_body = groups["NICHT HANDELBAR"]
+    starts = list(candidate_start.finditer(nontradable_body))
+    if not starts:
+        return bool(empty_marker.fullmatch(nontradable_body))
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(nontradable_body)
+        chunk = nontradable_body[match.start():end]
+        status = re.search(
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?Statusgruppe\s*[:：=]\s*([^\r\n]+)",
+            chunk,
+        )
+        normalized_status = (
+            re.sub(r"\s+", " ", status.group(1)).strip().upper()
+            if status else ""
+        )
+        if normalized_status not in {
+            "NICHT HANDELBAR",
+            "VERWERFEN / INVALIDIERT",
+            "VERWORFEN / INVALIDIERT",
+        }:
+            return False
+    return True
+
+
 def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, Any]) -> str:
-    """Mark only affected section-5 candidates non-tradable; keep unrelated report usable."""
+    """Mark only affected candidates non-tradable in either report layout."""
     affected = {
         str(t).strip().upper()
         for key in ("missing_tickers", "stale_tickers", "recent_invalid_ohlcv_tickers")
@@ -4792,44 +4926,44 @@ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, An
     }
     if not affected:
         return report_text
-    headings = list(re.finditer(r"(?im)^\s*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten\s*$", report_text))
-    if len(headings) != 1:
+    bounds = _trading_radar_candidate_section_bounds(report_text)
+    if not bounds:
         return report_text
-    start = headings[0].end()
-    next_heading = re.search(r"(?im)^\s*(?:#{1,6}\s*)?6\s*[.·]\s*Portfolio\s*&\s*Risiko\s*$", report_text[start:])
-    if not next_heading:
-        return report_text
-    end = start + next_heading.start()
+    start, end = bounds
     section = report_text[start:end]
-    # Candidate blocks begin at a bullet containing Asset/Ticker; field lines remain in the block.
-    starts = list(re.finditer(r"(?im)^\s*[-*•]\s+.*Asset/Ticker\s*[:：]", section))
+    from trading_radar_five_part import _mask_fenced_code
+    scan_section = _mask_fenced_code(section)
+    starts = list(re.finditer(r"(?im)^[ \t]*[-*•][ \t]+.*Asset/Ticker\s*[:：]", scan_section))
     if not starts:
-        starts = list(re.finditer(r"(?im)^\s*[-*•]\s+.*(?:Asset/Ticker|Ticker|Asset)\s*[:：=]", section))
+        starts = list(re.finditer(r"(?im)^[ \t]*[-*•][ \t]+.*(?:Asset/Ticker|Ticker|Asset)\s*[:：=]", scan_section))
     if not starts:
         return report_text
     chunks = []
     cursor = 0
-    for i, match in enumerate(starts):
+    for index, match in enumerate(starts):
         chunks.append(section[cursor:match.start()])
-        block_end = starts[i+1].start() if i+1 < len(starts) else len(section)
+        block_end = starts[index + 1].start() if index + 1 < len(starts) else len(section)
         block = section[match.start():block_end]
-        ticker_values = set(re.findall(r"\(([A-Z0-9.^=!-]+(?:\.[A-Z0-9]+)?)\)", block, re.I))
-        ticker_values.update(re.findall(r"(?i)(?:Ticker|Asset/Ticker)\s*[:：=]\s*([A-Z0-9.^=!-]+)", block))
+        scan_block = scan_section[match.start():block_end]
+        ticker_values = set(re.findall(r"\(([A-Z0-9.^=!-]+(?:\.[A-Z0-9]+)?)\)", scan_block, re.I))
+        ticker_values.update(re.findall(r"(?i)(?:Ticker|Asset/Ticker)\s*[:：=]\s*([A-Z0-9.^=!-]+)", scan_block))
         matched_affected = sorted(t.upper() for t in ticker_values if t.upper() in affected)
-        plain_block = re.sub(r"\*\*([^*]+):\*\*", r"\1:", block)
+        plain_block = re.sub(r"\*\*([^*]+):\*\*", r"\1:", scan_block)
         existing_nontradable = re.search(
             r"(?i)(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=]\s*NICHT HANDELBAR",
             plain_block,
         )
         if matched_affected and not existing_nontradable:
             status_pattern = re.compile(
-                r"(?im)^\s*(?:[-*•]\s*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=].*$"
+                r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=].*$"
             )
             note = "OHLCV für " + ", ".join(matched_affected) + " nicht aktuell/vollständig; Setup bis zur Datenprüfung nicht handelbar"
             if status_pattern.search(plain_block):
                 lines = block.splitlines()
+                scan_lines = scan_block.splitlines()
                 for line_index, line in enumerate(lines):
-                    plain_line = re.sub(r"\*\*([^*]+):\*\*", r"\1:", line)
+                    scan_line = scan_lines[line_index] if line_index < len(scan_lines) else ""
+                    plain_line = re.sub(r"\*\*([^*]+):\*\*", r"\1:", scan_line)
                     if re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Regel[-/ ]*Datenstatus|Regelstatus|Datenstatus)\s*[:：=]", plain_line):
                         prefix = re.split(r"[:：=]", plain_line, maxsplit=1)[0].strip().lstrip("-*• ").strip()
                         lines[line_index] = "  - " + prefix + ": NICHT HANDELBAR"
@@ -4837,14 +4971,13 @@ def downgrade_ohlcv_affected_candidates(report_text: str, audit: Mapping[str, An
                 block = "\n".join(lines)
             else:
                 block = block.rstrip() + "\n  - Regel-/Datenstatus: NICHT HANDELBAR\n"
-            if "OHLCV-Datenhinweis:" not in block:
+            if "OHLCV-Datenhinweis:" not in scan_block:
                 block = block.rstrip() + "\n  - OHLCV-Datenhinweis: " + note + "\n"
         chunks.append(block)
         cursor = block_end
     chunks.append(section[cursor:])
     new_section = "".join(chunks)
     return report_text[:start] + new_section + report_text[end:]
-
 
 
 def validate_ohlcv_audit(audit: Mapping[str, Any], *, explicit_no_candidates: bool = False) -> list[str]:
@@ -4922,82 +5055,3 @@ def validate_ohlcv_audit(audit: Mapping[str, Any], *, explicit_no_candidates: bo
     # globale Datenlücke darf nicht dazu führen, dass betroffene Kandidaten
     # stillschweigend als handelbar erscheinen.
     return findings
-
-
-def report_explicitly_declares_no_technical_candidates(report_text: str) -> bool:
-    """Detect a plain-language zero-candidate declaration without guessing from an empty parse."""
-    if not isinstance(report_text, str):
-        return False
-    section = re.search(
-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6(?:\s*[.·](?!\d)|\s+)|\Z)", report_text
-    )
-    if not section:
-        return False
-    body = section.group(1)
-    explicit = re.search(
-        r"(?i)keine belastbaren technischen kandidaten|keine technischen kandidaten|"
-        r"keine kandidaten|kein kandidat|keine handelsfreigabe", body
-    )
-    structured_candidate = re.search(
-        r"(?im)^\s*(?:[-*•]\s*)?(?:\*\*)?(?:Asset/Ticker|Ticker|Asset)\s*[:=]", body
-    )
-    return bool(explicit and not structured_candidate)
-
-
-def report_has_explicit_empty_candidate_groups(report_text: str) -> bool:
-    """Return True only when all four required candidate groups explicitly declare zero records.
-
-    This is deliberately stricter than a plain-language no-candidate sentence:
-    the report must contain section 5, all four required groups exactly once,
-    each group must explicitly be empty, and no candidate record may appear.
-    """
-    if not isinstance(report_text, str):
-        return False
-    section_match = re.search(
-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?5\s*[.·]\s*Technische Kandidaten[^\r\n]*\r?\n"
-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?6(?:\s*[.·](?!\d)|\s+)|\Z)",
-        report_text,
-    )
-    if not section_match:
-        return False
-    body = section_match.group(1)
-    required_groups = (
-        "JETZT TECHNISCH PRÜFEN",
-        "AUF TRIGGER WARTEN",
-        "EREIGNIS ABWARTEN",
-        "NICHT HANDELBAR",
-    )
-    group_pattern = re.compile(
-        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:[-*•][ \t]*)?(?:\*\*)?("
-        + "|".join(re.escape(group) for group in sorted(required_groups, key=len, reverse=True))
-        + r")(?:\*\*)?[ \t]*[:：][ \t]*([^\r\n]*)$"
-    )
-    matches = list(group_pattern.finditer(body))
-    if len(matches) != len(required_groups):
-        return False
-    by_group = {}
-    for match in matches:
-        group = re.sub(r"\s+", " ", match.group(1)).strip().upper()
-        by_group.setdefault(group, []).append(match)
-    if set(by_group) != set(required_groups) or any(len(v) != 1 for v in by_group.values()):
-        return False
-    if re.search(
-        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Asset/Ticker|Ticker|Asset)(?:\*\*)?[ \t]*[:=]",
-        body,
-    ):
-        return False
-    empty_markers = re.compile(
-        r"(?i)^(?:keine kandidaten(?: in dieser gruppe)?|0 kandidaten|explizit leer|leer)[ \t.!—-]*$"
-    )
-    for match in matches:
-        group_body_start = match.end()
-        later = [m.start() for m in matches if m.start() > match.start()]
-        group_body_end = min(later) if later else len(body)
-        group_content = body[group_body_start:group_body_end].strip()
-        # The inline heading marker is the preferred canonical form. For a
-        # multiline section, accept a single explicit empty marker and nothing else.
-        if not empty_markers.fullmatch(match.group(2).strip()):
-            if not empty_markers.fullmatch(group_content):
-                return False
-    return True
