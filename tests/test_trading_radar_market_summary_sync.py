@@ -39,7 +39,14 @@ for node in _TREE.body:
     ):
         _NODES.append(node)
 import math
-_NS = {"re": re, "datetime": datetime, "math": math}
+from trading_radar_five_part import public_section_matches
+
+_NS = {
+    "re": re,
+    "datetime": datetime,
+    "math": math,
+    "_trading_radar_public_section_matches": public_section_matches,
+}
 exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
 
 synchronize = _NS["_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren"]
