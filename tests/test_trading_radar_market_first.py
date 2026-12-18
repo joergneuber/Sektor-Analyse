@@ -4159,3 +4159,119 @@ def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success
     assert calls == [tuple(symbols)]
     assert "VIX:" in result and "29.60" in result
     assert "DXY: 105.96" in result
+
+
+def _five_part_market_first_report(candidate_group="NICHT HANDELBAR", trigger_value="NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)"):
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    return f"""1. Gesamtmarkt und Marktregime
+MAKROPHASE
+Status: NICHT EINDEUTIG
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Die verfügbaren Indikatoren liefern keine eindeutige Phasenzuordnung.
+Stützende Evidenz: ISM Manufacturing PMI bei 52,0; Realzins bei 2,0 Prozent.
+Gegenbelege: Uneinheitliche Marktbreite und erhöhte Zinsen.
+Datenlücken und Revisionen: Einzelne Datenreihen weisen unterschiedliche Stichtage auf.
+Makro-Gate: FREIGEGEBEN
+Indizes und Marktbreite: S&P 500 1M +1,0%; Marktbreite 5/11.
+Zinsen und Renditen: 10Y TIPS Realzins 2,0 Prozent.
+Dollar, Liquidität und Volatilität: VIX 20,0; DXY 105,0; M2 23.000.
+Marktregime: Restriktiv-substanzorientiertes Umfeld mit selektiver Kapitalrotation.
+[[TRADING_RADAR_EVENTS_BEGIN]]
+Keine relevanten Ereignisse im geprüften Zeitraum.
+[[TRADING_RADAR_EVENTS_END]]
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix: Industrie und Gesundheit zeigen relative Stärke; Technologie bleibt zurück.
+
+3. Thesen, Szenarien und Vorschau
+Thesis ID: test_thesis
+Status: BESTÄTIGT
+Gegenbelege: Uneinheitliche Marktbreite und erhöhte Realzinsen.
+Alternative: Konjunkturelle Abschwächung bei anhaltend restriktiven Finanzierungsbedingungen.
+Bestätigungstrigger: PMI bleibt über 50 Punkten.
+Invalidierungstrigger: PMI fällt unter 50 Punkte.
+```TRADING_RADAR_THESEN_JSON
+{{"data_cutoff":"2026-12-18T05:00:00+00:00","theses":[{{"thesis_id":"test_thesis","version":1,"updated_at":"2026-12-18T05:00:00+00:00","data_cutoff":"2026-12-18T05:00:00+00:00","thesis":"Testthese","horizon":"Mittel- bis langfristig","alternative":"Konjunkturelle Abschwächung","evidence":["PMI über 50"],"counter_evidence":["Uneinheitliche Marktbreite"],"confidence":"mittel","confirm_triggers":["PMI bleibt über 50"],"invalidate_triggers":["PMI fällt unter 50"],"event_dependencies":[],"asset_classes":["Aktien"],"candidates":["TEST"],"status":"BESTÄTIGT","replaced_by":null}}]}}
+```
+
+4. Technische Kandidaten und Trading
+JETZT TECHNISCH PRÜFEN: keine Kandidaten
+AUF TRIGGER WARTEN: keine Kandidaten
+EREIGNIS ABWARTEN: keine Kandidaten
+{candidate_group}:
+- Asset/Ticker: Test Corp (TEST) | Setup-ID: TEST-001 | Quelle: Hebeltrader_Analyse_Daten(2026-12-18).json | Quellzeile: 10
+  - Trigger: {trigger_value}
+  - Gegenargument: Kein vollständiger, quellenbelegter Handelsplan vorhanden.
+  - Regel-/Datenstatus: NICHT HANDELBAR – Level und CRV nicht vollständig verifiziert.
+  - Statusgruppe: {candidate_group}
+
+5. Portfolio-Auswirkung
+Portfolio wird nachgelagert bewertet; das Marktuniversum bleibt davon unabhängig.
+"""
+
+
+def test_market_first_audit_accepts_public_five_part_report_and_nontradable_missing_trigger():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report()
+    assert audit_market_first_content(report) == []
+
+
+def test_market_first_audit_still_requires_trigger_for_actionable_candidates():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report(
+        candidate_group="AUF TRIGGER WARTEN",
+        trigger_value="NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)",
+    )
+    findings = audit_market_first_content(report)
+    assert any("Pflichtfeld 'Trigger'" in item for item in findings)
+
+
+def test_market_first_audit_requires_explicit_trigger_field_even_for_nontradable_candidates():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report().replace(
+        "  - Trigger: NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)\n", ""
+    )
+    findings = audit_market_first_content(report)
+    assert any("Trigger muss konkret" in item for item in findings)
+
+
+def test_market_first_audit_rejects_empty_trigger_label_for_nontradable_candidate():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report().replace(
+        "  - Trigger: NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)\n",
+        "  - Trigger:\n",
+    )
+    findings = audit_market_first_content(report)
+    assert any("Trigger muss konkret" in item for item in findings)
+
+
+def test_market_first_audit_rejects_ambiguous_trigger_placeholder_for_nontradable_candidate():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report().replace(
+        "NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)",
+        "TBD",
+    )
+    findings = audit_market_first_content(report)
+    assert any("Trigger muss konkret" in item for item in findings)
+
+
+def test_market_first_audit_does_not_accept_required_market_fields_only_inside_fenced_code():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = _five_part_market_first_report()
+    original = "Indizes und Marktbreite: S&P 500 1M +1,0%; Marktbreite 5/11."
+    assert original in report
+    report = report.replace(
+        original,
+        "```text\n" + original + "\n```",
+    )
+    findings = audit_market_first_content(report)
+    assert any("Indizes/Marktbreite" in item for item in findings)

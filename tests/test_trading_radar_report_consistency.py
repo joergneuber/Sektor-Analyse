@@ -16,6 +16,8 @@ _HELPER_NAMES = {
     "_trading_radar_validate_report_consistency",
     "_trading_radar_validate_market_summary_snapshot_consistency",
     "_trading_radar_apply_report_consistency_gate",
+    "_trading_radar_index_snapshot_metrics",
+    "_trading_radar_validate_current_index_summary_line",
 }
 _SELECTED_NODES = []
 for _node in _PRODUCTION_TREE.body:
@@ -26,7 +28,7 @@ for _node in _PRODUCTION_TREE.body:
         for _target in _node.targets
     ):
         _SELECTED_NODES.append(_node)
-_HELPER_NAMESPACE = {"re": re, "datetime": datetime}
+_HELPER_NAMESPACE = {"re": re, "datetime": datetime, "_trading_radar_public_section_matches": __import__("trading_radar_five_part").public_section_matches}
 exec(
     compile(ast.Module(body=_SELECTED_NODES, type_ignores=[]), str(_PRODUCTION_SOURCE), "exec"),
     _HELPER_NAMESPACE,
@@ -388,8 +390,13 @@ def test_production_pipeline_wires_consistency_gate_before_final_status_persiste
         and node.func.id == "_trading_radar_report_text_with_final_status_at_eof"
     ]
     assert len(consistency_calls) == 1
-    assert len(final_status_calls) == 1
-    assert consistency_calls[0] < final_status_calls[0]
+    assert len(final_status_calls) >= 2
+    assert consistency_calls[0] < min(final_status_calls)
+    source_text = _PRODUCTION_SOURCE.read_text(encoding="utf-8")
+    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))") > consistency_calls[0]
+    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"))") > source_text.rfind(
+        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))"
+    )
 
     downgrade_blocks = [
         node for node in ast.walk(main_function)
@@ -430,3 +437,69 @@ Relative Stärke.
     findings = validate_event_period_provenance(report)
     assert len(findings) == 1
     assert "EXAMPLE_RELEASE" in findings[0]
+
+
+def _five_part_consistency_report(risk_line, breadth_line):
+    return f"""1. Gesamtmarkt und Marktregime
+{risk_line}
+{breadth_line}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Datenstand UTC: 2026-12-18T05:23:54+00:00
+- Index S&P 500 (^GSPC): letzter Schluss 100.00; 1M +1.00%; 3M +2.00%.
+- Volatilität VIX: 20.00 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-17.
+- Dollar-Proxy DXY (DX-Y.NYB): 105.00 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-17.
+- SMA50: 0/9; gemeinsamer abgeschlossener Datenstichtag 2026-12-17 (XNYS).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+[[TRADING_RADAR_EVENTS_BEGIN]]
+Keine relevanten Ereignisse.
+[[TRADING_RADAR_EVENTS_END]]
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21 vorherige gemeinsame Sitzungen, 3M=63):
+- Rohstoff-ETF (XLB) 1M-RS +1.00%; 3M-RS +2.00%
+
+3. Thesen, Szenarien und Vorschau
+Thesenregister geprüft.
+
+4. Technische Kandidaten und Trading
+JETZT TECHNISCH PRÜFEN: keine Kandidaten
+AUF TRIGGER WARTEN: keine Kandidaten
+EREIGNIS ABWARTEN: keine Kandidaten
+NICHT HANDELBAR: keine Kandidaten
+
+5. Portfolio-Auswirkung
+Portfolio wird nachgelagert bewertet.
+"""
+
+
+def test_five_part_consistency_gate_reads_public_sections_and_flags_undated_live_conflicts():
+    report = _five_part_consistency_report(
+        "Dollar/Liquidität/Volatilität: VIX: 22.00; DXY: 106.62; Liquidität restriktiv.",
+        "Quantitative Marktbreite (SMA50): 2/11.",
+    )
+    findings = validate_report_consistency(report)
+    assert any("Marktbreite 2/11" in item for item in findings), findings
+    assert any("VIX" in item and "22.00" in item for item in findings), findings
+    assert any("DXY" in item and "106.62" in item for item in findings), findings
+
+
+def test_five_part_consistency_gate_allows_explicitly_dated_prior_observations():
+    report = _five_part_consistency_report(
+        "Dollar/Liquidität/Volatilität: VIX: 22.00; DXY: 106.62; Datenstichtag: 2026-12-16.",
+        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-16): 2/11.",
+    )
+    assert validate_report_consistency(report) == []
+
+
+def test_five_part_section_mapping_extracts_event_subblock_and_relative_strength():
+    report = _five_part_consistency_report(
+        "Dollar/Liquidität/Volatilität: VIX: 20.00; DXY: 105.00.",
+        "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag 2026-12-17): 0/9.",
+    )
+    sections = _HELPER_NAMESPACE["_trading_radar_report_sections"](report)
+    assert "Dollar/Liquidität" in sections[1]
+    assert "Thesenregister" in sections[2]
+    assert "Keine relevanten Ereignisse" in sections[3]
+    assert "Relative-Stärke-Matrix" in sections[4]
+    assert "JETZT TECHNISCH PRÜFEN" in sections[5]
+    assert "Portfolio wird" in sections[6]

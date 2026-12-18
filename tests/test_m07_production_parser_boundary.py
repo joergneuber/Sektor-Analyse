@@ -33,6 +33,7 @@ def _install_import_stubs():
                     "normalize_event_section",
                     "report_explicitly_declares_no_technical_candidates",
                     "report_has_explicit_empty_candidate_groups",
+                    "get_candidate_section_body",
                     "validate_ohlcv_audit",
                 )
             },

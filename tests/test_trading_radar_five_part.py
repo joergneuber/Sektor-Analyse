@@ -15,10 +15,10 @@ def _write_csv(path: Path, headers, rows):
     return path
 
 
-def _legacy_report(nontradable_count=168):
+def _legacy_report(nontradable_count=2):
     nontradable_rows = "\n".join(
         f"- Asset/Ticker: Test Asset T{i:03d} (T{i:03d}) | Setup-ID: SETUP-{i:03d} | "
-        f"Quelle: Hebeltrader_Analyse_Daten(2026-12-17).json | Quellzeile: {i + 1}\n"
+        f"Quelle: aktuelle_Kandidatenquelle.csv | Quellzeile: {i + 1}\n"
         "  - Statusgruppe: NICHT HANDELBAR"
         for i in range(nontradable_count)
     )
@@ -110,8 +110,8 @@ def test_annex_manifest_hashes_counts_and_original_sources(tmp_path):
     assert result["manifest"]["record_counts"]["open_positions"] == 2
     assert result["manifest"]["record_counts"]["closed_positions_full_history"] == 2
     assert result["manifest"]["record_counts"]["closed_positions_main_report_10_trading_days"] == 0
-    assert result["manifest"]["record_counts"]["historical_nontradable_present"] == 168
-    assert result["manifest"]["historical_nontradable_source"]["source_type"] == "current_report_section_5"
+    assert "historical_nontradable_present" not in result["manifest"]["record_counts"]
+    assert "historical_nontradable_source" not in result["manifest"]
     assert five.validate_technical_annex(Path(result["path"]), result["sha256"]) == []
     with zipfile.ZipFile(result["path"]) as archive:
         original_json = next(n for n in archive.namelist() if n.startswith("original_sources/Trade_Story_Universum"))
@@ -170,47 +170,34 @@ def test_five_part_render_keeps_only_five_main_sections_and_position_subset(tmp_
     assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in rendered
     assert "Geschlossene Positionen – letzte 10 tatsächliche Handelstage" in rendered
     assert "Datei: " + Path(annex["path"]).name in rendered
-    assert "168 NICHT-HANDELBAR-Datensätze (aktueller Berichtsnachweis): 168/168" in rendered
+    assert "168 NICHT-HANDELBAR-Datensätze" not in rendered
+    assert five.validate_five_part_contract(rendered, annex=annex) == []
+    from trading_radar_report_gate import validate_five_part_report
+    assert validate_five_part_report(rendered, annex=annex) == []
+    tampered = rendered.replace(
+        "OFFEN #1 | Ticker=ABC.DE",
+        "OFFEN #1 | Ticker=WRONG",
+        1,
+    )
+    findings = five.validate_five_part_contract(tampered, annex=annex)
+    assert any("offene Positionszeilen weichen" in item for item in findings)
 
 
-def test_current_report_168_nontradable_records_satisfy_completeness_without_sidecar(tmp_path):
+def test_nontradable_candidate_count_is_not_a_historical_annex_completeness_gate(tmp_path):
     inputs, closed_csv = _sources(tmp_path)
-    report = _legacy_report(nontradable_count=168)
+    report = _legacy_report(nontradable_count=2)
     annex = five.build_technical_annex(
         report_text=report, input_files=inputs, output_dir=tmp_path,
         report_date=dt.date(2026, 12, 17), run_id="12345",
         commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
     )
     assert annex["manifest"]["completeness_status"] == "COMPLETE"
-    assert annex["manifest"]["record_counts"]["historical_nontradable_present"] == 168
+    assert "historical_nontradable_source" not in annex["manifest"]
+    assert "historical_nontradable_expected" not in annex["manifest"]["record_counts"]
     assert five.validate_technical_annex(Path(annex["path"]), annex["sha256"]) == []
     with zipfile.ZipFile(annex["path"]) as archive:
-        block = archive.read(
-            "evidence/nontradable_candidates_from_current_report_section_5.txt"
-        ).decode("utf-8")
-    assert block.count("Statusgruppe: NICHT HANDELBAR") == 168
-    assert "SETUP-167" in block
-
-
-def test_report_evidence_rejects_duplicate_setup_ids():
-    block = five._extract_nontradable_report_block(_legacy_report())
-    block = block.replace("SETUP-001", "SETUP-000", 1)
-    count, valid = five._nontradable_report_block_valid(block)
-    assert count == 168
-    assert valid is False
-
-
-def test_incomplete_current_report_nontradable_group_still_fails_closed(tmp_path):
-    inputs, closed_csv = _sources(tmp_path)
-    annex = five.build_technical_annex(
-        report_text=_legacy_report(nontradable_count=167), input_files=inputs, output_dir=tmp_path,
-        report_date=dt.date(2026, 12, 17), run_id="12345",
-        commit_sha="0c103961c22fa8a6215b6934baf3f218bcb196eb", closed_csv=closed_csv,
-    )
-    findings = five.validate_technical_annex(Path(annex["path"]), annex["sha256"])
-    assert annex["manifest"]["completeness_status"] == "INCOMPLETE"
-    assert any("168 historische" in item for item in findings)
-    assert any("NICHT-HANDELBAR" in item for item in findings)
+        assert not any("nontradable_candidates_from_current_report_section_5" in name
+                       for name in archive.namelist())
 
 
 def test_closed_selection_is_strict_subset_of_full_history(tmp_path):
@@ -253,7 +240,15 @@ def test_drive_upload_helper_requires_matching_annex_hash_and_complete_manifest(
 def test_public_report_gate_accepts_exact_five_part_structure():
     from trading_radar_report_gate import validate_five_part_report
     body = "\n\n".join(
-        f"{index}. {name}\nBeleggebundener Inhalt für Abschnitt {index}."
+        f"{index}. {name}\n" + (
+            (
+                "Portfolio-Auswirkung: Positionen werden nachgelagert bewertet.\n"
+                "Vollständiger offener Positionsbestand (autoritative Google-Drive-Quelle)\n"
+                "Datensätze: 0\n"
+                "Geschlossene Positionen – letzte 10 tatsächliche Handelstage\n"
+                "Datensätze: 0\nTECHNISCHE ANLAGE\nDatei: annex.zip\nSHA-256: " + "a" * 64
+            ) if index == 5 else f"Beleggebundener Inhalt für Abschnitt {index}."
+        )
         for index, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
     )
     report = body.replace(
