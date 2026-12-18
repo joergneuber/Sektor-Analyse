@@ -4275,3 +4275,48 @@ def test_market_first_audit_does_not_accept_required_market_fields_only_inside_f
     )
     findings = audit_market_first_content(report)
     assert any("Indizes/Marktbreite" in item for item in findings)
+
+
+def test_market_first_accepts_complete_compact_thesis_register_without_prose_duplicate():
+    from trading_radar_neuauswertung import audit_market_first_content
+
+    report = f"""1 · Trading-Radar
+Marktregime: risk-on.
+Indizes/Marktbreite: S&P 500 breadth improves.
+Zinsen/Renditen: US 10Y Treasury yield 4.2% remains stable.
+Dollar/Liquidität/Volatilität: DXY 102.3; VIX 18.4, both below prior readings.
+{_phase9_macro_block_text()}2 · Thesen-Update
+Thesenregister – kompakte Übersicht:
+- makro_zins_infrastruktur_2026 | Version 35 | Status BESTÄTIGT | Konfidenz mittel
+  - Datenstichtag: 2026-12-18T11:31:40+00:00
+  - Aktualisiert: 2026-12-18T11:31:40+00:00
+  - These: Robuste Energiepreise und Industriemetalle stützen Infrastruktur.
+  - Horizont: Mittel- bis langfristig
+  - Alternative: Nachfrageschwäche bei Rohstoffen führt zu einer Rezession.
+  - Belege: ISM Manufacturing PMI bei 55.4 (Quelle: ISM, Dezember 2026)
+  - Gegenbelege: Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, 2026-12-16)
+  - Bestätigungstrigger: ISM Manufacturing PMI verbleibt über 50.0
+  - Invalidierungstrigger: ISM Manufacturing PMI fällt unter 50.0
+  - Ereignisabhängigkeiten: FOMC_DECISION
+  - Assetklassen: Energie/Rohstoffe; Aktien/ETFs
+  - Verknüpfte Kandidaten: Nucor Corporation (NUE)
+THESENREGISTER-VERGLEICH: PASS
+3 · Ereignisradar
+FOMC.
+4 · Assetklassenvergleich
+Relative Stärke: Energie outperformt Growth; Gewinner und Verlierer divergieren.
+5 · Technische Kandidaten
+Kandidatenquellen: Setups.csv
+BESTÄTIGTE SETUPS: keine bestätigten Setups. Begründung: keine vollständig belegten Setups.
+WATCHLIST: keine Watchlist-Einträge. Begründung: keine belastbaren Trigger.
+VERWORFENE KANDIDATEN: keine verworfenen Kandidaten. Begründung: keine.
+6 · Portfolio & Risiko
+Portfolio.
+7 · MSCI-Vergleich
+Vergleich.
+8 · Daten-/Prüfanhang
+Daten."""
+
+    findings = audit_market_first_content(report)
+    assert not any("Thesen-Update fehlt" in finding for finding in findings), findings
+    assert not any("keine einzeln abgrenzbaren Thesen-Datensätze" in finding for finding in findings), findings

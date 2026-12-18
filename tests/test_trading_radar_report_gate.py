@@ -2663,3 +2663,27 @@ def test_m02_accepts_full_cboe_vix_label_in_canonical_risk_field():
     )
     errors = gate.validate_report(text)
     assert not any("numerische VIX-Beobachtung" in item for item in errors), errors
+
+
+def test_m11_uses_explicit_iso_date_in_source_citation_when_datenstichtag_label_is_omitted():
+    text = """1. Trading-Radar
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 % (Quelle: Yahoo Finance, 2026-12-14).
+2. Thesen-Update
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 % (Quelle: Yahoo Finance, 2026-12-14).
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Relative-Stärke-Matrix:
+Gemeinsamer Datenstichtag: 2026-12-17
+- Energie-ETF (XLE) 1M-RS -5.66%; 3M-RS -2.76%
+- Gesundheit-ETF (XLV) 1M-RS -2.24%; 3M-RS +12.26%
+5. Technische Kandidaten
+Keine.
+6. Portfolio & Risiko
+Keine.
+7. MSCI-Vergleich
+Keine.
+8. Daten-/Prüfanhang
+Keine.
+"""
+    assert gate.validate_executive_market_metric_consistency(text) == []

@@ -348,3 +348,48 @@ def test_closed_position_duplicate_detection_uses_trade_row_identity():
     ]
     assert five._identity_errors(rows, "Geschlossene Positionen") == []
     assert five._identity_errors([rows[0], rows[0]], "Geschlossene Positionen")
+
+
+
+def test_closed_position_identity_ignores_display_nr_column():
+    xlsx_row = {
+        "Ticker": "SRT3.DE",
+        "Einstiegsdatum": dt.datetime(2026, 7, 13),
+        "Ausstiegsdatum": dt.datetime(2026, 7, 21),
+        "Richtung": "Long",
+        "Einstieg": 247.0,
+        "Ausstiegskurs": 216.4,
+        "Nr.": 1.0,
+    }
+    csv_row = {
+        "Ticker": "SRT3.DE",
+        "Einstiegsdatum": "13.07.2026",
+        "Ausstiegsdatum": "21.07.2026",
+        "Richtung": "Long",
+        "Einstieg": "247",
+        "Ausstiegskurs": "216.4",
+        "Nr.": "1",
+    }
+    assert five._position_identity_key(xlsx_row) == five._position_identity_key(csv_row)
+
+
+def test_secondary_blank_fields_are_non_assertions_not_field_conflicts():
+    primary = [{
+        "Ticker": "PPFD.SG",
+        "Name": "iShares Physical Metals plc - iShares Physical Silver ETC",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 57.2,
+        "Richtung": "Long",
+        "Sektor": "Edelmetalle / Silber",
+    }]
+    secondary = [{
+        "Ticker": "PPFD.SG",
+        "Name": "iShares Physical Metals plc - iShares Physical Silver ETC",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 57.2,
+        "Richtung": "Long",
+        "Sektor": "",
+    }]
+    comparison = five._compare_secondary_positions(primary, secondary)
+    assert comparison["status"] == "IDENTITIES_MATCH"
+    assert comparison["field_differences"] == []

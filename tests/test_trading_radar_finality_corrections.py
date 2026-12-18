@@ -1551,3 +1551,56 @@ def test_fcx_generated_prose_uses_canonical_issuer_name_without_touching_tab2():
     assert "Freeport-McMoRan Inc. (FCX) ist schwach." in normalized
     assert "Name: Freeport-MoRan Inc." in normalized
     assert "TAB-2-EXPORT-SHA256=unchanged" in normalized
+
+
+def test_predecessor_delta_normalizer_handles_bold_executive_boundaries_and_removed_claims():
+    previous = report([
+        "1. ISM Manufacturing PMI bei 55.5.",
+        "2. Kern-CPI 339.9000.",
+    ])
+    current = report([
+        "1. Der ISM Manufacturing PMI verbleibt mit einem Wert von 55.4 im expansiven Bereich.",
+    ], delta_heading="**Wichtigste Veränderungen seit dem letzten Bericht**:")
+    current = current.replace("Stärkste Belege:", "**Stärkste Belege**:", 1)
+    current = with_verified_status(current)
+
+    normalized = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+
+    assert normalized != current
+    assert "[GEÄNDERT] ISM Manufacturing PMI 55.4" in normalized
+    assert "Vorher: 55.5" in normalized and "Nachher: 55.4" in normalized
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" in normalized
+    assert "Kern-CPI 339.9000" in normalized
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(normalized, previous) == []
+    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        normalized, previous
+    ) == normalized
+
+
+
+def test_secondary_drive_lookup_uses_google_sheet_name_without_xlsx_suffix(monkeypatch):
+    captured = {}
+
+    class FakeRequest:
+        def execute(self):
+            return {"files": []}
+
+    class FakeFiles:
+        def list(self, **kwargs):
+            captured.update(kwargs)
+            return FakeRequest()
+
+    class FakeService:
+        def files(self):
+            return FakeFiles()
+
+    monkeypatch.setattr(radar, "get_drive_service", lambda: FakeService())
+    assert radar.lade_sekundaere_positionsdatei_von_drive() is None
+
+    query = captured["q"]
+    assert "name = 'Offene_Positionen'" in query
+    assert "name = 'Offene_Positionen.xlsx'" not in query
+    assert "application/vnd.google-apps.spreadsheet" in query
+    assert radar.DRIVE_FOLDER_ID in query
