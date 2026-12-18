@@ -4814,8 +4814,15 @@ def _trading_radar_candidate_section_bounds(report_text: str) -> tuple[int, int]
     )
     if legacy:
         start = legacy.end()
+        # A Markdown section heading numbered 6 is a hard boundary even when
+        # its legacy title is "Fazit" rather than "Portfolio & Risiko".
+        # Keep the unmarked legacy boundary strict to avoid mistaking numbered
+        # narrative lines for section headings.
         next_heading = re.search(
-            r"(?im)^[ \t]{0,3}(?:#{1,6}\s*)?6\s*[.·]\s*Portfolio\s*&\s*Risiko[^\r\n]*$",
+            r"(?im)^[ \t]{0,3}(?:"
+            r"#{1,6}[ \t]*6\s*[.·][ \t]+[^\r\n]*"
+            r"|6\s*[.·][ \t]+Portfolio\s*&\s*Risiko[^\r\n]*"
+            r")$",
             masked_report[start:],
         )
         return (start, start + next_heading.start()) if next_heading else (start, len(report_text))
