@@ -1580,27 +1580,24 @@ def test_predecessor_delta_normalizer_handles_bold_executive_boundaries_and_remo
 
 
 
-def test_secondary_drive_lookup_uses_google_sheet_name_without_xlsx_suffix(monkeypatch):
-    captured = {}
+def test_secondary_drive_source_status_is_deferred_to_final_10_5_export(monkeypatch, capsys):
+    def unexpected_drive_access():
+        raise AssertionError("early secondary-source lookup must not access Drive")
 
-    class FakeRequest:
-        def execute(self):
-            return {"files": []}
-
-    class FakeFiles:
-        def list(self, **kwargs):
-            captured.update(kwargs)
-            return FakeRequest()
-
-    class FakeService:
-        def files(self):
-            return FakeFiles()
-
-    monkeypatch.setattr(radar, "get_drive_service", lambda: FakeService())
+    monkeypatch.setattr(radar, "get_drive_service", unexpected_drive_access)
     assert radar.lade_sekundaere_positionsdatei_von_drive() is None
+    output = capsys.readouterr().out
+    assert "noch nicht abschließend bewertet" in output
+    assert "10.5-Drive-Export" in output
+    assert "fehlt" not in output.lower()
 
-    query = captured["q"]
-    assert "name = 'Offene_Positionen'" in query
-    assert "name = 'Offene_Positionen.xlsx'" not in query
-    assert "application/vnd.google-apps.spreadsheet" in query
-    assert radar.DRIVE_FOLDER_ID in query
+
+def test_final_name_ticker_audit_uses_run_bound_source_map(monkeypatch):
+    expected = {"Offene Positionen+Check.xlsx": "/tmp/run-bound-master.xlsx"}
+    monkeypatch.setattr(radar, "_GEMINI_EINGABEDATEIEN_AUSWERTUNG", expected, raising=False)
+    assert radar._trading_radar_final_name_ticker_source_files() is expected
+
+
+def test_final_name_ticker_audit_fails_closed_without_source_map(monkeypatch):
+    monkeypatch.delattr(radar, "_GEMINI_EINGABEDATEIEN_AUSWERTUNG", raising=False)
+    assert radar._trading_radar_final_name_ticker_source_files() == {}

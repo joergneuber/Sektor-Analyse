@@ -393,3 +393,49 @@ def test_secondary_blank_fields_are_non_assertions_not_field_conflicts():
     comparison = five._compare_secondary_positions(primary, secondary)
     assert comparison["status"] == "IDENTITIES_MATCH"
     assert comparison["field_differences"] == []
+
+
+def test_secondary_numeric_zero_is_a_value_not_a_blank():
+    primary = [{
+        "Ticker": "ZERO.DE",
+        "Name": "Zero Test",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 0.0,
+        "Richtung": "Long",
+        "Sektor": "Energie",
+    }]
+    secondary = [{
+        "Ticker": "ZERO.DE",
+        "Name": "Zero Test",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 1.0,
+        "Richtung": "Long",
+        "Sektor": "Energie",
+    }]
+    comparison = five._compare_secondary_positions(primary, secondary)
+    assert comparison["status"] == "IDENTITIES_DIFFER"
+    assert len(comparison["only_primary"]) == 1
+    assert len(comparison["only_secondary"]) == 1
+    assert comparison["only_primary"][0][-1] == "0"
+    assert comparison["only_secondary"][0][-1] == "1"
+
+
+def test_secondary_equal_numeric_zero_values_match():
+    primary = [{
+        "Ticker": "ZERO.DE",
+        "Name": "Zero Test",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 0.0,
+        "Richtung": "Long",
+        "Sektor": "Energie",
+    }]
+    secondary = [{
+        "Ticker": "ZERO.DE",
+        "Name": "Zero Test",
+        "Einstiegsdatum": dt.datetime(2026, 2, 17),
+        "Einstieg": 0,
+        "Richtung": "Long",
+        "Sektor": "Energie",
+    }]
+    comparison = five._compare_secondary_positions(primary, secondary)
+    assert comparison["field_differences"] == []
