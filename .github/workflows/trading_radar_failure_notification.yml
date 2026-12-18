@@ -1,0 +1,55 @@
+name: Trading-Radar Fehlerbenachrichtigung
+
+on:
+  workflow_run:
+    workflows: ["tägliche Analyse Sektoren"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  notify-failure:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out' || github.event.workflow_run.conclusion == 'startup_failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Benachrichtigungscode aus main laden
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Fehlerprotokoll des abgeschlossenen Produktionslaufs abrufen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed > trading_radar_failure.log || {
+            printf 'Fehlerprotokoll konnte nicht automatisch geladen werden.\n' > trading_radar_failure.log
+          }
+
+          mail_sent="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[].steps[] | select(.name == "Trading-Radar per E-Mail versenden (FINAL oder klar markiertes NICHT_FINAL)" or .name == "Technischen Gemini-Fallback per E-Mail melden") | .conclusion] | any(. == "success")' || printf 'false')"
+          if [ "$mail_sent" = "true" ]; then
+            echo "TRADING_RADAR_EXISTING_MAIL_SENT=true" >> "$GITHUB_ENV"
+          else
+            echo "TRADING_RADAR_EXISTING_MAIL_SENT=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Technische Fehler-E-Mail versenden
+        if: ${{ env.TRADING_RADAR_EXISTING_MAIL_SENT != 'true' }}
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_EMPFAENGER: ${{ secrets.MAIL_EMPFAENGER }}
+          TRADING_RADAR_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRADING_RADAR_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          TRADING_RADAR_WORKFLOW: ${{ github.event.workflow_run.name }}
+          TRADING_RADAR_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          TRADING_RADAR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRADING_RADAR_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TRADING_RADAR_RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: python scripts/send_trading_radar_failure_mail.py
