@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import Trading_Radar_Alleinauswertung as radar
+import trading_radar_report_gate as report_gate
 from trading_radar_neuauswertung import (
     audit_market_first_content,
     normalize_market_first_report_structure,
@@ -83,13 +84,16 @@ def test_run49828990419_replay_keeps_undated_generic_candidates_blocked(tmp_path
         [sys.executable, str(ROOT / "trading_radar_report_gate.py"), str(report_path)],
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
-    # This historical report has no source-bound, dated numeric trigger
-    # for its candidate records. The P0 contract must therefore keep the
-    # report blocked instead of upgrading legacy setup labels to trades.
+    # The internal legacy validator must still detect the historical candidate
+    # defects. The external CLI, however, is intentionally five-section-only
+    # and must reject this eight-section legacy report before any legacy fallback.
+    legacy_findings = report_gate.validate_report(persisted)
+    assert any("M-09" in item for item in legacy_findings), legacy_findings
+    assert any("M-06" in item for item in legacy_findings), legacy_findings
     assert result.returncode != 0, result.stdout + result.stderr
     assert "REPORT_CHECK=FAIL" in result.stdout
-    assert "M-09:" in result.stdout
-    assert "M-06:" in result.stdout
+    assert "Legacy-Hauptüberschriften im öffentlichen Fünfteilbericht verblieben" in result.stdout
+    assert "M-09:" not in result.stdout
 
 
 def test_run49828990419_legal_suffix_names_are_resolved_from_source(tmp_path):

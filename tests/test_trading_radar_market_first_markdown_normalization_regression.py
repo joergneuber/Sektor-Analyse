@@ -190,7 +190,11 @@ def test_yahoo_tnx_percent_scale_is_not_divided_twice():
             "* **Hauptthese**: US-Zinsen bleiben restriktiv.\n"
             "### 2. Thesen-Update\n"
         )
-        result, findings = append_live_market_snapshot(report, fetcher=lambda requested, d=data: d)
+        result, findings = append_live_market_snapshot(
+            report,
+            fetcher=lambda requested, d=data: d,
+            as_of_time=f"{dates[-1].date()}T23:00:00+00:00",
+        )
         assert findings == []
         assert f"- US-10J-Rendite (^TNX): {expected}" in result
         assert "- US-10J-Rendite (^TNX): 0.50%" not in result

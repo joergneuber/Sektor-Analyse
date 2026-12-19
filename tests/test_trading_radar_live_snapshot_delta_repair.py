@@ -51,8 +51,8 @@ def test_stale_sp500_and_dxy_delta_rows_are_repaired_from_current_snapshot():
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten (Vorher: 6900.00 → Nachher: 7200.00)." in repaired
-    assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten (Vorher: 105.50 → Nachher: 106.20)." in repaired
+    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten; 1M +1.00% (Vorher: 6900.00; +1.00% → Nachher: 7200.00; +1.00%)." in repaired
+    assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten (Vorher: 105.50 → Nachher: 106.20)" in repaired
     assert radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         repaired, previous
     ) == repaired
@@ -73,8 +73,8 @@ def test_predecessor_values_are_not_overwritten_when_snapshot_values_are_equal()
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten." in repaired
-    assert "[UNVERÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten." in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten; 1M +1.00%" in repaired
+    assert "[UNVERÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten" in repaired
 
 
 def test_missing_or_duplicate_snapshot_is_not_silently_repaired():
@@ -153,3 +153,196 @@ def test_delta_category_is_derived_from_both_snapshots_not_stale_neu_label():
     )
     assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten" in repaired
     assert "[NEU] S&P 500 Index" not in repaired
+
+
+def test_nested_production_snapshot_label_is_parsed_and_current_delta_is_rebound():
+    previous = _report(
+        "6974.08", "105.50",
+        "1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 6974.08 Punkten.\n"
+        "2. [NEU] US-Dollar-Index DXY (DX-Y.NYB) bei 106.62 Punkten."
+    ).replace(
+        "Index S&P 500 (^GSPC):",
+        "Index S&P 500 (S&P 500 Index (^GSPC)):",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 105.50",
+        "- Dollar-Proxy DXY (DX-Y.NYB): 105.50 | Datenstichtag: 2026-12-17",
+    )
+    current = _report(
+        "7301.33", "106.29",
+        "1. [GEÄNDERT] Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs "
+        "von 6974.08 bei einer 1M-Performance von -5.97%.\n"
+        "2. [NEU] Der US-Dollar-Index DXY (DX-Y.NYB) verzeichnet einen Schlusskurs "
+        "von 106.62 Indikatorenpunkten."
+    ).replace(
+        "Index S&P 500 (^GSPC):",
+        "Index S&P 500 (S&P 500 Index (^GSPC)):",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29",
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-18",
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 8/11 gültige ETFs; Coverage 11/11; SMA50: 8/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS).\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous)
+    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7301.33 Punkten; 1M +1.00%" in repaired
+    assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.29 Punkten" in repaired
+    assert "Datenstichtag: NICHT VERFÜGBAR" not in repaired
+
+
+def test_missing_predecessor_snapshot_does_not_invent_new_delta_status():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten."
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+        "<!-- removed snapshot start -->",
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten."
+    )
+    assert radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous) == current
+
+
+def test_previous_narrative_dxy_evidence_prevents_false_neu_when_legacy_snapshot_is_absent():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten."
+    )
+    previous = previous.replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+        "<!-- removed snapshot start -->",
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "<!-- removed snapshot end -->",
+    ).replace(
+        "4. Assetklassenvergleich\nBeispiel.",
+        "4. Assetklassenvergleich\n"
+        "Zinsen / Dollar: Restriktiv. Belege: DXY bei 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).",
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [NEU] US-Dollar-Index (DX-Y.NYB) bei 106.62 Punkten."
+    )
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+        current, previous
+    )
+    assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten" in repaired
+    assert "Vorher: 106.62 → Nachher: 106.20" in repaired
+    assert "[NEU] US-Dollar-Index" not in repaired
+
+
+def test_absent_predecessor_snapshot_and_narrative_do_not_create_a_false_neu_comparison():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten."
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+        "<!-- removed snapshot start -->",
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "<!-- removed snapshot end -->",
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [NEU] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten."
+    )
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+        current, previous
+    )
+    assert "[NEU] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten." in repaired
+
+
+def test_sp500_and_dxy_delta_provenance_use_their_own_session_cutoffs():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.\n"
+        "2. [GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 105.50 Punkten.",
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 6900.00; 1M +1.00%; 3M +2.00%",
+        "- Index S&P 500 (^GSPC): letzter Schluss 6900.00; 1M +1.00%; 3M +2.00%; Datenstichtag: 2026-12-17",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 105.50",
+        "- Dollar-Proxy DXY (DX-Y.NYB): 105.50 | Datenstichtag: 2026-12-17",
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 8/11 gültige ETFs; Coverage 11/11; SMA50: 8/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-17 (XNYS).\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.\n"
+        "2. [GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 105.50 Punkten.",
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 7200.00; 1M +1.00%; 3M +2.00%",
+        "- Index S&P 500 (^GSPC): letzter Schluss 7200.00; 1M +1.00%; 3M +2.00%; Datenstichtag: 2026-12-18",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.20",
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.20 | Datenstichtag: 2026-12-17",
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 8/11 gültige ETFs; Coverage 11/11; SMA50: 8/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS).\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    )
+
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous)
+    sp_line = next(line for line in repaired.splitlines() if "S&P 500 Index (^GSPC) bei 7200.00" in line)
+    dxy_line = next(line for line in repaired.splitlines() if "US-Dollar-Index (DX-Y.NYB) bei 106.20" in line)
+    assert "Datenstichtag: 2026-12-18" in sp_line
+    assert "Datenstichtag: 2026-12-17" in dxy_line
+
+
+def test_unprovenanced_previous_dxy_narrative_is_not_used_as_delta_baseline():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.",
+    ).replace(
+        "< !-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->", "<!-- removed -->"
+    )
+    previous = previous.replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->", "<!-- removed snapshot start -->"
+    ).replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->", "<!-- removed snapshot end -->"
+    ).replace(
+        "4. Assetklassenvergleich\nBeispiel.",
+        "4. Assetklassenvergleich\n"
+        "DXY bei 105.50 (Quelle: unbekannt, Datenstichtag: 2026-12-17).",
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [NEU] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten.",
+    )
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous)
+    assert "[NEU] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten." in repaired
+    assert "Vorher: 105.50 → Nachher: 106.20" not in repaired
+
+
+def test_tlt_zero_return_is_valid_and_uses_xnys_date_not_risk_date():
+    report = (
+        "1. Trading-Radar\n"
+        "Cboe Volatility Index (^VIX) bei 18.00 Punkten.\n"
+        "US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten notiert.\n"
+        "Der Anleihe-ETF iShares 20+ Year Treasury Bond ETF (TLT) verzeichnete auf Monatssicht eine Gegenbewegung von +1.00%.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Volatilität VIX: 17.39 | Datenstichtag: 2026-12-17\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-17\n"
+        "- Anleihe-ETF TLT 1M: +0.00%\n"
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 8/11 gültige ETFs; Coverage 11/11; SMA50: 8/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n\n"
+        "2. Thesen-Update\nThesenregister geprüft.\n\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n\n"
+        "4. Assetklassenvergleich\n"
+        "*Gegenargumente:* Leichte Erholung bei US-Anleihen: iShares 20+ Year Treasury Bond ETF (TLT) mit +1.00% 1M.\n\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n\n"
+        "6. Portfolio & Risiko\nKeine Änderung.\n\n"
+        "7. MSCI-Vergleich\nKeine Daten.\n\n"
+        "8. Daten-/Prüfanhang\nKeine weiteren Angaben.\n"
+    )
+    updated = radar._trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(report)
+    executive = radar._trading_radar_report_sections(updated)[1]
+    asset = radar._trading_radar_report_sections(updated)[4]
+
+    assert "Cboe Volatility Index (^VIX) bei 17.39 Punkten (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-17)" in executive
+    assert "US-Dollar-Index (DX-Y.NYB) bei 106.29 Punkten notiert" in executive
+    assert "0.00% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-18)" in executive
+    assert "iShares 20+ Year Treasury Bond ETF (TLT) mit +0.00% 1M (Quelle: Yahoo Finance, Datenstichtag: 2026-12-18)" in asset
+    assert "Datenstichtag: 2026-12-17" not in asset

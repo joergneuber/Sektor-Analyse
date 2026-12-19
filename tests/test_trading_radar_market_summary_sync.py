@@ -406,3 +406,56 @@ def test_tips_sync_never_rewrites_predecessor_delta_without_following_evidence_h
     updated = sync_tips(report, macro)
     assert "- Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)." in updated
     assert "Historischer Kontext bleibt unverändert." in updated
+
+
+def test_current_dxy_and_sector_rs_prose_are_rebound_to_same_run_snapshot_and_matrix():
+    report = _report().replace(
+        "- Energie-ETF (XLE) 1M-RS +1.42%; 3M-RS -2.67%",
+        "- Energie-ETF (XLE) 1M-RS +1.42%; 3M-RS +1.90%",
+    ).replace(
+        "Zinsen / Dollar: Restriktiv. Belege: Fed Funds Rate 3.89%, 10Y Treasury bei 5.0040 %, Realzins 2.90%.",
+        "Zinsen / Dollar: Restriktiv. Belege: DXY bei 105.50 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-08).\n"
+        "Aktien / ETFs: Belege: Basiskonsum-ETF (XLP) (+15.57% 3M-RS), "
+        "Gesundheit-ETF (XLV) (+14.59% 3M-RS), Technologie-ETF (XLK) (-8.93% 3M-RS). "
+        "Gegenargumente: Eingeschränkte Marktbreite (nur 2 von 11 Sektor-ETFs über SMA50); "
+        "Datenstichtag: 2026-12-08.\n"
+        "Energie / Rohstoffe: Gegenargumente: Kurzfristig negative 3M-Relative-Stärke "
+        "im Energie-ETF (XLE) (-2.50% 3M-RS); Datenstichtag: 2026-12-08.",
+    ).replace(
+        "- Marktbreite: SMA50: 9/11 von 11 ETFs.",
+        "- Marktbreite: SMA50: 9/11 von 11 ETFs.\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-08.",
+    )
+    updated = synchronize(report)
+    asset = _NS["_trading_radar_report_sections"](updated)[4]
+    assert "DXY bei 106.29" in asset
+    assert "Datenstichtag: 2026-12-08" in asset
+    assert "XLP) (+10.71% 3M-RS)" in asset
+    assert "XLV) (+11.38% 3M-RS)" in asset
+    assert "XLK) (-13.05% 3M-RS)" in asset
+    assert "9 von 11 Sektor-ETFs über SMA50" in asset
+    assert "Datenstichtag: 2026-12-09" in next(l for l in asset.splitlines() if "Aktien / ETFs" in l)
+    energy_line = next(l for l in asset.splitlines() if "Energie / Rohstoffe" in l)
+    assert "Datenstichtag: 2026-12-09" in energy_line
+    assert "Energie-ETF (XLE) (+1.90% 3M-RS)" in energy_line
+    assert "positive 3M-Relative-Stärke" in energy_line
+    assert "negative 3M-Relative-Stärke" not in energy_line
+
+
+def test_partial_breadth_coverage_keeps_valid_cohort_denominator_separate_from_universe():
+    report = _report().replace(
+        "- Marktbreite: SMA50: 9/11 von 11 ETFs.",
+        "- Marktbreite: SMA50: 8/10 von 11 ETFs.",
+    ).replace(
+        "Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs",
+        "Marktbreite-Proxy SMA50 bei 9/11 Sektor-ETFs; "
+        "Quantitative Marktbreite (SMA50): 6/11 Sektor-ETFs über ihrem eigenen SMA50; Coverage 11/11",
+    )
+    updated = synchronize(report)
+    executive = _NS["_trading_radar_report_sections"](updated)[1]
+
+    assert "Marktbreite-Proxy SMA50 bei 8/10" in executive
+    assert "8/10 gültige Sektor-ETFs über ihrem eigenen SMA50; Coverage 10/11" in executive
+    assert "8/11 gültige Sektor-ETFs" not in executive
+    assert "Coverage 10/11" in executive

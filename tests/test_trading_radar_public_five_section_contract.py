@@ -123,8 +123,8 @@ def test_market_first_audit_uses_central_five_section_mapping_and_portfolio_chec
 def test_production_final_readback_validation_is_after_all_post_save_audits():
     source = Path("Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     consistency = source.rfind("_trading_radar_apply_report_consistency_gate(")
-    final_contract = source.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))")
-    readback = source.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"))")
+    final_contract = source.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)")
+    readback = source.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)")
     assert consistency < final_contract < readback
     assert "Finales Market-First-Inhaltsaudit" in source
     assert "annex=globals().get(\"_annex_result\")" in source

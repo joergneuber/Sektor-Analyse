@@ -9,7 +9,7 @@ def _report(*, sp_delta="7196.60", dxy_delta="106.05", sp_summary="7196.60", dxy
         "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
         "- Datenstand UTC: 2026-12-19T05:00:00+00:00",
         "- Index S&P 500 (^GSPC): letzter Schluss 7196.60; 1M +2.10%; 3M +5.40%.",
-        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05",
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: 2026-12-18",
         "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
     ])
     section1 = (
@@ -112,7 +112,7 @@ def _with_additional_metrics(report):
         "- Index Russell 2000 (^RUT): letzter Schluss 2500.00; 1M +0.80%; 3M +2.10%.",
         "- Volatilität VIX: 17.50 | Datenstichtag: 2026-12-18; Einheit: Indexpunkte.",
         "- US-10J-Rendite (^TNX): 4.25% | Datenstichtag: 2026-12-18; Einheit: %.",
-        "- Anleihe-ETF TLT 1M: +1.25%.",
+        "- Anleihe-ETF TLT 1M: +1.25% | Datenstichtag: 2026-12-18.",
         "- Marktbreite Sektor-ETFs über eigenem SMA50: 7/11 gültige ETFs; SMA50: 7/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18.",
     ])
     report = report.replace(marker, marker + "\n" + additions, 1)
@@ -226,3 +226,175 @@ def test_duplicate_sp500_snapshot_row_is_rejected_even_if_second_copy_is_unavail
     )
     findings = validate_five_part_report(report)
     assert any("S&P-500-Snapshotzeile muss genau einmal" in item for item in findings), findings
+
+
+def test_indeterminate_phase_is_separated_from_approved_macro_data_package_gate():
+    from trading_radar_five_part import normalize_public_report_tokens
+
+    report = _report().replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n\n"
+        "MAKROPHASE\n"
+        "Status: NICHT EINDEUTIG\n"
+        "Phase:\n"
+        "Sonderzustand: KEINER\n"
+        "Übergang nach:\n"
+        "Kurzbegründung: Evidenz ist widersprüchlich.\n"
+        "Stützende Evidenz: PMI über 50.\n"
+        "Gegenbelege: Marktbreite eingeschränkt.\n"
+        "Datenlücken und Revisionen: Quellenbindung nicht eindeutig.\n"
+        "Makro-Gate: FREIGEGEBEN\n"
+    )
+    public_report = normalize_public_report_tokens(report)
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in public_report
+    assert "Makrophasen-Gate: GESPERRT" in public_report
+    assert "Makro-Gate: FREIGEGEBEN" not in public_report
+    findings = validate_five_part_report(public_report, require_macro=True)
+    assert not any("Makro-Gate-Konsistenz" in item for item in findings), findings
+
+
+def test_strict_public_gate_requires_macro_phase_block():
+    findings = validate_five_part_report(_report(), require_macro=True)
+    assert any("MAKROPHASE-Block erforderlich" in item for item in findings), findings
+
+
+def test_strict_external_gate_rejects_nicht_final_marker():
+    report = _report().replace(
+        "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+        "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
+    )
+    findings = validate_five_part_report(report, require_final_marker=True)
+    assert any("trägt NICHT_FINAL" in item for item in findings), findings
+
+
+def test_strict_external_gate_requires_exactly_one_final_marker():
+    report = _report().replace("TRADING_RADAR_FACHLICH_FINAL=FINAL\n", "")
+    findings = validate_five_part_report(report, require_final_marker=True)
+    assert any("Statusmarker" in item for item in findings), findings
+
+
+def test_standalone_uup_etf_return_is_not_misclassified_as_spot_dxy():
+    report = _report().replace(
+        "Relative-Stärke-Matrix",
+        "- US-Dollar (UUP) 1M: +2.94% (ETF-Performance, kein Spot-DXY-Wert).\n"
+        "Relative-Stärke-Matrix",
+        1,
+    )
+    findings = validate_five_part_report(report)
+    assert not any("nicht als Spot-DXY gleichgesetzt" in item for item in findings), findings
+
+
+def test_macro_gate_coherence_blocks_mixed_status_but_allows_a_defined_transition():
+    import trading_radar_report_gate as gate
+
+    def with_macro(status, phase, target, phase_gate):
+        block = (
+            "MAKROPHASE\n"
+            f"Status: {status}\n"
+            f"Phase: {phase}\n"
+            "Sonderzustand: KEINER\n"
+            f"Übergang nach: {target}\n"
+            "Kurzbegründung: Quellgebundene Evidenz.\n"
+            "Stützende Evidenz: PMI 51.2.\n"
+            "Gegenbelege: Schwache Marktbreite.\n"
+            "Datenlücken und Revisionen: Keine bekannten Revisionen.\n"
+            "Makro-Datenpaket-Gate: FREIGEGEBEN\n"
+            f"Makrophasen-Gate: {phase_gate}\n"
+        )
+        return _report().replace("Marktregime: neutral.", "Marktregime: neutral.\n\n" + block, 1)
+
+    mixed = with_macro("GEMISCHT", "", "", "FREIGEGEBEN")
+    findings = gate._validate_five_part_macro_gate_coherence(mixed, require_macro=True)
+    assert any("Makrophasen-Gate muss GESPERRT" in item for item in findings), findings
+
+    transition = with_macro("ÜBERGANG", "Erholung", "Aufschwung", "FREIGEGEBEN")
+    findings = gate._validate_five_part_macro_gate_coherence(transition, require_macro=True)
+    assert findings == []
+
+
+def _additional_snapshot_report(*, vix_date, dxy_date, tnx_date, tlt_date, xnys_date):
+    snapshot = "\n".join([
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+        f"- Volatilität VIX: 17.50 | Datenstichtag: {vix_date}",
+        f"- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: {dxy_date}",
+        f"- US-10J-Rendite (^TNX): 4.25% | Datenstichtag: {tnx_date}",
+        f"- Anleihe-ETF TLT 1M: +1.25% | Datenstichtag: {tlt_date}",
+        f"- Marktbreite Sektor-ETFs über eigenem SMA50: 7/11 gültige ETFs; SMA50: 7/11; gemeinsamer abgeschlossener Datenstichtag {xnys_date} (XNYS).",
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
+    ])
+    bodies = [
+        "Marktregime: neutral.\n" + snapshot,
+        "Relative-Stärke-Matrix: keine weiteren aktuellen Risikowerte.",
+        "Thesenregister geprüft.",
+        "Technische Kandidaten: keine.",
+        "Portfolio-Auswirkung: keine Positionen.",
+    ]
+    return "\n\n".join(
+        f"{number}. {title}\n{body}"
+        for number, (title, body) in enumerate(zip(five.FIVE_SECTION_NAMES, bodies), start=1)
+    ) + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+
+
+def test_risk_instruments_must_share_one_common_risk_session_date():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-17",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("denselben gemeinsamen Risikostichtag" in item for item in findings), findings
+
+
+def test_tlt_snapshot_date_must_match_the_xnys_session_date():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-17", xnys_date="2026-12-18",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("TLT-1M-Snapshotstichtag widerspricht" in item for item in findings), findings
+
+
+def test_matching_risk_and_xnys_snapshot_dates_pass_the_additional_metric_gate():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    )
+    assert gate._validate_five_part_additional_snapshot_metrics(report) == []
+
+
+def test_numeric_risk_snapshot_without_any_explicit_common_date_is_rejected():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="", dxy_date="", tnx_date="",
+        tlt_date="2026-12-18", xnys_date="2026-12-18",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("benötigen einen expliziten gemeinsamen Risikostichtag" in item for item in findings), findings
+
+
+def test_numeric_tlt_snapshot_without_explicit_date_is_rejected():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="", xnys_date="2026-12-18",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("numerischer TLT-1M-Snapshotwert benötigt" in item for item in findings), findings
+
+
+def test_numeric_tlt_snapshot_without_xnys_reference_date_is_rejected():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("benötigt den gemeinsamen XNYS-Datenstichtag" in item for item in findings), findings

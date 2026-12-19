@@ -2936,6 +2936,13 @@ def test_live_market_snapshot_uses_common_vix_dxy_close_after_nyse_early_close()
     expected_index = index.get_loc(pd.Timestamp("2026-11-26", tz="UTC"))
     assert f": {18.0 + expected_index * 0.1:.2f} |" in vix_line
     assert f": {100.0 + expected_index * 0.1:.2f} |" in dxy_line
+    # ^TNX must also use the common risk date, even though a newer XNYS bar
+    # exists in the same response after the early close.
+    tnx_line = next(line for line in result.splitlines() if line.startswith("- US-10J-Rendite ("))
+    expected_tnx = 100.0 + expected_index * 0.1
+    expected_tnx = expected_tnx / 10.0 if abs(expected_tnx) >= 10.0 else expected_tnx
+    assert "Datenstichtag: 2026-11-26" in tnx_line
+    assert f": {expected_tnx:.2f}% |" in tnx_line
     assert "VIX: 18.00" not in next(
         line for line in result.splitlines()
         if line.startswith("Dollar/Liquidität/Volatilität:")
@@ -4320,3 +4327,110 @@ Daten."""
     findings = audit_market_first_content(report)
     assert not any("Thesen-Update fehlt" in finding for finding in findings), findings
     assert not any("keine einzeln abgrenzbaren Thesen-Datensätze" in finding for finding in findings), findings
+
+
+def test_live_snapshot_retries_tnx_individually_for_the_same_xnys_session():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0] * len(index) for col in columns if col[0] != "^TNX"},
+        index=index,
+    )
+    calls = []
+
+    def fetcher(requested):
+        calls.append(tuple(requested))
+        if list(requested) == ["^TNX"]:
+            return pd.DataFrame(
+                {"Close": [4.97, 4.98]},
+                index=pd.DatetimeIndex([index[-2], index[-1]]),
+            )
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nZinsen/Renditen werden quellengebunden ausgewiesen.\n"
+        "### 2. Thesen-Update\nThesen.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert ("^TNX",) in calls
+    assert "- US-10J-Rendite (^TNX): 4.98%" in result
+    assert "Datenstichtag: 2026-12-15" in result
+    assert not any("TNX" in item for item in findings)
+
+
+def test_live_snapshot_never_uses_stale_tnx_when_common_risk_session_is_missing():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-01", "2026-12-15")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0] * len(index) for col in columns if col[0] != "^TNX"},
+        index=index,
+    )
+    stale_index = index[index.date <= pd.Timestamp("2026-12-12").date()]
+
+    def fetcher(requested):
+        if list(requested) == ["^TNX"]:
+            return pd.DataFrame(
+                {"Close": [4.96, 4.97]},
+                index=pd.DatetimeIndex(stale_index[-2:]),
+            )
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\n10-jährige US-Treasury-Rendite: 4.97%.\n"
+        "### 2. Thesen-Update\nThesen.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert "- US-10J-Rendite: NICHT VERFÜGBAR." in result
+    assert "- US-10J-Rendite (^TNX): 4.97%" not in result
+    assert findings == []
+
+
+def test_tlt_monthly_performance_is_not_published_from_a_stale_xnys_session():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "SPY"]
+    index = pd.date_range("2026-06-01", periods=80, freq="B", tz="UTC")
+    columns = pd.MultiIndex.from_product([symbols, ["Close"]])
+    values = {col: [100.0 + i * 0.2 for i in range(len(index))] for col in columns}
+    values[("TLT", "Close")][-1] = float("nan")
+    data = pd.DataFrame(values, index=index)
+    for symbol in symbols:
+        data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
+    data[("TLT", "Adj Close")] = data[("TLT", "Close")].copy()
+
+    report = "### 1. Trading-Radar\nMarktregime konstruktiv.\n\n### 2. Thesen-Update\n"
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda requested: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "- Anleihe-ETF TLT 1M: NICHT VERFÜGBAR." in result

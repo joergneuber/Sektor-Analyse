@@ -393,9 +393,9 @@ def test_production_pipeline_wires_consistency_gate_before_final_status_persiste
     assert len(final_status_calls) >= 2
     assert consistency_calls[0] < min(final_status_calls)
     source_text = _PRODUCTION_SOURCE.read_text(encoding="utf-8")
-    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))") > consistency_calls[0]
-    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"))") > source_text.rfind(
-        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"))"
+    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)") > consistency_calls[0]
+    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)") > source_text.rfind(
+        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)"
     )
 
     downgrade_blocks = [
