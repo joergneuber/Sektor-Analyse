@@ -23,8 +23,9 @@ def _install_import_stubs():
             "validate_macro_phase_block": lambda *args, **kwargs: [],
         },
         "trading_radar_market_first": {
-            # Match the production module's imported public constant.
+            # Match the production module's imported public constant and helper API.
             "SECTOR_ETF_LABELS": {},
+            "restore_live_market_snapshot_block": lambda report_text, snapshot_block: (report_text, []),
             **{
                 name: (lambda *args, **kwargs: None)
                 for name in (

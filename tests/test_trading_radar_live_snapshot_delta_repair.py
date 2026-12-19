@@ -51,7 +51,8 @@ def test_stale_sp500_and_dxy_delta_rows_are_repaired_from_current_snapshot():
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten; 1M +1.00% (Vorher: 6900.00; +1.00% → Nachher: 7200.00; +1.00%)." in repaired
+    assert "[GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7200.00 Punkte (Vorher: 6900.00 → Nachher: 7200.00)" in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) 1M-Performance +1.00% (Vorher: +1.00% → Nachher: +1.00%)" in repaired
     assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten (Vorher: 105.50 → Nachher: 106.20)" in repaired
     assert radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         repaired, previous
@@ -73,7 +74,8 @@ def test_predecessor_values_are_not_overwritten_when_snapshot_values_are_equal()
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten; 1M +1.00%" in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7200.00 Punkte" in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) 1M-Performance +1.00%" in repaired
     assert "[UNVERÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten" in repaired
 
 
@@ -134,7 +136,7 @@ def test_delta_repair_preserves_non_metric_evidence_on_the_same_line():
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "bei 7200.00 Punkten" in repaired
+    assert "Schlusskurs 7200.00 Punkte" in repaired
     assert "Trendstruktur bleibt konstruktiv" in repaired
     assert "Quelle: Yahoo Finance" in repaired
 
@@ -151,7 +153,8 @@ def test_delta_category_is_derived_from_both_snapshots_not_stale_neu_label():
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         current, previous
     )
-    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7200.00 Punkten" in repaired
+    assert "[GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7200.00 Punkte" in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) 1M-Performance +1.00%" in repaired
     assert "[NEU] S&P 500 Index" not in repaired
 
 
@@ -184,7 +187,8 @@ def test_nested_production_snapshot_label_is_parsed_and_current_delta_is_rebound
         "- Marktbreite Sektor-ETFs über eigenem SMA50: 8/11 gültige ETFs; Coverage 11/11; SMA50: 8/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS).\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->",
     )
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous)
-    assert "[GEÄNDERT] S&P 500 Index (^GSPC) bei 7301.33 Punkten; 1M +1.00%" in repaired
+    assert "[GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7301.33 Punkte" in repaired
+    assert "[UNVERÄNDERT] S&P 500 Index (^GSPC) 1M-Performance +1.00%" in repaired
     assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.29 Punkten" in repaired
     assert "Datenstichtag: NICHT VERFÜGBAR" not in repaired
 
@@ -285,7 +289,7 @@ def test_sp500_and_dxy_delta_provenance_use_their_own_session_cutoffs():
     )
 
     repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(current, previous)
-    sp_line = next(line for line in repaired.splitlines() if "S&P 500 Index (^GSPC) bei 7200.00" in line)
+    sp_line = next(line for line in repaired.splitlines() if "S&P 500 Index (^GSPC) Schlusskurs 7200.00" in line)
     dxy_line = next(line for line in repaired.splitlines() if "US-Dollar-Index (DX-Y.NYB) bei 106.20" in line)
     assert "Datenstichtag: 2026-12-18" in sp_line
     assert "Datenstichtag: 2026-12-17" in dxy_line
@@ -346,3 +350,106 @@ def test_tlt_zero_return_is_valid_and_uses_xnys_date_not_risk_date():
     assert "0.00% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-18)" in executive
     assert "iShares 20+ Year Treasury Bond ETF (TLT) mit +0.00% 1M (Quelle: Yahoo Finance, Datenstichtag: 2026-12-18)" in asset
     assert "Datenstichtag: 2026-12-17" not in asset
+
+
+def test_compact_current_dxy_summary_is_synchronized_to_same_run_snapshot():
+    report = (
+        "1. Trading-Radar\n"
+        "Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "Vorberichtvergleich: VERIFIZIERT\n"
+        "1. [GEÄNDERT] DXY bei 106.29. (Vorher: 106.62 → Nachher: 106.29)\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Volatilität VIX: 17.39 | Datenstichtag: 2026-12-18\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-18\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n\n"
+        "2. Thesen-Update\nThesenregister geprüft.\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+        "4. Assetklassenvergleich\nRelative-Stärke-Matrix: neutral.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+        "6. Portfolio & Risiko\nKeine Positionen.\n"
+        "7. MSCI-Vergleich\nKeine Daten.\n"
+        "8. Daten-/Prüfanhang\nKeine weiteren Angaben.\n"
+    )
+    updated = radar._trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(report)
+    executive = radar._trading_radar_report_sections(updated)[1]
+    assert "US-Dollar-Index DXY (DX-Y.NYB): 106.29" in executive
+    assert "Datenstichtag: 2026-12-18" in executive
+    # The predecessor delta remains historical and is not rewritten.
+    assert "Vorher: 106.62 → Nachher: 106.29" in executive
+
+
+def test_final_five_part_dxy_summary_is_rebound_after_renderer_without_touching_delta():
+    report = (
+        "1. Trading-Radar\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] DXY bei 106.29. (Vorher: 106.62 → Nachher: 106.29)\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16); M2-Geldmenge bleibt unverändert.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-18\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen-Update\nThesen.\n"
+        "4. Ereignisradar\nKeine.\n"
+        "5. Assetklassenvergleich und Portfolio\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == []
+    assert "US-Dollar-Index DXY (DX-Y.NYB): 106.29" in updated
+    assert "Datenstichtag: 2026-12-18" in updated
+    assert "Vorher: 106.62 → Nachher: 106.29" in updated
+    assert "US-Dollar-Index DXY (DX-Y.NYB): 106.62" not in updated
+
+
+def test_final_five_part_us10y_summary_is_rebound_to_same_run_tnx_snapshot():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] US-10J-Rendite 4.98% (Vorher: 4.97% → Nachher: 4.98%).\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.97% "
+        "(Quelle: Yahoo Finance (^TNX), Datenstichtag: 2026-12-17).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-18\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == []
+    assert "US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98%" in updated
+    assert "Datenstichtag: 2026-12-18" in updated
+    assert "Vorher: 4.97% → Nachher: 4.98%" in updated
+
+
+def test_final_five_part_us10y_summary_is_not_silently_kept_when_snapshot_is_unavailable():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] DXY bei 106.29. (Vorher: 106.62 → Nachher: 106.29)\n"
+        "2. [GEÄNDERT] US-10J-Rendite 4.98% (Vorher: 4.97% → Nachher: 4.98%)\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n"
+        "Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98% "
+        "(Quelle: Yahoo Finance (^TNX), Datenstichtag: 2026-12-18).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-18\n"
+        "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert "US-Dollar-Index DXY (DX-Y.NYB): 106.29" in updated
+    assert "Datenstichtag: 2026-12-18" in updated
+    assert "US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98%" in updated
+    assert any("US10Y" in item for item in findings), findings

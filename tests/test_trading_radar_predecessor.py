@@ -988,3 +988,62 @@ Makro-Gate: GESPERRT – US10Y bei 5.00 % wegen fehlender Quellenprovenienz
     cleaned = radar._trading_radar_makrophase_us10y_narrative_sperren(text)
     gate = next(line for line in cleaned.splitlines() if line.startswith("Makro-Gate:"))
     assert gate == "Makro-Gate: GESPERRT – US10Y bei 5.00 % wegen fehlender Quellenprovenienz"
+
+
+def _with_sp500_snapshot(text, close, one_month):
+    snapshot = (
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        f"- Index S&P 500 (^GSPC): letzter Schluss {close:.2f}; 1M {one_month:+.2f}%; 3M +0.00%.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"
+    )
+    return text.replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: ISM Manufacturing PMI.\n" + snapshot,
+        1,
+    )
+
+
+def test_sp500_snapshot_delta_is_split_into_atomic_close_and_one_month_claims():
+    previous = _with_sp500_snapshot(
+        report(["1. S&P 500 Index (^GSPC) bei 6974.08 Punkten; 1M -5.97%."]),
+        6974.08, -5.97,
+    )
+    current = _with_sp500_snapshot(
+        report([
+            "1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 7301.33 Punkten; 1M -0.30% "
+            "(Vorher: 6974.08; -5.97% → Nachher: 7301.33; -0.30%)."
+        ]).replace(
+            "Wichtigste Veränderungen seit dem letzten Bericht:",
+            "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+        ),
+        7301.33, -0.30,
+    )
+
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+        current, previous
+    )
+    delta = repaired.split("Stärkste Belege:", 1)[0]
+    assert "S&P 500 Index (^GSPC) Schlusskurs 7301.33 Punkte" in delta
+    assert "S&P 500 Index (^GSPC) 1M-Performance -0.30%" in delta
+    assert "Vorher: 6974.08 → Nachher: 7301.33" in delta
+    assert "Vorher: -5.97% → Nachher: -0.30%" in delta
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(repaired, previous) == []
+
+
+def test_sp500_delta_evidence_keeps_strict_single_metric_rule_for_wrong_pairs():
+    previous = _with_sp500_snapshot(
+        report(["1. S&P 500 Index (^GSPC) bei 6974.08 Punkten; 1M -5.97%."]),
+        6974.08, -5.97,
+    )
+    current = _with_sp500_snapshot(
+        report([
+            "1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7301.33 Punkte "
+            "(Vorher: 6974.08 → Nachher: 7000.00)."
+        ]).replace(
+            "Wichtigste Veränderungen seit dem letzten Bericht:",
+            "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
+        ),
+        7301.33, -0.30,
+    )
+    errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("Vorher-/Nachher-Belege" in error for error in errors), errors

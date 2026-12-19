@@ -398,3 +398,52 @@ def test_numeric_tlt_snapshot_without_xnys_reference_date_is_rejected():
     )
     findings = gate._validate_five_part_additional_snapshot_metrics(report)
     assert any("benötigt den gemeinsamen XNYS-Datenstichtag" in item for item in findings), findings
+
+
+def test_snapshot_parser_accepts_entity_expanded_provider_labels_without_losing_ticker_binding():
+    """The provider may expand an index name, but the canonical ticker/value remain binding."""
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    )
+    report = report.replace(
+        "- Volatilität VIX: 17.50 | Datenstichtag: 2026-12-18",
+        "- Index Nasdaq Composite (NASDAQ Composite Index (^IXIC)): letzter Schluss 24888.18; 1M +1.88%; 3M -8.24%.\n"
+        "- Index Russell 2000 (Russell 2000 Index (^RUT)): letzter Schluss 2687.17; 1M -1.00%; 3M -6.54%.\n"
+        "- Volatilität VIX: 17.50 | Datenstichtag: 2026-12-18",
+        1,
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral. Nasdaq Composite Index (^IXIC) bei 24888.18 Punkten. "
+        "Russell 2000 Index (^RUT) bei 2687.17 Punkten.",
+        1,
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert not any("Nasdaq Composite" in item or "Russell 2000" in item for item in findings), findings
+
+
+def test_snapshot_parser_does_not_accept_a_provider_alias_with_the_wrong_ticker():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    )
+    report = report.replace(
+        "- Volatilität VIX: 17.50 | Datenstichtag: 2026-12-18",
+        "- Index Nasdaq Composite (NASDAQ Composite Index (^RUT)): letzter Schluss 24888.18; 1M +1.88%; 3M -8.24%.\n"
+        "- Volatilität VIX: 17.50 | Datenstichtag: 2026-12-18",
+        1,
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral. Nasdaq Composite Index (^IXIC) bei 24888.18 Punkten.",
+        1,
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("Nasdaq Composite" in item for item in findings), findings

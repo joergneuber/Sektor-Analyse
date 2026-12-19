@@ -4406,7 +4406,7 @@ def test_live_snapshot_never_uses_stale_tnx_when_common_risk_session_is_missing(
         report, fetcher=fetcher,
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
-    assert "- US-10J-Rendite: NICHT VERFÜGBAR." in result
+    assert "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR." in result
     assert "- US-10J-Rendite (^TNX): 4.97%" not in result
     assert findings == []
 
@@ -4434,3 +4434,83 @@ def test_tlt_monthly_performance_is_not_published_from_a_stale_xnys_session():
 
     assert findings == []
     assert "- Anleihe-ETF TLT 1M: NICHT VERFÜGBAR." in result
+
+
+def test_live_market_snapshot_restore_preserves_original_tnx_observation_and_values():
+    from trading_radar_market_first import restore_live_market_snapshot_block
+
+    source = (
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Index Nasdaq Composite (NASDAQ Composite Index (^IXIC)): letzter Schluss 24888.18.\n"
+        "- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-18.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"
+    )
+    report = (
+        "1. Trading-Radar\nMarktregime: neutral.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Index Nasdaq Composite (NASDAQ Composite Index (^IXIC)): letzter Schluss 24888.18.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Thesen-Update\nThesenregister geprüft.\n"
+    )
+    restored, findings = restore_live_market_snapshot_block(report, source)
+    assert findings == []
+    assert restored.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
+    assert "US-10J-Rendite (^TNX): 4.98%" in restored
+    assert "Datenstichtag: 2026-12-18" in restored
+
+
+def test_live_market_snapshot_restore_reinserts_a_removed_original_block_without_inventing_values():
+    from trading_radar_market_first import restore_live_market_snapshot_block
+
+    source = (
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"
+    )
+    report = "1. Trading-Radar\nMarktregime: neutral.\n2. Thesen-Update\nThesenregister geprüft.\n"
+    restored, findings = restore_live_market_snapshot_block(report, source)
+    assert findings == []
+    assert "US-10J-Rendite (^TNX): NICHT VERFÜGBAR." in restored
+    assert restored.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
+
+
+def test_live_snapshot_retries_tnx_with_scalar_yahoo_request_when_list_shape_omits_symbol():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-01", "2026-12-18")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {col: [100.0] * len(index) for col in columns if col[0] != "^TNX"},
+        index=index,
+    )
+    calls = []
+
+    def fetcher(requested):
+        calls.append(requested)
+        if requested == "^TNX":
+            return pd.DataFrame(
+                {"Close": [4.971, 4.979]},
+                index=pd.DatetimeIndex([index[-2], index[-1]]),
+            )
+        return bulk
+
+    report = (
+        "### 1. Trading-Radar\nZinsen/Renditen werden quellengebunden ausgewiesen.\n"
+        "### 2. Thesen-Update\nThesen.\n"
+        "### 4. Assetklassenvergleich\nVergleich.\n"
+        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert ["^TNX"] in calls
+    assert "- US-10J-Rendite (^TNX): 4.98%" in result
+    assert "Datenstichtag: 2026-12-18" in result
+    assert not any("TNX" in item for item in findings)
