@@ -70,7 +70,7 @@ def test_thesis_trigger_450_is_not_market_observation_and_live_provenance_is_com
         "Invalidierungstrigger: Rückgang des 10Y Treasury unter 4,50% "
         "und signifikante Zinssenkungssignale\n"
     )
-    result, _warnings = append_live_market_snapshot(report, fetcher=lambda _symbols: data)
+    result, _warnings = append_live_market_snapshot(report, fetcher=lambda _symbols: data, as_of_time="2026-11-05T16:30:00+00:00")
     live_observation = next(
         line for line in result.splitlines()
         if line.startswith("- US-10J-Rendite (^TNX):")

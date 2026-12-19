@@ -56,7 +56,7 @@ def test_us10y_different_observation_dates_are_kept_as_inputs_without_publishing
         "### 4. Assetklassenvergleich\nVergleich.\n"
         "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
     )
-    result, findings = append_live_market_snapshot(report, fetcher=lambda _symbols: _market_data())
+    result, findings = append_live_market_snapshot(report, fetcher=lambda _symbols: _market_data(), as_of_time="2026-11-04T16:30:00+00:00")
     assert not findings
     live_line = next(
         line for line in result.splitlines()
@@ -133,6 +133,7 @@ def test_open_warrant_sort_uses_warrant_return_not_underlying_return(tmp_path):
     assert "OS-Einstieg: 2,00" in result
     assert "OS-Kurs: 2,20" in result
 
+
 def test_candidate_register_links_sector_direction_thesis_and_cutoff(tmp_path):
     setups = tmp_path / "Setups(2026-11-04).csv"
     setups.write_text(
@@ -173,7 +174,6 @@ def test_candidate_register_links_sector_direction_thesis_and_cutoff(tmp_path):
     ids = [line.split("Setup-ID: ", 1)[1].split(" |", 1)[0]
            for line in result.splitlines() if "Asset/Ticker:" in line]
     assert len(ids) == 2 and len(set(ids)) == 2
-
 
 
 
@@ -253,6 +253,7 @@ def test_compact_thesis_summary_satisfies_post_save_identity_gate_for_multiple_t
     assert "- T-2 | Version 1 | Status BESTÄTIGT" in cleaned
     assert validate_report(cleaned) == []
 
+
 def test_rotation_summary_does_not_invent_trade_ideas_when_strong_sector_has_no_scanner_candidate():
     report = (
         "### 4. Assetklassenvergleich\n"
@@ -273,6 +274,7 @@ def test_rotation_summary_does_not_invent_trade_ideas_when_strong_sector_has_no_
     assert "keine Tradeidee abgeleitet" in result
     assert "Asset/Ticker:" not in result
 
+
 def test_portfolio_section6_keeps_only_affected_positions_and_points_to_full_section9():
     report = (
         "6. Portfolio & Risiko\n"
@@ -289,6 +291,7 @@ def test_portfolio_section6_keeps_only_affected_positions_and_points_to_full_sec
     assert "Gewinner AG (AAA)" not in section6
     assert "Konzentrationen und gemeinsame Risikotreiber" in section6
     assert "9. Vollständige offene Positionen" in result
+
 
 def test_readable_report_cleanup_keeps_section9_and_replaces_machine_blocks():
     payload = {
