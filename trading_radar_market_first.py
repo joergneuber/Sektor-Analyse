@@ -1589,6 +1589,15 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         series_overrides["^VIX"] = bulk_vix
     else:
         _retry_risk_symbol_individually("^VIX")
+    # Treasury-yield evidence is part of the same risk-session snapshot as
+    # VIX and spot DXY. Retry it independently when the bulk response omits
+    # that exact session; never publish the last stale observation as current.
+    bulk_tnx = _series_for_fields("^TNX", ("Close", "Adj Close"))
+    if bulk_tnx is not None and pd.Timestamp(risk_session_cutoff) in bulk_tnx.index:
+        series_overrides["^TNX"] = bulk_tnx
+    else:
+        _retry_risk_symbol_individually("^TNX")
+
     for risk_symbol in ("DX-Y.NYB", "DX=F", "UUP"):
         bulk_dollar = _series_for_fields(risk_symbol, ("Close", "Adj Close"))
         if bulk_dollar is not None and pd.Timestamp(risk_session_cutoff) in bulk_dollar.index:
@@ -1662,13 +1671,21 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         expected_date = cutoff if cutoff is not None else (
             session_cutoff if require_session else None
         )
-        if expected_date is not None and (
-            values is None or values.empty or values.index[-1].date() != expected_date
-        ):
-            return None
         try:
-            return float(values.iloc[-1]) if values is not None else None
-        except (ValueError, TypeError, IndexError):
+            if values is None or values.empty:
+                return None
+            if expected_date is not None:
+                # Risk instruments may have a newer XNYS bar than the common
+                # VIX/ICE risk cutoff (e.g. after an early close). Select the
+                # exact requested session, not the last row of the broader
+                # XNYS-filtered series; a later bar must neither mask nor
+                # replace the valid common-risk-session observation.
+                target_date = pd.Timestamp(expected_date).normalize()
+                if target_date not in values.index:
+                    return None
+                return float(values.loc[target_date])
+            return float(values.iloc[-1])
+        except (ValueError, TypeError, IndexError, KeyError):
             return None
 
     def pct(symbol, periods, *, require_session=False):
@@ -1701,22 +1718,27 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         )
     vix = latest("^VIX", cutoff=risk_session_cutoff)
     dxy = latest("DX-Y.NYB", cutoff=risk_session_cutoff)
-    tnx_raw, tlt = latest("^TNX"), pct("TLT", 21)
+    tnx_raw, tlt = latest("^TNX", cutoff=risk_session_cutoff), pct("TLT", 21, require_session=True)
     tnx = (tnx_raw / 10.0 if abs(tnx_raw) >= 10.0 else tnx_raw) if tnx_raw is not None else None
-    tnx_series = series_for("^TNX")
     tnx_observation_date = (
-        tnx_series.index[-1].date().isoformat() if tnx_series is not None and len(tnx_series)
+        risk_session_cutoff.isoformat() if tnx_raw is not None
         else "NICHT VERFÜGBAR"
     )
     lines.extend([
-        f"- Volatilität VIX: {vix:.2f}" if vix is not None else "- Volatilität VIX: NICHT VERFÜGBAR.",
-        f"- Dollar-Proxy DXY (DX-Y.NYB): {dxy:.2f}" if dxy is not None else "- Dollar-Proxy DXY: NICHT VERFÜGBAR.",
+        (
+            f"- Volatilität VIX: {vix:.2f} | Datenstichtag: {risk_session_cutoff.isoformat()}"
+        ) if vix is not None else "- Volatilität VIX: NICHT VERFÜGBAR.",
+        (
+            f"- Dollar-Proxy DXY (DX-Y.NYB): {dxy:.2f} | Datenstichtag: {risk_session_cutoff.isoformat()}"
+        ) if dxy is not None else "- Dollar-Proxy DXY: NICHT VERFÜGBAR.",
         (
             f"- US-10J-Rendite (^TNX): {tnx:.2f}% | Quelle: Yahoo Finance (^TNX); "
             f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; Einheit: %; "
             "Verzögerung: Tages-Schlusskurs; keine Intraday-Aktualität im gelieferten Snapshot."
         ) if tnx is not None else "- US-10J-Rendite: NICHT VERFÜGBAR.",
-        f"- Anleihe-ETF TLT 1M: {fmt(tlt, '%')}.",
+        (
+            f"- Anleihe-ETF TLT 1M: {fmt(tlt, '%')} | Datenstichtag: {session_cutoff.isoformat()}."
+        ) if tlt is not None else "- Anleihe-ETF TLT 1M: NICHT VERFÜGBAR.",
     ])
 
     # Market breadth A+C: every sector ETF uses its own 50 valid adjusted

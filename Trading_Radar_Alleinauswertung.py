@@ -3548,31 +3548,29 @@ def _trading_radar_delta_evidence_breadth_ratio(value):
 def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
     aktueller_bericht, vorheriger_vorbericht
 ):
-    """Repair S&P 500/DXY delta rows from the current and predecessor snapshots.
+    """Bind current S&P 500/DXY delta claims to the current and predecessor snapshots.
 
-    The report producer owns this repair; the report gate remains a validator.
-    Only an existing, unique delta row is rewritten. Both snapshots must contain
-    exactly one observation for the metric. Historical predecessor values are
-    taken from the predecessor snapshot, never from stale prose in the delta.
-    Ambiguous/missing inputs are left untouched for the independent gate.
+    Current values are always sourced from the current run's embedded snapshot.
+    A predecessor value is included only when the previous report has exactly
+    one matching snapshot observation; otherwise the row is marked NEU rather
+    than inventing a historical comparison. Ambiguous source data is left for
+    the independent final gate to reject.
     """
     text = str(aktueller_bericht or "")
     previous = str(vorheriger_vorbericht or "")
-    if not text or not previous:
+    if not text:
         return text
 
-    section_match = re.search(
-        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
-        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
-        text,
-    )
-    previous_section = re.search(
+    section_pattern = (
         r"(?ims)^[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n"
-        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
-        previous,
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)"
     )
-    if not section_match or not previous_section:
+    current_section = re.search(section_pattern, text)
+    if not current_section:
         return text
+    previous_sections = _trading_radar_report_sections(previous) if previous else {}
+    previous_section_body = previous_sections.get(1) if isinstance(previous_sections, dict) else None
+    previous_asset = previous_sections.get(4, "") if isinstance(previous_sections, dict) else ""
 
     def snapshot_values(section_body):
         snapshots = list(re.finditer(
@@ -3583,41 +3581,88 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         if len(snapshots) != 1:
             return None
         snapshot = snapshots[0].group(1)
-        patterns = {
-            "SP500": (
-                r"(?im)^\s*-\s*Index\s+S&P\s*500\s*\(\^GSPC\):\s*"
-                r"letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"
-            ),
-            "DXY": (
-                r"(?im)^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\):\s*"
-                r"([+-]?[0-9]+(?:[.,][0-9]+)?)"
-            ),
-        }
-        values = {}
-        for key, pattern in patterns.items():
-            found = re.findall(pattern, snapshot)
-            if len(found) == 1:
-                try:
-                    values[key] = float(found[0].replace(",", "."))
-                except ValueError:
-                    continue
-        return values
+        result = {}
+        sp_rows = list(re.finditer(
+            r"(?im)^[ \t]*-[ \t]*Index[ \t]+[^:\r\n]*\^GSPC[^:\r\n]*:"
+            r"[ \t]*letzter Schluss[ \t]*(?P<close>[0-9]+(?:[.,][0-9]+)?)"
+            r"[ \t]*;[ \t]*1M[ \t]*(?P<one>[+-]?[0-9]+(?:[.,][0-9]+)?)%",
+            snapshot,
+        ))
+        if len(sp_rows) == 1:
+            result["SP500"] = {
+                "close": float(sp_rows[0].group("close").replace(",", ".")),
+                "one": float(sp_rows[0].group("one").replace(",", ".")),
+            }
+        dxy_rows = list(re.finditer(
+            r"(?im)^[ \t]*-[ \t]*Dollar-Proxy[ \t]+DXY[ \t]*\(DX-Y\.NYB\):"
+            r"[ \t]*(?P<value>[0-9]+(?:[.,][0-9]+)?)",
+            snapshot,
+        ))
+        if len(dxy_rows) == 1:
+            result["DXY"] = {
+                "value": float(dxy_rows[0].group("value").replace(",", ".")),
+            }
+        # S&P 500/sector breadth use the completed XNYS session, while
+        # DXY uses the later common Cboe/ICE risk session. Never reuse one
+        # instrument's date for the other when those sessions differ.
+        sp_date_match = re.search(
+            r"(?i)gemeinsamer abgeschlossener Datenstichtag[ \t]+(20\d{2}-\d{2}-\d{2})[ \t]*\(XNYS\)",
+            snapshot,
+        ) or re.search(
+            r"(?im)^[ \t]*-[ \t]*Index[ \t]+[^:\r\n]*\^GSPC[^:\r\n]*:[^\r\n]*?Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        )
+        dxy_date_match = re.search(
+            r"(?im)^[ \t]*-[ \t]*Dollar-Proxy[^\r\n]*?Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        ) or re.search(
+            r"(?im)^[ \t]*-[ \t]*US-10J-Rendite[^\r\n]*?Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        )
+        if "SP500" in result and sp_date_match:
+            result["SP500"]["date"] = sp_date_match.group(1)
+        if "DXY" in result and dxy_date_match:
+            result["DXY"]["date"] = dxy_date_match.group(1)
+        return result
 
-    current_values = snapshot_values(section_match.group("body"))
-    previous_values = snapshot_values(previous_section.group("body"))
-    if current_values is None or previous_values is None:
+    current_values = snapshot_values(current_section.group("body"))
+    previous_values = snapshot_values(previous_section_body) if previous_section_body else None
+    previous_snapshot_available = previous_values is not None
+    previous_values = previous_values or {}
+
+    # If the previous report predates the embedded live snapshot, an explicitly
+    # sourced and dated DXY statement in its relative-strength section is still
+    # valid evidence that DXY was not new. Do not infer missing S&P closes or
+    # treat an absent predecessor report as proof of novelty.
+    if "DXY" not in previous_values and previous_asset:
+        previous_dxy_claims = list(re.finditer(
+            r"(?im)^[^\r\n]*\bDXY\b[^\r\n]*?\bbei\s*"
+            r"(?P<value>[0-9]+(?:[.,][0-9]+)?)[^\r\n]*?"
+            r"Quelle\s*:\s*Yahoo Finance\s*\(\s*DX-Y\.NYB\s*\)[^\r\n]*?"
+            r"Datenstichtag\s*:\s*(?P<date>20\d{2}-\d{2}-\d{2})",
+            previous_asset,
+        ))
+        if len(previous_dxy_claims) == 1:
+            previous_values["DXY"] = {
+                "value": float(previous_dxy_claims[0].group("value").replace(",", ".")),
+                "date": previous_dxy_claims[0].group("date"),
+            }
+
+    # A missing/ambiguous predecessor snapshot is not evidence that a metric is
+    # new. Only metrics with an actual predecessor observation are rewritten.
+    if current_values is None:
         return text
 
-    section_body = section_match.group("body")
+    body = current_section.group("body")
     heading = re.search(
         r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
         r"Wichtigste Veränderungen seit dem letzten Bericht"
         r"(?:\*\*|__|\*)?[ \t]*:[ \t]*$",
-        section_body,
+        body,
     )
     if not heading:
         return text
-    tail = section_body[heading.end():]
+    tail = body[heading.end():]
     boundary = re.search(
         r"(?im)^[ \t]*(?:\*\*|__|\*)?Stärkste Belege(?:\*\*|__|\*)?[ \t]*:",
         tail,
@@ -3628,107 +3673,132 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
     delta_block = tail[:boundary.start()]
     lines = delta_block.splitlines(keepends=True)
     matches = {"SP500": [], "DXY": []}
-    scalar_patterns = {
-        "SP500": (
-            r"(?i)(?:S&P\s*500\s+Index\s*\(\s*\^GSPC\s*\)|\^GSPC)"
-            r"\s*(?:bei\s*)?([0-9]+(?:[.,][0-9]+)?)"
-        ),
-        "DXY": (
-            r"(?i)(?:US-Dollar-Index\s*\(\s*DX-Y\.NYB\s*\)|"
-            r"DXY\s*\(\s*DX-Y\.NYB\s*\)|DX-Y\.NYB)"
-            r"\s*(?:bei\s*)?([0-9]+(?:[.,][0-9]+)?)"
-        ),
-    }
     for index, line in enumerate(lines):
-        has_sp = bool(re.search(r"(?i)(?:S&P\s*500|\^GSPC)", line))
-        has_dxy = bool(re.search(r"(?i)(?:DX-Y\.NYB|\bDXY\b)", line))
-        if has_sp and has_dxy:
-            return text
-        # Narrative-only index statements (e.g. trend-structure prose) are
-        # deliberately left to the existing narrative delta comparator.
-        if has_sp and re.search(scalar_patterns["SP500"], line):
+        if not re.match(r"^[ \t]*\d+[.)][ \t]*\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]", line, re.I):
+            continue
+        if (
+            re.search(r"(?i)\^GSPC|S&P[ \t]*500", line)
+            and re.search(r"(?i)(?:\bbei\s+|Schlusskurs\s+von\s+)[0-9]+(?:[.,][0-9]+)?", line)
+        ):
             matches["SP500"].append(index)
-        if has_dxy and re.search(scalar_patterns["DXY"], line):
+        if (
+            re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line)
+            and re.search(r"(?i)(?:\bbei\s+|Schlusskurs\s+von\s+)[0-9]+(?:[.,][0-9]+)?", line)
+        ):
             matches["DXY"].append(index)
 
-    # A missing row is not invented here: the repair is limited to stale rows
-    # already selected by the predecessor comparison. Duplicates are ambiguous.
     if any(len(indexes) > 1 for indexes in matches.values()):
         return text
-    if not any(matches.values()):
-        return text
-
     replacements = {}
     for key, indexes in matches.items():
-        if not indexes:
+        if not indexes or key not in current_values:
             continue
-        if key not in current_values or key not in previous_values:
-            return text
-        before = previous_values[key]
-        after = current_values[key]
-        original_category_match = re.search(
-            r"(?i)\[(NEU|GEÄNDERT|UNVERÄNDERT)\]", lines[indexes[0]]
-        )
-        original_category = (
-            original_category_match.group(1).upper()
-            if original_category_match else None
-        )
-        values_changed = abs(after - before) > 1e-9
-        # A changed numeric observation is always GEÄNDERT. If the value is
-        # unchanged, preserve the existing category because the row may also
-        # describe a genuinely new/changed narrative fact.
-        category = "GEÄNDERT" if values_changed else original_category or "UNVERÄNDERT"
+        index = indexes[0]
+        prior = previous_values.get(key)
+        if prior is None and not previous_snapshot_available:
+            continue
+        current = current_values[key]
         if key == "SP500":
-            claim = f"S&P 500 Index (^GSPC) bei {after:.2f} Punkten"
+            changed = prior is not None and (
+                abs(current["close"] - prior["close"]) > 0.005
+                or abs(current["one"] - prior["one"]) > 0.005
+            )
+            category = "NEU" if prior is None else "GEÄNDERT" if changed else "UNVERÄNDERT"
+            canonical_current = (
+                f"[{category}] S&P 500 Index (^GSPC) bei {current['close']:.2f} Punkten; "
+                f"1M {current['one']:+.2f}%"
+            )
+            if (
+                canonical_current in lines[index]
+                and (prior is None or f"Vorher: {prior['close']:.2f}" in lines[index])
+                and (prior is None or f"Nachher: {current['close']:.2f}" in lines[index])
+                and f"Datenstichtag: {current.get('date', 'NICHT VERFÜGBAR')}" in lines[index]
+            ):
+                continue
+            statement = (
+                f"S&P 500 Index (^GSPC) bei {current['close']:.2f} Punkten; "
+                f"1M {current['one']:+.2f}%"
+            )
+            if prior is not None:
+                statement += (
+                    f" (Vorher: {prior['close']:.2f}; {prior['one']:+.2f}%"
+                    f" → Nachher: {current['close']:.2f}; {current['one']:+.2f}%)"
+                )
         else:
-            claim = f"US-Dollar-Index (DX-Y.NYB) bei {after:.2f} Punkten"
-        original_line = lines[indexes[0]]
-        status_match = re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]", original_line)
-        metric_match = re.search(scalar_patterns[key], original_line)
-        if status_match is None or metric_match is None:
-            return text
-        prefix = original_line[:status_match.start()]
-        suffix = original_line[metric_match.end():]
-        # Remove only the obsolete unit and old comparison pair. Explanatory
-        # text, source references and other non-metric evidence on the same row
-        # are retained; the former implementation discarded the entire suffix.
-        suffix = re.sub(r"^\s*(?:Punkte(?:n)?|Indexpunkte)\b", "", suffix, count=1, flags=re.I)
-        suffix = re.sub(r"\s*\(\s*Vorher\s*:.*?\)\s*", " ", suffix, count=1, flags=re.I)
-        suffix = re.sub(r"\s+", " ", suffix).strip()
-        if suffix == ".":
-            suffix = ""
-        replacement = prefix + f"[{category}] {claim}"
-        if category == "GEÄNDERT":
-            replacement += f" (Vorher: {before:.2f} → Nachher: {after:.2f})"
-        if suffix:
-            if suffix[0] not in ";,:.!?":
-                replacement += " "
-            replacement += suffix
-        if not re.search(r"[.!?]$", replacement):
-            replacement += "."
-        replacements[indexes[0]] = replacement
+            changed = prior is not None and abs(current["value"] - prior["value"]) > 0.005
+            category = "NEU" if prior is None else "GEÄNDERT" if changed else "UNVERÄNDERT"
+            canonical_current = (
+                f"[{category}] US-Dollar-Index (DX-Y.NYB) bei {current['value']:.2f} Punkten"
+            )
+            if (
+                canonical_current in lines[index]
+                and (prior is None or f"Vorher: {prior['value']:.2f}" in lines[index])
+                and (prior is None or f"Nachher: {current['value']:.2f}" in lines[index])
+                and f"Datenstichtag: {current.get('date', 'NICHT VERFÜGBAR')}" in lines[index]
+            ):
+                continue
+            statement = f"US-Dollar-Index (DX-Y.NYB) bei {current['value']:.2f} Punkten"
+            if prior is not None:
+                statement += f" (Vorher: {prior['value']:.2f} → Nachher: {current['value']:.2f})"
+        provenance = (
+            f" (Quelle: Yahoo Finance ({'^GSPC' if key == 'SP500' else 'DX-Y.NYB'}); "
+            f"Datenstichtag: {current.get('date', 'NICHT VERFÜGBAR')})"
+        )
+        original_line = lines[index].rstrip("\r\n")
+        metric_tail = ""
+        if key == "SP500":
+            metric_match = re.search(
+                r"(?i)(?:S&P\s*500[^\r\n]{0,80}?|\^GSPC[^\r\n]{0,40}?)"
+                r"(?:\bbei\s+|Schlusskurs\s+von\s+)([0-9]+(?:[.,][0-9]+)?)",
+                original_line,
+            )
+        else:
+            metric_match = re.search(
+                r"(?i)(?:US-Dollar-Index|DXY|DX-Y\.NYB)[^\r\n]{0,80}?"
+                r"(?:\bbei\s+|Schlusskurs\s+von\s+)([0-9]+(?:[.,][0-9]+)?)",
+                original_line,
+            )
+        if metric_match:
+            metric_tail = original_line[metric_match.end():]
+            metric_tail = re.sub(r"(?i)^\s*(?:Punkte(?:n)?|Indikatorenpunkt(?:e|en)|Indexpunkte)\b", "", metric_tail)
+            metric_tail = re.sub(r"(?i)\s*\(\s*Vorher\s*:.*$", "", metric_tail)
+            metric_tail = re.sub(r"(?i)\s*\(\s*Quelle\s*:.*$", "", metric_tail)
+            metric_tail = re.sub(
+                r"(?i)\s*(?:bei einer\s+)?1M[- ]Performance.*$",
+                "", metric_tail,
+            )
+            metric_tail = re.sub(
+                r"(?i)\s*;?\s*1M\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*%.*$",
+                "", metric_tail,
+            )
+            metric_tail = re.sub(r"\s+", " ", metric_tail).strip()
+            if metric_tail and metric_tail[0] not in ";,:.!?":
+                metric_tail = "; " + metric_tail
+        prefix_match = re.match(r"^([ \t]*\d+[.)][ \t]*)", lines[index])
+        prefix = prefix_match.group(1) if prefix_match else ""
+        replacements[index] = f"{prefix}[{category}] {statement}{metric_tail}{provenance}."
 
+
+    if not replacements:
+        return text
     rebuilt = []
+    next_number = 0
     for index, line in enumerate(lines):
         ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
         content = line[:-len(ending)] if ending else line
         if index in replacements:
             content = replacements[index]
-        # Renumber only numbered delta rows; status/evidence lines are untouched.
-        number_match = re.match(r"^(\s*)\d+[.)]\s*(.*)$", content)
+        number_match = re.match(r"^([ \t]*)\d+[.)][ \t]*(.*)$", content)
         if number_match:
-            content = f"{number_match.group(1)}{sum(1 for item in rebuilt if re.match(r'^\\s*\\d+[.)]\\s*', item.rstrip('\\r\\n'))) + 1}. {number_match.group(2)}"
+            next_number += 1
+            content = f"{number_match.group(1)}{next_number}. {number_match.group(2)}"
         rebuilt.append(content + ending)
 
-    repaired_body = (
-        section_body[:heading.end()]
-        + "".join(rebuilt)
-        + tail[boundary.start():]
-    )
+    repaired_body = body[:heading.end()] + "".join(rebuilt) + tail[boundary.start():]
     repaired_text = (
-        text[:section_match.start("body")]
+        text[:current_section.start("body")]
         + repaired_body
-        + text[section_match.end("body"):]
+        + text[current_section.end("body"):]
     )
     return repaired_text
 
@@ -21861,7 +21931,15 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
         snapshot,
     )
     cutoff = date_match.group(1) if date_match else None
-    if not any((vix, dxy, tlt)):
+    tlt_date_match = re.search(
+        r"(?im)^\s*-\s*Anleihe-ETF\s+TLT\s+1M[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    # TLT uses the XNYS session, not the later common VIX/DXY risk cutoff.
+    # When the snapshot row has no explicit TLT date, use the same-run XNYS
+    # breadth date; never borrow the VIX/DXY date.
+    tlt_cutoff = tlt_date_match.group(1) if tlt_date_match else breadth_date
+    if all(value is None for value in (vix, dxy, tlt)):
         return text
 
     history_start = re.search(
@@ -21883,7 +21961,7 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
         for original in fragment.splitlines(keepends=True):
             ending = "\r\n" if original.endswith("\r\n") else "\n" if original.endswith("\n") else ""
             line = original[:-len(ending)] if ending else original
-            if vix:
+            if vix is not None:
                 vix_match = re.search(
                     r"(?i)(Cboe Volatility Index\s*\(\^VIX\)[^\r\n]*?\b(?:bei|mit)\s*)"
                     r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten)", line,
@@ -21911,7 +21989,7 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                         else:
                             suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
                         line = line[:point_end] + suffix
-            if dxy:
+            if dxy is not None:
                 dxy_match = re.search(
                     r"(?i)(US-Dollar-Index\s*\(DX-Y\.NYB\)\s*bei\s*)"
                     r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten\s+notiert)", line,
@@ -21952,23 +22030,23 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                         r"(?i)(Datenstichtag\s*)20\d{2}-\d{2}-\d{2}",
                         lambda m: m.group(1) + breadth_date, line, count=1,
                     )
-            if tlt and re.search(r"(?i)iShares 20\+ Year Treasury Bond ETF\s*\(TLT\)", line):
+            if tlt is not None and re.search(r"(?i)iShares 20\+ Year Treasury Bond ETF\s*\(TLT\)", line):
                 line = re.sub(
                     r"(?i)(Der Anleihe-ETF\s+iShares 20\+ Year Treasury Bond ETF\s*\(TLT\)\s+"
                     r"verzeichnete auf Monatssicht\s+(?:eine Gegenbewegung von\s*)?)"
                     r"[+-]?\d+(?:[.,]\d+)?\s*%",
-                    lambda m: m.group(1) + tlt + "%" + (f" (Quelle: Yahoo Finance, Datenstichtag: {cutoff})" if cutoff else ""),
+                    lambda m: m.group(1) + tlt + "%" + (f" (Quelle: Yahoo Finance, Datenstichtag: {tlt_cutoff})" if tlt_cutoff else ""),
                     line, count=1,
                 )
             lines.append(line + ending)
         return "".join(lines)
 
     executive = update_current(before) + protected + update_current(after)
-    if asset and tlt:
+    if asset and tlt is not None:
         asset = re.sub(
             r"(?im)^([ \t]*\*Gegenargumente:\*[ \t]*)Leichte Erholung bei US-Anleihen[^\r\n]*$",
             lambda m: m.group(1) + "Leichte Erholung bei US-Anleihen: iShares 20+ Year Treasury Bond ETF (TLT) mit "
-            + tlt + "% 1M" + (f" (Quelle: Yahoo Finance, Datenstichtag: {cutoff})" if cutoff else "") + ".",
+            + tlt + "% 1M" + (f" (Quelle: Yahoo Finance, Datenstichtag: {tlt_cutoff})" if tlt_cutoff else "") + ".",
             asset,
             count=1,
         )
@@ -22027,8 +22105,22 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     )
     breadth_match = re.search(
         r"(?i)\bSMA50:\s*(?P<above>\d+)\s*/\s*(?P<valid>\d+)"
-        r"(?:\s+von\s+11\s+ETFs)?\b",
+        r"(?:\s+von\s+(?P<universe>\d+)\s+ETFs)?\b",
         snapshot,
+    )
+    breadth_universe = (
+        breadth_match.group("universe") or "11"
+        if breadth_match else "11"
+    )
+    breadth_valid_denominator = breadth_match.group("valid") if breadth_match else "0"
+    breadth_is_valid = bool(breadth_match and int(breadth_valid_denominator) > 0)
+    breadth_ratio = (
+        f"{breadth_match.group('above')}/{breadth_valid_denominator}"
+        if breadth_is_valid else ""
+    )
+    breadth_coverage = (
+        f"{breadth_valid_denominator}/{breadth_universe}"
+        if breadth_match else ""
     )
     matrix_block = _trading_radar_relative_staerke_matrix_kanonischen_block(asset)
     if not matrix_block:
@@ -22056,6 +22148,150 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
             "label": row.group("label").strip(),
             "value": row.group("value"),
         }
+
+    # The opening prose in legacy section 4 becomes public section 2. Bind its
+    # current sector-RS figures to the same canonical matrix instead of leaving
+    # a second, older data cut in the public report.
+    matrix_heading = re.search(
+        r"(?im)^Relative-Stärke-Matrix\s*\(", asset
+    )
+    if matrix_heading:
+        prefix, matrix_and_tail = asset[:matrix_heading.start()], asset[matrix_heading.start():]
+        for ticker, data in sector_values.items():
+            prefix = re.sub(
+                rf"(?i)(\b{re.escape(ticker)}\b\s*\)\s*\()"
+                rf"([+-]?[0-9]+(?:[.,][0-9]+)?)%(?=\s*3M)",
+                lambda match, value=data["value"]: match.group(1) + value + "%",
+                prefix,
+                count=1,
+            )
+            numeric_rs = float(str(data["value"]).replace(",", "."))
+            target_sentiment = "positive" if numeric_rs > 0 else "negative" if numeric_rs < 0 else "neutral"
+            sentiment_pattern = re.compile(
+                rf"(?i)\b(?P<sentiment>positive|negative|neutral)\s+"
+                rf"3M[- ](?:Relative[- ]Stärke|RS)[^.;\r\n]{{0,100}}\b{re.escape(ticker)}\b"
+            )
+            prefix = sentiment_pattern.sub(
+                lambda match, target=target_sentiment: re.sub(
+                    r"(?i)\b(?:positive|negative|neutral)\b",
+                    target,
+                    match.group(0),
+                    count=1,
+                ),
+                prefix,
+                count=1,
+            )
+
+        if matrix_cutoff_match and sector_values:
+            refreshed_lines = []
+            for line in prefix.splitlines(keepends=True):
+                content = line.rstrip("\r\n")
+                ending = line[len(content):]
+                has_sector_rs = (
+                    any(re.search(rf"(?i)\b{re.escape(ticker)}\b", content) for ticker in sector_values)
+                    and re.search(r"(?i)\b(?:1M|3M)-RS\b", content)
+                )
+                if has_sector_rs:
+                    content = re.sub(
+                        r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda match: match.group(1) + matrix_cutoff_match.group(1),
+                        content,
+                    )
+                refreshed_lines.append(content + ending)
+            prefix = "".join(refreshed_lines)
+        dxy_date = None
+        if dxy_value := re.search(
+            r"(?im)^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\):\s*"
+            r"([0-9]+(?:[.,][0-9]+)?)", snapshot
+        ):
+            current_dxy = dxy_value.group(1)
+            dxy_date_match = re.search(
+                r"(?im)^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\):[^\r\n]*?"
+                r"Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                snapshot,
+            )
+            risk_date_match = re.search(
+                r"(?im)^\s*-\s*US-10J-Rendite[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                snapshot,
+            )
+            dxy_date = dxy_date_match.group(1) if dxy_date_match else (
+                risk_date_match.group(1) if risk_date_match else None
+            )
+            prefix = re.sub(
+                r"(?i)(\bDXY\b[^\r\n]{0,60}?\bbei\s+)"
+                r"[0-9]+(?:[.,][0-9]+)?",
+                lambda match: match.group(1) + current_dxy,
+                prefix,
+            )
+            if dxy_date:
+                refreshed_lines = []
+                for line in prefix.splitlines(keepends=True):
+                    content = line.rstrip("\r\n")
+                    ending = line[len(content):]
+                    if re.search(r"(?i)\bDXY\b", content):
+                        content = re.sub(
+                            r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                            lambda match: match.group(1) + dxy_date,
+                            content,
+                        )
+                    refreshed_lines.append(content + ending)
+                prefix = "".join(refreshed_lines)
+        if breadth_is_valid:
+            refreshed_lines = []
+            for line in prefix.splitlines(keepends=True):
+                content = line.rstrip("\r\n")
+                ending = line[len(content):]
+                if (
+                    re.search(r"(?i)Marktbreite", content)
+                    and re.search(r"(?i)Sektor-ETFs", content)
+                    and not re.search(r"(?i)\b(?:5S|10S)\b|Referenz", content)
+                ):
+                    content = re.sub(
+                        r"(?i)\b\d+\s+von\s+\d+(?=\s+Sektor-ETFs)",
+                        f"{breadth_match.group('above')} von {breadth_valid_denominator}",
+                        content,
+                    )
+                    content = re.sub(
+                        r"(?i)\b\d+\s*/\s*\d+(?=\s+Sektor-ETFs)",
+                        breadth_ratio,
+                        content,
+                    )
+                    if matrix_cutoff_match:
+                        content = re.sub(
+                            r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                            lambda match: match.group(1) + matrix_cutoff_match.group(1),
+                            content,
+                        )
+                refreshed_lines.append(content + ending)
+            prefix = "".join(refreshed_lines)
+        if matrix_cutoff_match or dxy_date:
+            refreshed_lines = []
+            for line in prefix.splitlines(keepends=True):
+                content = line.rstrip("\r\n")
+                ending = line[len(content):]
+                has_sector_rs = (
+                    any(re.search(rf"(?i)\b{re.escape(ticker)}\b", content) for ticker in sector_values)
+                    and re.search(r"(?i)\b(?:1M|3M)-RS\b", content)
+                )
+                is_breadth = (
+                    re.search(r"(?i)Marktbreite", content)
+                    and re.search(r"(?i)Sektor-ETFs", content)
+                )
+                if matrix_cutoff_match and (has_sector_rs or is_breadth):
+                    content = re.sub(
+                        r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda match: match.group(1) + matrix_cutoff_match.group(1),
+                        content,
+                    )
+                elif dxy_date and re.search(r"(?i)\bDXY\b", content):
+                    content = re.sub(
+                        r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda match: match.group(1) + dxy_date,
+                        content,
+                    )
+                refreshed_lines.append(content + ending)
+            prefix = "".join(refreshed_lines)
+        asset = prefix + matrix_and_tail
 
     # The canonical matrix owns its own winner/loser/divergence summary.
     canonical_summaries = {}
@@ -22144,9 +22380,25 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                     start = ticker_pos.end() + three_m.start("value")
                     end = ticker_pos.end() + three_m.end("value")
                     content = content[:start] + data["value"] + content[end:]
+                numeric_rs = float(str(data["value"]).replace(",", "."))
+                target_sentiment = "positive" if numeric_rs > 0 else "negative" if numeric_rs < 0 else "neutral"
+                sentiment_pattern = re.compile(
+                    rf"(?i)\b(?P<sentiment>positive|negative|neutral)\s+"
+                    rf"3M[- ](?:Relative[- ]Stärke|RS)[^.;\r\n]{{0,100}}\b{re.escape(ticker)}\b"
+                )
+                content = sentiment_pattern.sub(
+                    lambda match, target=target_sentiment: re.sub(
+                        r"(?i)\b(?:positive|negative|neutral)\b",
+                        target,
+                        match.group(0),
+                        count=1,
+                    ),
+                    content,
+                    count=1,
+                )
             # The dated legacy breadth proxy is a current summary claim, not a
             # historical series. Rebind it to the same snapshot and matrix date.
-            if breadth_match and re.search(r"(?i)Marktbreite-Proxy\s+SMA50", content):
+            if breadth_is_valid and re.search(r"(?i)Marktbreite-Proxy\s+SMA50", content):
                 cutoff = re.search(
                     r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
                     matrix_block,
@@ -22154,7 +22406,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 if cutoff:
                     content = re.sub(
                         r"(?i)(Marktbreite-Proxy\s+SMA50\s+bei\s+)\d+\s*/\s*\d+",
-                        lambda m: m.group(1) + f"{breadth_match.group('above')}/{breadth_match.group('valid')}",
+                        lambda m: m.group(1) + breadth_ratio,
                         content,
                     )
                     content = re.sub(
@@ -22167,7 +22419,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
 
     # Breadth is a current summary metric regardless of its position relative
     # to the evidence prose; bind every explicit proxy line to the snapshot.
-    if breadth_match:
+    if breadth_is_valid:
         cutoff = re.search(
             r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
             matrix_block,
@@ -22180,7 +22432,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 if re.search(r"(?i)Marktbreite-Proxy\s+SMA50", content):
                     content = re.sub(
                         r"(?i)(Marktbreite-Proxy\s+SMA50\s+bei\s+)\d+\s*/\s*\d+",
-                        lambda m: m.group(1) + f"{breadth_match.group('above')}/{breadth_match.group('valid')}",
+                        lambda m: m.group(1) + breadth_ratio,
                         content,
                     )
                     content = re.sub(
@@ -22194,7 +22446,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
     # Quantitative Marktbreite is a single current metric. Older/model-authored
     # executive claims can disagree with the deterministic SMA50 snapshot;
     # collapse every such claim in section 1 to the same snapshot + matrix date.
-    if breadth_match:
+    if breadth_is_valid:
         cutoff = re.search(
             r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
             matrix_block,
@@ -22202,9 +22454,8 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         if cutoff:
             canonical_breadth = (
                 "Quantitative Marktbreite (SMA50; gemeinsamer Datenstichtag "
-                f"{cutoff.group(1)}): {breadth_match.group('above')}/"
-                f"{breadth_match.group('valid')} gültige Sektor-ETFs über ihrem eigenen SMA50; "
-                f"Coverage {breadth_match.group('valid')}/11"
+                f"{cutoff.group(1)}): {breadth_ratio} gültige Sektor-ETFs über ihrem eigenen SMA50; "
+                f"Coverage {breadth_coverage}"
             )
             breadth_claim = re.compile(
                 r"(?i)Quantitative Marktbreite(?:\s*\([^)]*\))?\s*:\s*[^;\r\n]*"
@@ -22229,6 +22480,80 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 updated.append(content + ending)
             executive = "".join(updated)
 
+    # Rebind dated SMA50 breadth statements in the macro narrative to the
+    # current same-run breadth snapshot. 5S/10S reference comparisons remain
+    # historical and are deliberately excluded.
+    if breadth_is_valid:
+        breadth_cutoff = re.search(
+            r"(?i)Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+            matrix_block,
+        )
+        current_ratio = breadth_ratio
+        current_pct = (
+            float(breadth_match.group('above')) / float(breadth_valid_denominator) * 100
+            if int(breadth_valid_denominator) else None
+        )
+        updated = []
+        in_delta = False
+        in_snapshot = False
+        for original in executive.splitlines(keepends=True):
+            content = original.rstrip("\r\n")
+            ending = original[len(content):]
+            if re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START", content):
+                in_snapshot = True
+                updated.append(content + ending)
+                continue
+            if re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", content):
+                in_snapshot = False
+                updated.append(content + ending)
+                continue
+            if re.match(r"(?i)^\s*Wichtigste Veränderungen seit dem letzten Bericht\s*:", content):
+                in_delta = True
+            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", content):
+                in_delta = False
+            if (
+                not in_delta
+                and not in_snapshot
+                and re.search(r"(?i)Marktbreite", content)
+                and re.search(r"(?i)Sektor-ETFs|\bETFs\b", content)
+                and not re.search(r"(?i)\b(?:5S|10S)\b|Referenz", content)
+            ):
+                content = re.sub(
+                    r"(?i)\b\d+\s*/\s*\d+(?=\s+(?:gültige\s+)?(?:Sektor-)?ETFs)",
+                    current_ratio,
+                    content,
+                )
+                content = re.sub(
+                    r"(?i)\b\d+\s+von\s+\d+(?=\s+(?:gültige\s+)?(?:Sektor-)?ETFs)",
+                    f"{breadth_match.group('above')} von {breadth_valid_denominator}",
+                    content,
+                )
+                if current_pct is not None:
+                    # Only the percentage explicitly attached to the breadth
+                    # ratio is rewritten; unrelated percentages (e.g. real yields)
+                    # on the same narrative line are immutable.
+                    content = re.sub(
+                        r"(?i)(\bbzw\.?\s*)\d+(?:[.,]\d+)?\s*%",
+                        lambda match: match.group(1) + f"{current_pct:.1f}%",
+                        content,
+                        count=1,
+                    )
+                    content = re.sub(
+                        r"(?i)\d+(?:[.,]\d+)?\s*%(?=\s*\(\s*"
+                        + re.escape(current_ratio) + r"\s+ETFs)",
+                        f"{current_pct:.1f}%",
+                        content,
+                        count=1,
+                    )
+                if breadth_cutoff:
+                    content = re.sub(
+                        r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda match: match.group(1) + breadth_cutoff.group(1),
+                        content,
+                    )
+            updated.append(content + ending)
+        executive = "".join(updated)
+
     # Rebuild section 1 into the original report without disturbing other sections.
     section1_match = re.search(
         r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
@@ -22249,8 +22574,11 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?5[.)·][ \t]*Technische Kandidaten\b)",
         text,
     )
-    if section4_match and canonical_summaries:
-        body = section4_match.group("body")
+    if section4_match:
+        original_body = section4_match.group("body")
+        leading_ws = re.match(r"^\s*", original_body).group(0)
+        trailing_ws = re.search(r"\s*$", original_body).group(0)
+        body = leading_ws + asset.strip("\r\n") + trailing_ws
         matrix_start = re.search(
             r"(?im)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);", body
         )
@@ -27164,7 +27492,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 )
                 validation_errors.extend(
                     "Finales Fünfteil-Gate: " + finding
-                    for finding in validate_trading_radar_five_part_report(text, annex=_annex_result)
+                    for finding in validate_trading_radar_five_part_report(text, annex=_annex_result, require_macro=True)
                 )
                 print(
                     "TRADING_RADAR_TECHNICAL_ANNEX="
@@ -28138,7 +28466,7 @@ if __name__ == "__main__":
         if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
             persisted_public_findings.extend(
                 "Finaler Fünf-Abschnitt-Vertrag: " + finding
-                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"))
+                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
             )
             persisted_public_findings.extend(
                 "Finales Market-First-Inhaltsaudit: " + finding
@@ -28176,7 +28504,7 @@ if __name__ == "__main__":
             if persisted_status[0] != fachlich_final:
                 raise ValueError("gespeicherter Fachstatusmarker weicht vom berechneten Status ab")
             if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
-                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"))
+                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
                 if readback_findings:
                     fachlich_final = "NICHT_FINAL"
                     finality_findings.extend(
@@ -28223,7 +28551,7 @@ if __name__ == "__main__":
                 persisted_report_text = report_handle.read()
         if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
             final_saved_contract_findings = validate_trading_radar_five_part_report(
-                persisted_report_text, annex=globals().get("_annex_result")
+                persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True
             )
             if final_saved_contract_findings:
                 fachlich_final = "NICHT_FINAL"

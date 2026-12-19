@@ -785,6 +785,7 @@ def _remove_legacy_scenario_artifacts(section_body: str) -> str:
         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE", "Status",
         "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        "Makro-Datenpaket-Gate", "Makrophasen-Gate",
         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
     }
     pre_macro_boundary_labels = {
@@ -797,6 +798,7 @@ def _remove_legacy_scenario_artifacts(section_body: str) -> str:
         "Marktregime", "Marktregime-Datenstichtag", "MAKROPHASE",
         "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
         "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        "Makro-Datenpaket-Gate", "Makrophasen-Gate",
         "Hauptaussage", "Hauptthese", "Haupthese", "Datenstand UTC", "Alternative",
     }
     legacy_scenario_subfield_re = re.compile(
@@ -914,7 +916,7 @@ def _normalize_canonical_macro_phase_block(report: str) -> str:
     )
     if not heading:
         return text
-    gate = re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Makro-Gate(?:\*\*)?[ \t]*:", text[heading.end():])
+    gate = re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Makro-Datenpaket-Gate|Makro-Gate)(?:\*\*)?[ \t]*:", text[heading.end():])
     if not gate:
         return text
     block_start = heading.end()
@@ -1444,9 +1446,17 @@ def validate_macro_phase_block(section: str) -> list[str]:
     start = headings[0].end()
     next_heading = re.search(r"(?im)^[ \t]*#{1,6}[ \t]+", text[start:])
     block = text[start:start + next_heading.start()] if next_heading else text[start:]
+    public_macro_gates = bool(re.search(r"(?im)^\s*Makro-Datenpaket-Gate\s*:", block))
     labels = (
-        "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung", "Stützende Evidenz",
-        "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        (
+            "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung",
+            "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen",
+            "Makro-Datenpaket-Gate", "Makrophasen-Gate",
+        )
+        if public_macro_gates else (
+            "Status", "Phase", "Sonderzustand", "Übergang nach", "Kurzbegründung",
+            "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen", "Makro-Gate",
+        )
     )
     values: dict[str, str] = {}
     field_positions: dict[str, int] = {}
@@ -1574,7 +1584,23 @@ def validate_macro_phase_block(section: str) -> list[str]:
                 errors.append(
                     f"MAKROPHASE: Fed-Funds-Beleg in '{label}' ist älter als 7 Kalendertage oder liegt nach dem Daten-Cutoff"
                 )
-    if values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
+    if public_macro_gates:
+        data_gate = values.get("Makro-Datenpaket-Gate", "")
+        phase_gate = values.get("Makrophasen-Gate", "")
+        if data_gate not in {"FREIGEGEBEN", "GESPERRT"}:
+            errors.append("MAKROPHASE: Makro-Datenpaket-Gate muss FREIGEGEBEN oder GESPERRT ausweisen")
+        if phase_gate not in {"FREIGEGEBEN", "GESPERRT"}:
+            errors.append("MAKROPHASE: Makrophasen-Gate muss FREIGEGEBEN oder GESPERRT ausweisen")
+        expected_phase_gate = (
+            "GESPERRT"
+            if values.get("Status") in {"NICHT EINDEUTIG", "GEMISCHT"} or data_gate == "GESPERRT"
+            else "FREIGEGEBEN"
+        )
+        if phase_gate and phase_gate != expected_phase_gate:
+            errors.append(
+                f"MAKROPHASE: Makrophasen-Gate muss {expected_phase_gate} lauten"
+            )
+    elif values["Makro-Gate"] not in {"FREIGEGEBEN", "GESPERRT"}:
         errors.append("MAKROPHASE: Makro-Gate muss unverändert FREIGEGEBEN oder GESPERRT ausweisen")
 
     return errors

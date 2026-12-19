@@ -914,6 +914,104 @@ def restore_legacy_thesis_json_before_events(report_text: str, thesis_block: str
     return restored, []
 
 
+
+def normalize_public_report_tokens(report: str) -> str:
+    """Restore literal public-contract tokens damaged by entity-name resolution.
+
+    These substitutions are intentionally narrow: they only match known
+    corrupted marker/abbreviation forms and never rewrite ordinary company names.
+    """
+    text = str(report or "")
+    text = re.sub(
+        r"\[\[\s*Name nicht aufgelöst\s*\(\s*TRADING_RADAR_EVENTS_BEGIN\s*\)\s*\]\]",
+        EVENTS_BEGIN, text, flags=re.I,
+    )
+    text = re.sub(
+        r"\[\[\s*Name nicht aufgelöst\s*\(\s*TRADING_RADAR_EVENTS_END\s*\)\s*\]\]",
+        EVENTS_END, text, flags=re.I,
+    )
+    text = re.sub(
+        r"(?i)\bTECHNISCHE\s+Name nicht aufgelöst\s*\(\s*ANLAGE\s*\)",
+        "TECHNISCHE ANLAGE", text,
+    )
+    text = re.sub(
+        r"(?i)\bName nicht aufgelöst\s*\(\s*IDENTITIES_MATCH\s*\)",
+        "IDENTITIES_MATCH", text,
+    )
+    text = re.sub(
+        r"(?i)\b(1M|3M)\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        lambda m: m.group(1).upper() + "-RS", text,
+    )
+    text = re.sub(
+        r"(?i)\bVerhältnis\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        "Verhältnis-RS", text,
+    )
+    text = re.sub(
+        r"(?i)\bRelative[- ]Stärke\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
+        "Relative-Stärke-RS", text,
+    )
+    text = re.sub(
+        r"(?i)\bSektor\s*-\s*Reliance,\s*Inc\.\s*\(RS\)\s*-",
+        "Sektor-RS-", text,
+    )
+
+    # The authoritative Python macro-data gate and the interpretive macro-phase
+    # classification are different controls. Keep the data-package decision
+    # unchanged, but expose a separate phase gate so NICHT EINDEUTIG can never
+    # be mistaken for an approved phase classification.
+    macro_block = re.compile(
+        r"(?ims)(^[ \t]*MAKROPHASE[ \t]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*---[ \t]*$|^<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)"
+    )
+
+    def _clarify_macro_gates(match):
+        body = match.group("body")
+        status = re.search(
+            r"(?im)^[ \t]*Status[ \t]*:[ \t]*(EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG)[ \t]*$",
+            body,
+        )
+        data_gate = re.search(
+            r"(?im)^[ \t]*Makro-(?:Datenpaket-)?Gate[ \t]*:[ \t]*(FREIGEGEBEN|GESPERRT)[ \t]*$",
+            body,
+        )
+        if not status or not data_gate:
+            return match.group(0)
+        data_gate_label = "Makro-Datenpaket-Gate"
+        body = re.sub(
+            r"(?im)^([ \t]*)Makro-Gate([ \t]*:)",
+            lambda item: item.group(1) + data_gate_label + item.group(2),
+            body,
+            count=1,
+        )
+        phase_gate = (
+            "GESPERRT"
+            if status.group(1).upper() in {"NICHT EINDEUTIG", "GEMISCHT"}
+            or data_gate.group(1).upper() == "GESPERRT"
+            else "FREIGEGEBEN"
+        )
+        phase_line = re.search(
+            r"(?im)^[ \t]*Makrophasen-Gate[ \t]*:[^\r\n]*$",
+            body,
+        )
+        if phase_line:
+            body = (
+                body[:phase_line.start()]
+                + f"Makrophasen-Gate: {phase_gate}"
+                + body[phase_line.end():]
+            )
+        else:
+            data_line = re.search(
+                r"(?im)^[ \t]*Makro-Datenpaket-Gate[ \t]*:[^\r\n]*$",
+                body,
+            )
+            if data_line:
+                insert_at = data_line.end()
+                body = body[:insert_at] + f"\nMakrophasen-Gate: {phase_gate}" + body[insert_at:]
+        return match.group(1) + body
+
+    text = macro_block.sub(_clarify_macro_gates, text)
+    return text
+
 def render_five_part_report(
     legacy_report: str, *, annex: Mapping[str, Any], input_files: Mapping[str, Any],
     report_date: dt.date | None = None,
@@ -998,6 +1096,10 @@ def render_five_part_report(
     # Remove legacy appendix headings/blocks from the visible report by design.
     # Non-section audit markers are preserved, except the old chapter bodies.
     final += "\n"
+    # Entity resolution can corrupt literal machine markers and the compact
+    # abbreviation RS. Restore only the known exact corruption forms before
+    # the public contract and downstream gates inspect the final artifact.
+    final = normalize_public_report_tokens(final)
     errors.extend(validate_five_part_structure(final))
     final_lines = set(final.splitlines())
     expected_open_lines = [line for line in open_positions_block.splitlines() if line.startswith("OFFEN #")]

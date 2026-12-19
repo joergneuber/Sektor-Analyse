@@ -7,6 +7,7 @@ import json
 import hashlib
 import math
 import datetime
+import zipfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -4184,7 +4185,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         ("Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):"),
         ("VIX", r"^\s*-\s*Volatilität\s+VIX\s*:"),
         ("US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):"),
-        ("TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+TLT\s+1M:"),
+        ("TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:"),
     )
     for label, row_pattern in metric_rows:
         if len(re.findall(row_pattern, snapshot, re.I | re.M)) > 1:
@@ -4194,7 +4195,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"^\s*-\s*Volatilität\s+VIX\s*:\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
-        ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+TLT\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
+        ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
     ):
         value = read_one(pattern, label)
         if value is not None:
@@ -4211,8 +4212,12 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         expected["SMA50"] = next(iter(breadth_values))
 
     expected_dates = {}
-    risk_date_match = re.search(
-        r"(?im)^\s*-\s*(?:Volatilität\s+VIX|Dollar-Proxy)[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+    vix_date_match = re.search(
+        r"(?im)^\s*-\s*Volatilität\s+VIX[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    dxy_date_match = re.search(
+        r"(?im)^\s*-\s*Dollar-Proxy\s+DXY[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
         snapshot,
     )
     tnx_date_match = re.search(
@@ -4223,15 +4228,31 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
         snapshot,
     )
+    tlt_date_match = re.search(
+        r"(?im)^\s*-\s*Anleihe-ETF\s+TLT\s+1M[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
     matrix_date_match = re.search(
         r"(?im)^Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
         sections.get("relative_staerke_kapitalrotation", ""),
     )
-    for ticker in ("^VIX",):
-        if risk_date_match:
-            expected_dates[ticker] = risk_date_match.group(1)
-    if risk_date_match:
-        expected_dates["DOLLAR_PROXY"] = risk_date_match.group(1)
+    risk_dates = {
+        name: match.group(1)
+        for name, match in (("VIX", vix_date_match), ("DXY", dxy_date_match), ("US-10Y", tnx_date_match))
+        if match
+    }
+    if any(key in expected for key in ("^VIX", "DOLLAR_PROXY", "^TNX")) and not risk_dates:
+        errors.append(
+            "Live-Markt-Konsistenz: numerische VIX/DXY/US-10Y-Snapshotwerte benötigen einen expliziten gemeinsamen Risikostichtag."
+        )
+    if len(set(risk_dates.values())) > 1:
+        errors.append(
+            "Live-Markt-Konsistenz: VIX, Spot-DXY und US-10Y müssen denselben gemeinsamen Risikostichtag ausweisen."
+        )
+    risk_date = next(iter(risk_dates.values()), None)
+    if risk_date:
+        expected_dates["^VIX"] = risk_date
+        expected_dates["DOLLAR_PROXY"] = risk_date
     if tnx_date_match:
         expected_dates["^TNX"] = tnx_date_match.group(1)
     if breadth_date_match:
@@ -4240,9 +4261,25 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         matrix_date_match.group(1) if matrix_date_match
         else breadth_date_match.group(1) if breadth_date_match else None
     )
+    if "TLT_1M" in expected and not xnys_date:
+        errors.append(
+            "Live-Markt-Konsistenz: numerischer TLT-1M-Snapshotwert benötigt den gemeinsamen XNYS-Datenstichtag."
+        )
     if xnys_date:
-        for ticker in ("^IXIC", "^RUT", "TLT_1M"):
+        for ticker in ("^IXIC", "^RUT"):
             expected_dates[ticker] = xnys_date
+        if "TLT_1M" in expected and not tlt_date_match:
+            errors.append(
+                "Live-Markt-Konsistenz: numerischer TLT-1M-Snapshotwert benötigt einen expliziten XNYS-Datenstichtag."
+            )
+        if tlt_date_match and tlt_date_match.group(1) != xnys_date:
+            errors.append(
+                "Live-Markt-Konsistenz: TLT-1M-Snapshotstichtag widerspricht dem gemeinsamen XNYS-Datenstichtag."
+            )
+        if "TLT_1M" in expected and tlt_date_match:
+            expected_dates["TLT_1M"] = tlt_date_match.group(1)
+        elif "TLT_1M" in expected:
+            expected_dates["TLT_1M"] = xnys_date
 
     dollar_label_rows = re.findall(r"(?im)^\s*-\s*Dollar-Proxy\s+[^:\r\n]+:", snapshot)
     if len(dollar_label_rows) > 1:
@@ -4346,8 +4383,13 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
             ):
                 return
             if dollar_identity and "DX-Y.NYB" in dollar_identity:
-                identity_pattern = r"(?i)(?:DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
-                if re.search(r"(?i)DX=F|\bUUP\b", current) and not re.search(r"(?i)DX-Y\.NYB", current):
+                identity_pattern = r"(?i)(?:DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB)\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                if (
+                    re.search(r"(?i)DXY|DX-Y\.NYB", current)
+                    and re.search(r"(?i)DX=F|\bUUP\b", current)
+                    and re.search(r"(?i)gleich|entspricht|identisch|ist\s+(?:der|das)\s+", current)
+                    and not re.search(r"(?i)DX-Y\.NYB", current)
+                ):
                     errors.append("Live-Markt-Konsistenz: Future/ETF wird nicht als Spot-DXY gleichgesetzt.")
             elif dollar_identity and "DX=F" in dollar_identity:
                 identity_pattern = r"(?i)(?:DX-Future\s*\(DX=F\)|DX=F)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
@@ -4373,15 +4415,87 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
     return list(dict.fromkeys(errors))
 
 
-def validate_five_part_report(text: str, *, annex=None) -> list[str]:
+def _validate_five_part_macro_gate_coherence(text: str, *, require_macro: bool = False) -> list[str]:
+    """Validate distinct authoritative data-package and interpretive phase gates."""
+    from trading_radar_five_part import extract_public_sections
+
+    sections = extract_public_sections(str(text or ""))
+    executive = sections.get("gesamtmarkt_marktregime", "")
+    if not executive:
+        return ["Makro-Gate-Konsistenz: Abschnitt 1 fehlt."]
+    macro_blocks = list(re.finditer(
+        r"(?ims)^\s*MAKROPHASE\s*\r?\n(?P<body>.*?)(?=^\s*---\s*$|^<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)",
+        executive,
+    ))
+    if len(macro_blocks) != 1:
+        if not macro_blocks and not require_macro:
+            return []
+        return ["Makro-Gate-Konsistenz: genau ein kanonischer MAKROPHASE-Block erforderlich."]
+    body = macro_blocks[0].group("body")
+    status = re.search(
+        r"(?im)^\s*Status\s*:\s*(EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG)\s*$",
+        body,
+    )
+    data_gate = re.search(
+        r"(?im)^\s*Makro-Datenpaket-Gate\s*:\s*(FREIGEGEBEN|GESPERRT)\s*$",
+        body,
+    )
+    phase_gate = re.search(
+        r"(?im)^\s*Makrophasen-Gate\s*:\s*(FREIGEGEBEN|GESPERRT)\s*$",
+        body,
+    )
+    legacy_gate = re.search(r"(?im)^\s*Makro-Gate\s*:", body)
+    errors = []
+    if legacy_gate:
+        errors.append(
+            "Makro-Gate-Konsistenz: mehrdeutiges Legacy-Feld 'Makro-Gate' im öffentlichen Bericht; "
+            "Datenpaket- und Phasen-Gate müssen getrennt ausgewiesen werden."
+        )
+    if not status:
+        errors.append("Makro-Gate-Konsistenz: Makrophasenstatus fehlt oder ist nicht kanonisch.")
+    if not data_gate:
+        errors.append("Makro-Gate-Konsistenz: autoritatives Makro-Datenpaket-Gate fehlt.")
+    if not phase_gate:
+        errors.append("Makro-Gate-Konsistenz: eigenständiges Makrophasen-Gate fehlt.")
+    if status and data_gate and phase_gate:
+        expected_phase_gate = (
+            "GESPERRT"
+            if status.group(1).upper() in {"NICHT EINDEUTIG", "GEMISCHT"}
+            or data_gate.group(1).upper() == "GESPERRT"
+            else "FREIGEGEBEN"
+        )
+        if phase_gate.group(1).upper() != expected_phase_gate:
+            errors.append(
+                "Makro-Gate-Konsistenz: Makrophasen-Gate muss "
+                f"{expected_phase_gate} lauten (Status {status.group(1)}, "
+                f"Datenpaket-Gate {data_gate.group(1)})."
+            )
+    return errors
+
+def validate_five_part_report(text: str, *, annex=None, require_macro: bool = False, require_final_marker: bool = False) -> list[str]:
     """Validate the public five-part report and its same-run market snapshot."""
     from trading_radar_five_part import validate_five_part_contract
     report = str(text or "")
-    return (
+    errors = (
         validate_five_part_contract(report, annex=annex)
         + _validate_five_part_live_market_delta_consistency(report)
         + _validate_five_part_additional_snapshot_metrics(report)
+        + _validate_five_part_macro_gate_coherence(report, require_macro=require_macro)
     )
+    if require_final_marker:
+        markers = re.findall(
+            r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",
+            report,
+        )
+        if len(markers) != 1:
+            errors.append(
+                "Fachlich-FINAL-Gate: genau ein eindeutiger Statusmarker ist erforderlich."
+            )
+        elif markers[0] != "FINAL":
+            errors.append(
+                "Fachlich-FINAL-Gate: Bericht trägt NICHT_FINAL und darf nicht freigegeben werden."
+            )
+    return list(dict.fromkeys(errors))
 
 
 def _m06_find_candidate_group_headings(candidate_section: str):
@@ -4881,14 +4995,64 @@ def main() -> int:
     except OSError as exc:
         print(f"REPORT_CHECK=FAIL | Bericht nicht lesbar: {exc}")
         return 1
-    errors = validate_report(text)
+    # The command-line report gate is the external publication boundary.
+    # It accepts only the canonical five-section public report; the eight-section
+    # legacy validator remains available solely to internal migration/tests.
+    annex = None
+    from trading_radar_five_part import validate_technical_annex
+    sections = re.search(
+        r"(?is)^\s*5\s*[.·]\s*Portfolio-Auswirkung\s*$"
+        r"(?P<body>.*?)(?=^TRADING_RADAR_FACHLICH_FINAL=)",
+        text, re.M,
+    )
+    portfolio_body = sections.group("body") if sections else ""
+    file_matches = list(re.finditer(r"(?im)^Datei:\s*(.+?)\s*$", portfolio_body))
+    sha_matches = list(re.finditer(r"(?im)^SHA-256:\s*([0-9a-f]{64})\s*$", portfolio_body))
+    errors = []
+    if len(file_matches) != 1 or len(sha_matches) != 1:
+        errors.append(
+            "Externe Freigabe: technische Anlage benötigt genau eine eindeutige Datei- und SHA-256-Referenz."
+        )
+    else:
+        annex_name = file_matches[0].group(1).strip()
+        annex_sha256 = sha_matches[0].group(1)
+        if Path(annex_name).name != annex_name:
+            errors.append("Externe Freigabe: ungültiger Anlagen-Dateiname.")
+        else:
+            annex_path = path.parent / annex_name
+            if not annex_path.is_file():
+                errors.append(f"Externe Freigabe: technische Anlage fehlt: {annex_name}")
+            else:
+                try:
+                    with zipfile.ZipFile(annex_path, "r") as archive:
+                        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                    annex_validation_errors = validate_technical_annex(annex_path, annex_sha256)
+                    errors.extend(annex_validation_errors)
+                    # Do not pass an invalid/malformed manifest into the report
+                    # cross-binding validator. The annex failure already blocks
+                    # publication; keeping annex=None also prevents a malformed
+                    # manifest from turning a clean gate failure into a traceback.
+                    if isinstance(manifest, dict) and not annex_validation_errors:
+                        annex = {"path": str(annex_path), "sha256": annex_sha256, "manifest": manifest}
+                except Exception as exc:
+                    annex = None
+                    errors.append(f"Externe Freigabe: technische Anlage nicht lesbar: {type(exc).__name__}: {exc}")
+    errors.extend(validate_five_part_report(text, annex=annex, require_macro=True, require_final_marker=True))
+    try:
+        from trading_radar_neuauswertung import audit_market_first_content
+        errors.extend(audit_market_first_content(text))
+    except Exception as exc:
+        errors.append(
+            "Externe Freigabe: unabhängige Markt-/Thesen-/Kandidatenprüfung nicht ausführbar: "
+            f"{type(exc).__name__}: {exc}"
+        )
     if len(sys.argv) == 4:
         errors.extend(validate_run_evidence(Path(sys.argv[3])))
     if errors:
-        for error in errors:
+        for error in dict.fromkeys(errors):
             print(f"REPORT_CHECK=FAIL | {error}")
         return 1
-    print("REPORT_CHECK=PASS | acht Pflichtabschnitte eindeutig, geordnet und mit Inhalt")
+    print("REPORT_CHECK=PASS | exakt fünf öffentliche Hauptabschnitte; Vertrag, Markt-Konsistenz und Anlage geprüft")
     return 0
 
 
