@@ -3978,14 +3978,410 @@ def validate_thesis_version_consistency(text: str) -> list[str]:
     return errors
 
 
-def validate_five_part_report(text: str, *, annex=None) -> list[str]:
-    """Validate the public five-part report after legacy pipeline checks pass.
+def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
+    """Fail closed when current S&P 500/DXY claims diverge from this run's snapshot.
 
-    The internal eight-section validator remains available for the pre-render
-    compatibility representation; this gate validates the exact final artifact.
+    The embedded snapshot is the sole authority for current market values.
+    Historical ``Vorher`` values are intentionally excluded; changed delta rows
+    must carry exactly one current ``Nachher`` value and repeat that value in
+    their current claim. No report text is rewritten by this validator.
     """
+    from trading_radar_five_part import extract_public_sections
+
+    report = str(text or "")
+    sections = extract_public_sections(report)
+    executive = sections.get("gesamtmarkt_marktregime", "")
+    relative = sections.get("relative_staerke_kapitalrotation", "")
+    if not executive:
+        return []
+
+    relevant_claims = bool(re.search(
+        r"(?i)\^GSPC|S&P\s*500|\bDXY\b|DX-Y\.NYB", executive + "\n" + relative
+    ))
+    start_token = "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START"
+    end_token = "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END"
+    starts = len(re.findall(re.escape(start_token), executive, re.I))
+    ends = len(re.findall(re.escape(end_token), executive, re.I))
+    if not relevant_claims and starts == 0 and ends == 0:
+        return []
+    if starts != 1 or ends != 1:
+        return [
+            "Live-Markt-Konsistenz: genau ein vollständiger Live-Snapshot muss in Abschnitt 1 enthalten sein "
+            f"(Startmarker={starts}, Endmarker={ends})."
+        ]
+
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", executive,
+    )
+    if not snapshot_match:
+        return ["Live-Markt-Konsistenz: Snapshot-Marker sind nicht korrekt gepaart."]
+    snapshot = snapshot_match.group(1)
+    errors: list[str] = []
+    sp_snapshot_rows = re.findall(
+        r"(?im)^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:", snapshot
+    )
+    if len(sp_snapshot_rows) != 1:
+        errors.append(
+            "Live-Markt-Konsistenz: S&P-500-Snapshotzeile muss genau einmal vorkommen "
+            f"(gefunden: {len(sp_snapshot_rows)})."
+        )
+
+    def read_unique(pattern: str, label: str):
+        matches = list(re.finditer(pattern, snapshot, re.I | re.M))
+        if len(matches) != 1:
+            errors.append(
+                f"Live-Markt-Konsistenz: {label} muss genau einmal im Snapshot vorkommen "
+                f"(gefunden: {len(matches)})."
+            )
+            return None
+        try:
+            return float(matches[0].group(1).replace(",", "."))
+        except (TypeError, ValueError):
+            errors.append(f"Live-Markt-Konsistenz: {label} ist numerisch nicht lesbar.")
+            return None
+
+    expected_sp = read_unique(
+        r"^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:\s*letzter Schluss\s*"
+        r"([0-9]+(?:[.,][0-9]+)?)", "S&P-500-Schlussstand"
+    )
+    expected_dxy = read_unique(
+        r"^\s*-\s*Dollar-Proxy\s+[^:\r\n]+:\s*"
+        r"([0-9]+(?:[.,][0-9]+)?)", "Dollar-Proxy-Wert"
+    )
+
+    # Isolate the historical predecessor comparison. Its Vorher values are
+    # expected to differ from today's snapshot and must never be compared.
+    delta_match = re.search(
+        r"(?ims)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__)?\s*:\s*(?P<block>.*?)(?=^\s*(?:\*\*|__)?Stärkste Belege"
+        r"(?:\*\*|__)?\s*:)", executive,
+    )
+    current_executive = executive
+    if delta_match:
+        current_executive = executive[:delta_match.start()] + executive[delta_match.end():]
+        for line in delta_match.group("block").splitlines():
+            if not re.search(r"(?i)\^GSPC|S&P\s*500|\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line):
+                continue
+            is_sp = bool(re.search(r"(?i)\^GSPC|S&P\s*500", line))
+            is_dxy = bool(re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line))
+            changed = bool(re.search(r"(?i)\[(?:GEÄNDERT|GEANDERT)\]", line))
+            after_matches = list(re.finditer(
+                r"(?i)Nachher\s*:\s*[\"„]?\s*([0-9]+(?:[.,][0-9]+)?)", line
+            ))
+            current_matches = []
+            if is_sp:
+                current_matches = list(re.finditer(
+                    r"(?i)(?:(?:schließt|schloss|notiert|steht)\s+(?:bei\s+)?|"
+                    r"\^GSPC\)\s*(?:notiert\s+)?bei\s+)"
+                    r"([0-9]+(?:[.,][0-9]+)?)", line
+                ))
+                expected, label = expected_sp, "S&P 500"
+            elif is_dxy:
+                current_matches = list(re.finditer(
+                    r"(?i)(?:US-Dollar-Index|Dollar-Index|DXY|Dollar-Proxy|DX-Future|UUP)"
+                    r"(?:\s*\([^)]*\))?\s*(?:notiert\s+bei|bei|:)?\s*"
+                    r"([0-9]+(?:[.,][0-9]+)?)", line
+                ))
+                expected, label = expected_dxy, "DXY/Dollar-Proxy"
+            else:
+                continue
+            if changed:
+                if len(after_matches) != 1:
+                    errors.append(
+                        f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen Nachher-Wert enthalten."
+                    )
+                if len(current_matches) != 1:
+                    errors.append(
+                        f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen aktuellen Wert im Aussagewortlaut enthalten."
+                    )
+            values = [m.group(1) for m in current_matches]
+            values.extend(m.group(1) for m in after_matches)
+            if expected is not None:
+                for raw in values:
+                    actual = float(raw.replace(",", "."))
+                    if abs(actual - expected) > 0.005:
+                        errors.append(
+                            f"Live-Markt-Konsistenz: aktueller {label}-Wert in der Delta-Liste "
+                            f"({raw}) widerspricht Snapshot ({expected:.2f})."
+                        )
+
+    # Check all explicitly labelled current executive claims outside the
+    # predecessor block, including short forms. Historical values remain in
+    # the excluded delta block and are therefore not false positives.
+    for line in current_executive.splitlines():
+        if expected_sp is not None and re.search(r"(?i)S&P\s*500", line):
+            match = re.search(
+                r"(?i)(?:bei|notiert\s+bei|schließt\s+bei)\s*"
+                r"([0-9]+(?:[.,][0-9]+)?)\s*(?:Punkten)?", line
+            )
+            if match and abs(float(match.group(1).replace(",", ".")) - expected_sp) > 0.005:
+                errors.append(
+                    f"Live-Markt-Konsistenz: S&P-500-Zusammenfassung ({match.group(1)}) "
+                    f"widerspricht Snapshot ({expected_sp:.2f})."
+                )
+        if expected_dxy is not None and re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line):
+            match = re.search(
+                r"(?i)(?:\bDXY\b(?:\s*\([^)]*\))?|DX-Y\.NYB)\s*(?::|bei)?\s*"
+                r"([0-9]+(?:[.,][0-9]+)?)", line
+            )
+            if match and abs(float(match.group(1).replace(",", ".")) - expected_dxy) > 0.005:
+                errors.append(
+                    f"Live-Markt-Konsistenz: DXY-Zusammenfassung ({match.group(1)}) "
+                    f"widerspricht Snapshot ({expected_dxy:.2f})."
+                )
+
+    # Section 2 often repeats the dollar level in the relative-strength
+    # overview. It is current context, not a historical predecessor value.
+    for line in relative.splitlines():
+        if expected_dxy is None or not re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line):
+            continue
+        match = re.search(
+            r"(?i)(?:\bDXY\b(?:\s*\(DX-Y\.NYB\))?|DX-Y\.NYB|"
+            r"DX-Future\s*\(DX=F\)|DX=F|UUP\s*\(US-Dollar-ETF\)|"
+            r"\bUUP\b|Dollar-Proxy\s+[^:]+)\s*(?:bei|:)?\s*"
+            r"([0-9]+(?:[.,][0-9]+)?)", line
+        )
+        if match and abs(float(match.group(1).replace(",", ".")) - expected_dxy) > 0.005:
+            errors.append(
+                f"Live-Markt-Konsistenz: DXY in Abschnitt 2 ({match.group(1)}) "
+                f"widerspricht Snapshot ({expected_dxy:.2f})."
+            )
+    return list(dict.fromkeys(errors))
+
+
+def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
+    """Check repeated current facts for the other core live-snapshot metrics."""
+    from trading_radar_five_part import extract_public_sections
+
+    sections = extract_public_sections(str(text or ""))
+    executive = sections.get("gesamtmarkt_marktregime", "")
+    snapshots = list(re.finditer(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", executive,
+    ))
+    if len(snapshots) != 1:
+        return []
+    snapshot = snapshots[0].group(1)
+    errors: list[str] = []
+
+    def read_one(pattern: str, label: str):
+        found = list(re.finditer(pattern, snapshot, re.I | re.M))
+        if len(found) > 1:
+            errors.append(f"Live-Markt-Konsistenz: {label} mehrfach im Snapshot.")
+            return None
+        if not found:
+            return None
+        try:
+            return float(found[0].group(1).replace(",", "."))
+        except (TypeError, ValueError):
+            errors.append(f"Live-Markt-Konsistenz: {label} nicht numerisch lesbar.")
+            return None
+
+    expected = {}
+    metric_rows = (
+        ("Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\(\^IXIC\):"),
+        ("Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):"),
+        ("VIX", r"^\s*-\s*Volatilität\s+VIX\s*:"),
+        ("US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):"),
+        ("TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+TLT\s+1M:"),
+    )
+    for label, row_pattern in metric_rows:
+        if len(re.findall(row_pattern, snapshot, re.I | re.M)) > 1:
+            errors.append(f"Live-Markt-Konsistenz: {label} mehrfach im Snapshot.")
+    for ticker, label, pattern in (
+        ("^IXIC", "Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\(\^IXIC\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^VIX", "VIX", r"^\s*-\s*Volatilität\s+VIX\s*:\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^TNX", "US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
+        ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+TLT\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
+    ):
+        value = read_one(pattern, label)
+        if value is not None:
+            expected[ticker] = value
+
+    breadth_lines = [line for line in snapshot.splitlines() if re.search(r"(?i)\bSMA50:", line)]
+    if len(breadth_lines) > 1:
+        errors.append("Live-Markt-Konsistenz: SMA50-Marktbreite in mehreren Snapshot-Zeilen.")
+    breadth_matches = list(re.finditer(r"(?i)\bSMA50:\s*(\d+)\s*/\s*(\d+)\b", snapshot))
+    breadth_values = {(int(match.group(1)), int(match.group(2))) for match in breadth_matches}
+    if len(breadth_values) > 1:
+        errors.append("Live-Markt-Konsistenz: widersprüchliche SMA50-Marktbreitenwerte im Snapshot.")
+    elif breadth_values:
+        expected["SMA50"] = next(iter(breadth_values))
+
+    expected_dates = {}
+    risk_date_match = re.search(
+        r"(?im)^\s*-\s*(?:Volatilität\s+VIX|Dollar-Proxy)[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    tnx_date_match = re.search(
+        r"(?im)^\s*-\s*US-10J-Rendite[^\r\n]*?Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    breadth_date_match = re.search(
+        r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    matrix_date_match = re.search(
+        r"(?im)^Gemeinsamer Datenstichtag:\s*(20\d{2}-\d{2}-\d{2})",
+        sections.get("relative_staerke_kapitalrotation", ""),
+    )
+    for ticker in ("^VIX",):
+        if risk_date_match:
+            expected_dates[ticker] = risk_date_match.group(1)
+    if risk_date_match:
+        expected_dates["DOLLAR_PROXY"] = risk_date_match.group(1)
+    if tnx_date_match:
+        expected_dates["^TNX"] = tnx_date_match.group(1)
+    if breadth_date_match:
+        expected_dates["SMA50"] = breadth_date_match.group(1)
+    xnys_date = (
+        matrix_date_match.group(1) if matrix_date_match
+        else breadth_date_match.group(1) if breadth_date_match else None
+    )
+    if xnys_date:
+        for ticker in ("^IXIC", "^RUT", "TLT_1M"):
+            expected_dates[ticker] = xnys_date
+
+    dollar_label_rows = re.findall(r"(?im)^\s*-\s*Dollar-Proxy\s+[^:\r\n]+:", snapshot)
+    if len(dollar_label_rows) > 1:
+        errors.append("Live-Markt-Konsistenz: Dollar-Proxy mehrfach im Snapshot.")
+    dollar_rows = list(re.finditer(
+        r"(?im)^\s*-\s*Dollar-Proxy\s+([^:\r\n]+):\s*"
+        r"([0-9]+(?:[.,][0-9]+)?)\b",
+        snapshot,
+    ))
+    dollar_identity = dollar_rows[0].group(1).strip() if len(dollar_rows) == 1 else None
+    dollar_value = None
+    if len(dollar_rows) == 1:
+        dollar_value = float(dollar_rows[0].group(2).replace(",", "."))
+    elif len(dollar_rows) > 1 and len(dollar_label_rows) <= 1:
+        errors.append("Live-Markt-Konsistenz: Dollar-Proxy mehrfach im Snapshot.")
+
+    # Do not scan the snapshot itself. Scan every public section so a stale
+    # current figure cannot hide in theses, candidates or portfolio prose.
+    scan_sections = dict(sections)
+    scan_sections["gesamtmarkt_marktregime"] = (
+        executive[:snapshots[0].start()] + executive[snapshots[0].end():]
+    )
+    delta_block = ""
+    executive_clean = scan_sections["gesamtmarkt_marktregime"]
+    delta = re.search(
+        r"(?ims)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__)?\s*:\s*.*?(?=^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:)",
+        executive_clean,
+    )
+    if delta:
+        delta_block = delta.group(0)
+        scan_sections["gesamtmarkt_marktregime"] = (
+            executive_clean[:delta.start()] + executive_clean[delta.end():]
+        )
+
+    patterns = (
+        ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite\s*\(\^IXIC\)|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000\s*\(\^RUT\)|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^VIX", "VIX", r"(?i)(?:\bVIX\b|\^VIX)\s*(?:\([^)]*\))?\s*(?:[:=]|bei|notiert\s+bei)?\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^TNX", "US-10J-Rendite", r"(?i)(?:US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,80}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
+        ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
+    )
+
+    def check_line(line: str, location: str, *, always_check: bool = False):
+        current = re.sub(r"(?i)Vorher\s*:\s*.*?(?=→|Nachher\s*:|$)", "", line)
+        is_primary_market_section = location in {
+            "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation"
+        }
+        has_current_context = bool(re.search(
+            r"(?i)\b(?:aktuell(?:er|e|es)?|derzeit|gegenwärtig|live|"
+            r"letzter Schluss(?:kurs)?|Schlussstand|notiert|schließt|Datenstand|Datenstichtag)\b",
+            current,
+        ))
+        if not (always_check or is_primary_market_section or has_current_context):
+            return
+        line_dates = set(re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", current))
+        for ticker, label, pattern in patterns:
+            claim_matches = list(re.finditer(pattern, current))
+            if not claim_matches:
+                continue
+            value = expected.get(ticker)
+            if value is None:
+                errors.append(
+                    f"Live-Markt-Konsistenz: aktueller {label}-Wert in {location} "
+                    "kann nicht gegen einen gültigen Snapshotwert geprüft werden."
+                )
+                continue
+            expected_date = expected_dates.get(ticker)
+            if line_dates and (not expected_date or expected_date not in line_dates):
+                continue
+            for match in claim_matches:
+                actual = float(match.group(1).replace(",", "."))
+                if abs(actual - value) > 0.005:
+                    errors.append(
+                        f"Live-Markt-Konsistenz: {label} in {location} ({match.group(1)}) "
+                        f"widerspricht Snapshot ({value:.4f})."
+                    )
+        if re.search(r"(?i)SMA50|Marktbreite", current):
+            breadth_claims = list(re.finditer(
+                r"(?i)(?:SMA50\s*[:=]?\s*|Marktbreite[^\r\n]{0,80}?)(\d+)\s*/\s*(\d+)",
+                current,
+            ))
+            if breadth_claims and "SMA50" not in expected:
+                errors.append(
+                    f"Live-Markt-Konsistenz: aktuelle SMA50-Marktbreite in {location} "
+                    "kann nicht gegen einen gültigen Snapshotwert geprüft werden."
+                )
+            elif "SMA50" in expected:
+                for match in breadth_claims:
+                    actual = (int(match.group(1)), int(match.group(2)))
+                    if actual != expected["SMA50"]:
+                        errors.append(
+                            f"Live-Markt-Konsistenz: SMA50-Marktbreite in {location} "
+                            f"({actual[0]}/{actual[1]}) widerspricht Snapshot "
+                            f"({expected['SMA50'][0]}/{expected['SMA50'][1]})."
+                        )
+        if dollar_value is not None and re.search(r"(?i)DXY|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", current):
+            if line_dates and (
+                not expected_dates.get("DOLLAR_PROXY")
+                or expected_dates["DOLLAR_PROXY"] not in line_dates
+            ):
+                return
+            if dollar_identity and "DX-Y.NYB" in dollar_identity:
+                identity_pattern = r"(?i)(?:DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                if re.search(r"(?i)DX=F|\bUUP\b", current) and not re.search(r"(?i)DX-Y\.NYB", current):
+                    errors.append("Live-Markt-Konsistenz: Future/ETF wird nicht als Spot-DXY gleichgesetzt.")
+            elif dollar_identity and "DX=F" in dollar_identity:
+                identity_pattern = r"(?i)(?:DX-Future\s*\(DX=F\)|DX=F)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                if re.search(r"(?i)DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB", current):
+                    errors.append("Live-Markt-Konsistenz: DX-Future darf nicht als Spot-DXY bezeichnet werden.")
+            else:
+                identity_pattern = r"(?i)(?:UUP\s*\(US-Dollar-ETF\)|\bUUP\b)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                if re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", current):
+                    errors.append("Live-Markt-Konsistenz: UUP-ETF darf nicht als DXY-Index oder DX-Future bezeichnet werden.")
+            for match in re.finditer(identity_pattern, current):
+                actual = float(match.group(1).replace(",", "."))
+                if abs(actual - dollar_value) > 0.005:
+                    errors.append(
+                        f"Live-Markt-Konsistenz: Dollar-Proxy in {location} ({match.group(1)}) "
+                        f"widerspricht Snapshot ({dollar_value:.4f})."
+                    )
+
+    for section_key, body in scan_sections.items():
+        for line in body.splitlines():
+            check_line(line, section_key)
+    for line in delta_block.splitlines():
+        check_line(line, "Delta-Liste", always_check=True)
+    return list(dict.fromkeys(errors))
+
+
+def validate_five_part_report(text: str, *, annex=None) -> list[str]:
+    """Validate the public five-part report and its same-run market snapshot."""
     from trading_radar_five_part import validate_five_part_contract
-    return validate_five_part_contract(str(text or ""), annex=annex)
+    report = str(text or "")
+    return (
+        validate_five_part_contract(report, annex=annex)
+        + _validate_five_part_live_market_delta_consistency(report)
+        + _validate_five_part_additional_snapshot_metrics(report)
+    )
 
 
 def _m06_find_candidate_group_headings(candidate_section: str):

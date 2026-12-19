@@ -3545,6 +3545,194 @@ def _trading_radar_delta_evidence_breadth_ratio(value):
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
+def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+    aktueller_bericht, vorheriger_vorbericht
+):
+    """Repair S&P 500/DXY delta rows from the current and predecessor snapshots.
+
+    The report producer owns this repair; the report gate remains a validator.
+    Only an existing, unique delta row is rewritten. Both snapshots must contain
+    exactly one observation for the metric. Historical predecessor values are
+    taken from the predecessor snapshot, never from stale prose in the delta.
+    Ambiguous/missing inputs are left untouched for the independent gate.
+    """
+    text = str(aktueller_bericht or "")
+    previous = str(vorheriger_vorbericht or "")
+    if not text or not previous:
+        return text
+
+    section_match = re.search(
+        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
+        text,
+    )
+    previous_section = re.search(
+        r"(?ims)^[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n"
+        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
+        previous,
+    )
+    if not section_match or not previous_section:
+        return text
+
+    def snapshot_values(section_body):
+        snapshots = list(re.finditer(
+            r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+            r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+            section_body,
+        ))
+        if len(snapshots) != 1:
+            return None
+        snapshot = snapshots[0].group(1)
+        patterns = {
+            "SP500": (
+                r"(?im)^\s*-\s*Index\s+S&P\s*500\s*\(\^GSPC\):\s*"
+                r"letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"
+            ),
+            "DXY": (
+                r"(?im)^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\):\s*"
+                r"([+-]?[0-9]+(?:[.,][0-9]+)?)"
+            ),
+        }
+        values = {}
+        for key, pattern in patterns.items():
+            found = re.findall(pattern, snapshot)
+            if len(found) == 1:
+                try:
+                    values[key] = float(found[0].replace(",", "."))
+                except ValueError:
+                    continue
+        return values
+
+    current_values = snapshot_values(section_match.group("body"))
+    previous_values = snapshot_values(previous_section.group("body"))
+    if current_values is None or previous_values is None:
+        return text
+
+    section_body = section_match.group("body")
+    heading = re.search(
+        r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+        r"Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?[ \t]*:[ \t]*$",
+        section_body,
+    )
+    if not heading:
+        return text
+    tail = section_body[heading.end():]
+    boundary = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?Stärkste Belege(?:\*\*|__|\*)?[ \t]*:",
+        tail,
+    )
+    if not boundary:
+        return text
+
+    delta_block = tail[:boundary.start()]
+    lines = delta_block.splitlines(keepends=True)
+    matches = {"SP500": [], "DXY": []}
+    scalar_patterns = {
+        "SP500": (
+            r"(?i)(?:S&P\s*500\s+Index\s*\(\s*\^GSPC\s*\)|\^GSPC)"
+            r"\s*(?:bei\s*)?([0-9]+(?:[.,][0-9]+)?)"
+        ),
+        "DXY": (
+            r"(?i)(?:US-Dollar-Index\s*\(\s*DX-Y\.NYB\s*\)|"
+            r"DXY\s*\(\s*DX-Y\.NYB\s*\)|DX-Y\.NYB)"
+            r"\s*(?:bei\s*)?([0-9]+(?:[.,][0-9]+)?)"
+        ),
+    }
+    for index, line in enumerate(lines):
+        has_sp = bool(re.search(r"(?i)(?:S&P\s*500|\^GSPC)", line))
+        has_dxy = bool(re.search(r"(?i)(?:DX-Y\.NYB|\bDXY\b)", line))
+        if has_sp and has_dxy:
+            return text
+        # Narrative-only index statements (e.g. trend-structure prose) are
+        # deliberately left to the existing narrative delta comparator.
+        if has_sp and re.search(scalar_patterns["SP500"], line):
+            matches["SP500"].append(index)
+        if has_dxy and re.search(scalar_patterns["DXY"], line):
+            matches["DXY"].append(index)
+
+    # A missing row is not invented here: the repair is limited to stale rows
+    # already selected by the predecessor comparison. Duplicates are ambiguous.
+    if any(len(indexes) > 1 for indexes in matches.values()):
+        return text
+    if not any(matches.values()):
+        return text
+
+    replacements = {}
+    for key, indexes in matches.items():
+        if not indexes:
+            continue
+        if key not in current_values or key not in previous_values:
+            return text
+        before = previous_values[key]
+        after = current_values[key]
+        original_category_match = re.search(
+            r"(?i)\[(NEU|GEÄNDERT|UNVERÄNDERT)\]", lines[indexes[0]]
+        )
+        original_category = (
+            original_category_match.group(1).upper()
+            if original_category_match else None
+        )
+        values_changed = abs(after - before) > 1e-9
+        # A changed numeric observation is always GEÄNDERT. If the value is
+        # unchanged, preserve the existing category because the row may also
+        # describe a genuinely new/changed narrative fact.
+        category = "GEÄNDERT" if values_changed else original_category or "UNVERÄNDERT"
+        if key == "SP500":
+            claim = f"S&P 500 Index (^GSPC) bei {after:.2f} Punkten"
+        else:
+            claim = f"US-Dollar-Index (DX-Y.NYB) bei {after:.2f} Punkten"
+        original_line = lines[indexes[0]]
+        status_match = re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]", original_line)
+        metric_match = re.search(scalar_patterns[key], original_line)
+        if status_match is None or metric_match is None:
+            return text
+        prefix = original_line[:status_match.start()]
+        suffix = original_line[metric_match.end():]
+        # Remove only the obsolete unit and old comparison pair. Explanatory
+        # text, source references and other non-metric evidence on the same row
+        # are retained; the former implementation discarded the entire suffix.
+        suffix = re.sub(r"^\s*(?:Punkte(?:n)?|Indexpunkte)\b", "", suffix, count=1, flags=re.I)
+        suffix = re.sub(r"\s*\(\s*Vorher\s*:.*?\)\s*", " ", suffix, count=1, flags=re.I)
+        suffix = re.sub(r"\s+", " ", suffix).strip()
+        if suffix == ".":
+            suffix = ""
+        replacement = prefix + f"[{category}] {claim}"
+        if category == "GEÄNDERT":
+            replacement += f" (Vorher: {before:.2f} → Nachher: {after:.2f})"
+        if suffix:
+            if suffix[0] not in ";,:.!?":
+                replacement += " "
+            replacement += suffix
+        if not re.search(r"[.!?]$", replacement):
+            replacement += "."
+        replacements[indexes[0]] = replacement
+
+    rebuilt = []
+    for index, line in enumerate(lines):
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        content = line[:-len(ending)] if ending else line
+        if index in replacements:
+            content = replacements[index]
+        # Renumber only numbered delta rows; status/evidence lines are untouched.
+        number_match = re.match(r"^(\s*)\d+[.)]\s*(.*)$", content)
+        if number_match:
+            content = f"{number_match.group(1)}{sum(1 for item in rebuilt if re.match(r'^\\s*\\d+[.)]\\s*', item.rstrip('\\r\\n'))) + 1}. {number_match.group(2)}"
+        rebuilt.append(content + ending)
+
+    repaired_body = (
+        section_body[:heading.end()]
+        + "".join(rebuilt)
+        + tail[boundary.start():]
+    )
+    repaired_text = (
+        text[:section_match.start("body")]
+        + repaired_body
+        + text[section_match.end("body"):]
+    )
+    return repaired_text
+
+
 def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
     aktueller_bericht, vorheriger_vorbericht
 ):
@@ -26833,6 +27021,9 @@ def speichere_ergebnis(text, eingabedateien=None):
         text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
             text, vorheriger_vorbericht_text
         )
+        text = _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+            text, vorheriger_vorbericht_text
+        )
         print(
             "TRADING_RADAR_VORBERICHT_DELTA_NORMALISIERUNG="
             + ("APPLIED" if text != delta_before_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
@@ -26859,6 +27050,9 @@ def speichere_ergebnis(text, eingabedateien=None):
             )
             delta_before_final_normalization = text
             text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+                text, vorheriger_vorbericht_text
+            )
+            text = _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
                 text, vorheriger_vorbericht_text
             )
             print(

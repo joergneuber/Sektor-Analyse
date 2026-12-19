@@ -106,6 +106,10 @@ WORKFLOW_COMPONENT_FILES = {
         "tests/test_trading_radar_run_evidence.py",
         "tests/test_trading_radar_report_gate.py",
     ),
+    "Trading-Radar Live-Markt-Konsistenz – Pflicht-Regression vor Hauptlauf": (
+        "tests/test_trading_radar_live_snapshot_delta_repair.py",
+        "tests/test_trading_radar_live_market_consistency_gate.py",
+    ),
     "Altes Makro-Briefing vor Tageslauf entfernen": (".github/workflows/main.yml",),
     "Gemeinsamen Marktdaten-Cache diagnostizieren": (".github/workflows/main.yml",),
     "Cache-Diagnose": (".github/workflows/main.yml",),
