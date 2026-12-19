@@ -758,11 +758,13 @@ class TradingRadarDataContractTests(unittest.TestCase):
                 report = "\n".join(report_parts) + "\nTRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"
                 def fake_market_snapshot(text):
                     evidence = (
-                        "\n**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
+                        "\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+                        "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
                         "- Index S&P 500 (^GSPC): letzter Schluss 6800.00; 1M +1.20%; 3M +4.20%.\n"
                         "- Index Nasdaq Composite (^IXIC): letzter Schluss 23000.00; 1M +2.20%; 3M +6.20%.\n"
                         "- Volatilität VIX: 18.20\n- Dollar-Proxy DXY (DX-Y.NYB): 99.20\n"
                         "- US-10J-Rendite (^TNX): 4.10%\n- Marktbreite-Proxy: 7/11 Sektor-ETFs über ihrem 50-Tage-Durchschnitt.\n"
+                        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
                     )
                     return text.replace("2. Thesen-Update", evidence + "2. Thesen-Update"), []
                 with patch("historical_ohlcv.audit_snapshot", return_value={
