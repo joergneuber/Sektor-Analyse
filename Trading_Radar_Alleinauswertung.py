@@ -89,7 +89,7 @@ from collections import defaultdict
 from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
 )
-from trading_radar_market_first import append_live_market_snapshot, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
+from trading_radar_market_first import append_live_market_snapshot, restore_live_market_snapshot_block, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
     validate_five_part_report as validate_trading_radar_five_part_report,
@@ -105,6 +105,7 @@ from trading_radar_five_part import (
     restore_legacy_thesis_json_before_events as _restore_trading_radar_thesis_json,
     public_section_matches as _trading_radar_public_section_matches,
     _mask_fenced_code as _trading_radar_mask_markdown_code,
+    normalize_public_report_tokens as _trading_radar_normalize_public_tokens,
 )
 
 # Findings from the report-save validation stage are carried to post-save gates.
@@ -3191,6 +3192,16 @@ def _trading_radar_kennzahlwerte(text, key):
     # Die frühere Suche über 100 Zeichen konnte Szenarioschwellen, Forecasts
     # oder andere Zahlen derselben Textpassage als Ist-Wert übernehmen.
     strict_patterns = {
+        "SP500_CLOSE": (
+            r"(?i)(?:S&P\s*500(?:\s+Index)?\s*\(\^GSPC\)|\^GSPC)"
+            r"[^\r\n]{0,80}?(?:Schlusskurs|letzter Schluss|Schlussstand|bei)\s*"
+            r"(?:von\s*)?(?P<value>[0-9]+(?:[.,][0-9]+)?)"
+        ),
+        "SP500_1M_RETURN": (
+            r"(?i)(?:S&P\s*500(?:\s+Index)?\s*\(\^GSPC\)|\^GSPC)"
+            r"[^\r\n]{0,100}?\b1M(?:[- ](?:Performance|Return))?\s*[:=]?\s*"
+            r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"
+        ),
         "US2Y_TREASURY": (
             r"(?<!\w)US\s*2Y\s+Treasury(?!\w)"
             r"\s*(?:(?:liegt|steht|notiert|bleibt)\s+(?:unverändert\s+)?)?"
@@ -3228,8 +3239,17 @@ def _trading_radar_kennzahlwerte(text, key):
         ),
     }
     if key in strict_patterns:
+        search_text = clean_text
+        if key in {"SP500_CLOSE", "SP500_1M_RETURN"}:
+            snapshot_match = re.search(
+                r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+                r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+                clean_text,
+            )
+            if snapshot_match:
+                search_text = snapshot_match.group(1)
         values = []
-        for match in re.finditer(strict_patterns[key], clean_text, flags=re.IGNORECASE):
+        for match in re.finditer(strict_patterns[key], search_text, flags=re.IGNORECASE):
             try:
                 value = float(match.group("value").replace(",", "."))
                 if key == "ISM_MANUFACTURING_PMI" and not 0 <= value <= 100:
@@ -3309,6 +3329,8 @@ def _trading_radar_kennzahlwerte(text, key):
 def _trading_radar_erkannte_kennzahlen(text):
     """Liefert alle erkannten Kennzahlwerte einer einzelnen Delta-Aussage."""
     keys = (
+        "SP500_CLOSE",
+        "SP500_1M_RETURN",
         "ISM_MANUFACTURING_PMI",
         "US2Y_TREASURY",
         "US10Y_NOMINAL",
@@ -3345,6 +3367,8 @@ def _trading_radar_kennzahlzeile(text, key, value):
 
 
 _TRADING_RADAR_DELTA_METRIC_PATTERNS = (
+    ("SP500_CLOSE", r"(?i)(?:S&P\s*500(?:\s+Index)?\s*\(\^GSPC\)|\^GSPC)"),
+    ("SP500_1M_RETURN", r"(?i)(?:S&P\s*500(?:\s+Index)?\s*\(\^GSPC\)|\^GSPC)"),
     ("CORE_CPI_INDEX", r"(?i)\b(?:Kern[- ]CPI|Core CPI)\b"),
     ("CPI_INDEX", r"(?i)(?<!Kern-)(?<!Kern )(?<!Core )\b(?:VPI|Verbraucherpreisindex|CPI)\b"),
     ("ISM_MANUFACTURING_PMI", r"(?i)\bISM(?:\s+Manufacturing)?\s+PMI\b"),
@@ -3357,10 +3381,17 @@ _TRADING_RADAR_DELTA_METRIC_PATTERNS = (
 
 def _trading_radar_delta_metric_keys(value):
     text = str(value or "")
-    keys = [
-        key for key, pattern in _TRADING_RADAR_DELTA_METRIC_PATTERNS
-        if re.search(pattern, text)
-    ]
+    keys = []
+    for key, pattern in _TRADING_RADAR_DELTA_METRIC_PATTERNS:
+        if key in {"SP500_CLOSE", "SP500_1M_RETURN"}:
+            # Both metrics share the same instrument label. Include only the
+            # metric whose value is actually present in this statement; do not
+            # backfill the sibling metric from the full report into an atomic
+            # close/return row.
+            if _trading_radar_kennzahlwerte(text, key):
+                keys.append(key)
+        elif re.search(pattern, text):
+            keys.append(key)
     for ticker in _TRADING_RADAR_SECTOR_ETF_TICKERS:
         key = f"SECTOR_ETF_3M_RS_{ticker}"
         if _trading_radar_kennzahlwerte(text, key):
@@ -3377,6 +3408,10 @@ def _trading_radar_delta_metric_display(key, value):
         return f"{int(round(value))}/11"
     if key == "ISM_MANUFACTURING_PMI":
         return f"{value:.1f}"
+    if key == "SP500_CLOSE":
+        return f"{value:.2f} Punkte"
+    if key == "SP500_1M_RETURN":
+        return f"{value:+.2f}%"
     if key in {
         "US10Y_NOMINAL", "US10Y_TIPS_REAL_YIELD", "US2Y_TREASURY",
         "FED_FUNDS_EFFECTIVE_RATE",
@@ -3407,6 +3442,8 @@ def _trading_radar_delta_metric_claim(key, value):
         label = sector_labels[sector_ticker]
         return f"{label} ({sector_ticker}) 3M-Relative-Stärke {_trading_radar_delta_metric_display(key, value)}"
     labels = {
+        "SP500_CLOSE": "S&P 500 Index (^GSPC) Schlusskurs",
+        "SP500_1M_RETURN": "S&P 500 Index (^GSPC) 1M-Performance",
         "CORE_CPI_INDEX": "Kern-CPI",
         "CPI_INDEX": "CPI",
         "ISM_MANUFACTURING_PMI": "ISM Manufacturing PMI",
@@ -3520,6 +3557,10 @@ def _trading_radar_delta_aussagen_aufspalten(
 
 
 def _trading_radar_delta_evidence_value(key, value):
+    if key == "SP500_CLOSE":
+        return f"{float(value):.2f}"
+    if key == "SP500_1M_RETURN":
+        return f"{float(value):+.2f}%"
     if _trading_radar_sector_rs_key(key):
         return f"{float(value):+.2f} %"
     if key == "MARKET_BREADTH_SMA50":
@@ -3678,7 +3719,12 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
             continue
         if (
             re.search(r"(?i)\^GSPC|S&P[ \t]*500", line)
-            and re.search(r"(?i)(?:\bbei\s+|Schlusskurs\s+von\s+)[0-9]+(?:[.,][0-9]+)?", line)
+            and re.search(
+                r"(?i)(?:\bbei\s+|Schlusskurs(?:\s+von)?\s*|"
+                r"\b1M(?:[- ](?:Performance|Return))?\s*)"
+                r"[+-]?[0-9]+(?:[.,][0-9]+)?",
+                line,
+            )
         ):
             matches["SP500"].append(index)
         if (
@@ -3687,10 +3733,30 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         ):
             matches["DXY"].append(index)
 
-    if any(len(indexes) > 1 for indexes in matches.values()):
-        return text
+    preserve_atomic_sp500_rows = False
+    for key, indexes in matches.items():
+        if key == "SP500" and len(indexes) == 2:
+            # The canonical delta renderer now emits separate close and 1M
+            # return claims. Preserve them as two independently auditable
+            # rows; collapsing them would recreate a multi-measurement evidence
+            # fragment that the predecessor gate correctly rejects.
+            close_rows = [
+                index for index in indexes
+                if len(_trading_radar_kennzahlwerte(lines[index], "SP500_CLOSE")) == 1
+            ]
+            one_rows = [
+                index for index in indexes
+                if len(_trading_radar_kennzahlwerte(lines[index], "SP500_1M_RETURN")) == 1
+            ]
+            if len(close_rows) == 1 and len(one_rows) == 1 and close_rows[0] != one_rows[0]:
+                preserve_atomic_sp500_rows = True
+                continue
+        if len(indexes) > 1:
+            return text
     replacements = {}
     for key, indexes in matches.items():
+        if key == "SP500" and preserve_atomic_sp500_rows:
+            continue
         if not indexes or key not in current_values:
             continue
         index = indexes[0]
@@ -3699,31 +3765,59 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
             continue
         current = current_values[key]
         if key == "SP500":
-            changed = prior is not None and (
-                abs(current["close"] - prior["close"]) > 0.005
-                or abs(current["one"] - prior["one"]) > 0.005
+            close_changed = prior is not None and abs(current["close"] - prior["close"]) > 0.005
+            one_changed = prior is not None and abs(current["one"] - prior["one"]) > 0.005
+            close_category = "NEU" if prior is None else "GEÄNDERT" if close_changed else "UNVERÄNDERT"
+            one_category = "NEU" if prior is None else "GEÄNDERT" if one_changed else "UNVERÄNDERT"
+            provenance = (
+                f" (Quelle: Yahoo Finance (^GSPC); "
+                f"Datenstichtag: {current.get('date', 'NICHT VERFÜGBAR')})"
             )
-            category = "NEU" if prior is None else "GEÄNDERT" if changed else "UNVERÄNDERT"
-            canonical_current = (
-                f"[{category}] S&P 500 Index (^GSPC) bei {current['close']:.2f} Punkten; "
-                f"1M {current['one']:+.2f}%"
+            close_statement = (
+                f"[{close_category}] S&P 500 Index (^GSPC) Schlusskurs "
+                f"{current['close']:.2f} Punkte"
             )
-            if (
-                canonical_current in lines[index]
-                and (prior is None or f"Vorher: {prior['close']:.2f}" in lines[index])
-                and (prior is None or f"Nachher: {current['close']:.2f}" in lines[index])
-                and f"Datenstichtag: {current.get('date', 'NICHT VERFÜGBAR')}" in lines[index]
-            ):
-                continue
-            statement = (
-                f"S&P 500 Index (^GSPC) bei {current['close']:.2f} Punkten; "
-                f"1M {current['one']:+.2f}%"
+            one_statement = (
+                f"[{one_category}] S&P 500 Index (^GSPC) 1M-Performance "
+                f"{current['one']:+.2f}%"
             )
             if prior is not None:
-                statement += (
-                    f" (Vorher: {prior['close']:.2f}; {prior['one']:+.2f}%"
-                    f" → Nachher: {current['close']:.2f}; {current['one']:+.2f}%)"
+                close_statement += (
+                    f" (Vorher: {prior['close']:.2f} → Nachher: {current['close']:.2f})"
                 )
+                one_statement += (
+                    f" (Vorher: {prior['one']:+.2f}% → Nachher: {current['one']:+.2f}%)"
+                )
+            # Preserve non-metric context from the original S&P line, but do
+            # not carry stale values, predecessor fragments or old provenance
+            # into either atomic metric row.
+            original_line = lines[index].rstrip("\r\n")
+            metric_match = re.search(
+                r"(?i)(?:S&P\s*500[^\r\n]{0,80}?|\^GSPC[^\r\n]{0,40}?)"
+                r"(?:\bbei\s+|Schlusskurs(?:\s+von)?\s*)"
+                r"[0-9]+(?:[.,][0-9]+)?",
+                original_line,
+            )
+            if metric_match:
+                metric_tail = original_line[metric_match.end():]
+                metric_tail = re.sub(r"(?i)^\s*Punkte(?:n)?\b", "", metric_tail)
+                metric_tail = re.sub(r"(?i)\s*\(\s*Vorher\s*:.*$", "", metric_tail)
+                metric_tail = re.sub(r"(?i)\s*\(\s*Quelle\s*:.*$", "", metric_tail)
+                metric_tail = re.sub(
+                    r"(?i)\s*;?\s*1M(?:[- ](?:Performance|Return))?\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*%.*$",
+                    "", metric_tail,
+                )
+                metric_tail = re.sub(r"(?i)\s*;?\s*Quelle\s*:.*$", "", metric_tail)
+                metric_tail = re.sub(r"\s+", " ", metric_tail).strip(" ;,.:")
+                if metric_tail:
+                    close_statement += "; " + metric_tail
+            prefix_match = re.match(r"^([ \t]*\d+[.)][ \t]*)", lines[index])
+            prefix = prefix_match.group(1) if prefix_match else ""
+            replacements[index] = [
+                f"{prefix}{close_statement}{provenance}.",
+                f"{prefix}{one_statement}{provenance}.",
+            ]
+            continue
         else:
             changed = prior is not None and abs(current["value"] - prior["value"]) > 0.005
             category = "NEU" if prior is None else "GEÄNDERT" if changed else "UNVERÄNDERT"
@@ -3787,7 +3881,15 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
         content = line[:-len(ending)] if ending else line
         if index in replacements:
-            content = replacements[index]
+            replacement_value = replacements[index]
+            replacement_lines = replacement_value if isinstance(replacement_value, list) else [replacement_value]
+            for replacement_line in replacement_lines:
+                number_match = re.match(r"^([ \t]*)\d+[.)][ \t]*(.*)$", replacement_line)
+                if number_match:
+                    next_number += 1
+                    replacement_line = f"{number_match.group(1)}{next_number}. {number_match.group(2)}"
+                rebuilt.append(replacement_line + ending)
+            continue
         number_match = re.match(r"^([ \t]*)\d+[.)][ \t]*(.*)$", content)
         if number_match:
             next_number += 1
@@ -4482,20 +4584,19 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
                                 and len(before_numbers) == 1
                                 and len(after_numbers) == 1
                             )
-                    if old_metrics or new_metrics:
-                        evidence_valid = (
-                            evidence_valid
-                            and len(new_metrics) == 1
-                            and len(old_metrics) >= 1
-                        )
-                        if len(new_metrics) == 1:
-                            metric_key = new_metrics[0][0]
-                            old_values = _trading_radar_kennzahlwerte(
-                                old_statement, metric_key
-                            )
-                            new_values = _trading_radar_kennzahlwerte(
-                                new_statement, metric_key
-                            )
+                    claim_metrics = _trading_radar_erkannte_kennzahlen(claim_without_evidence)
+                    if old_metrics or new_metrics or claim_metrics:
+                        # One delta row must identify exactly one metric. The
+                        # original source sentences may legitimately contain
+                        # several metrics (e.g. S&P close + 1M return); bind the
+                        # row's single metric to exactly one value in each
+                        # original sentence instead of rejecting the whole line
+                        # or accepting an ambiguous multi-value fragment.
+                        evidence_valid = evidence_valid and len(claim_metrics) == 1
+                        if len(claim_metrics) == 1:
+                            metric_key = claim_metrics[0][0]
+                            old_values = _trading_radar_kennzahlwerte(old_statement, metric_key)
+                            new_values = _trading_radar_kennzahlwerte(new_statement, metric_key)
                             if metric_key == "MARKET_BREADTH_SMA50":
                                 evidence_valid = (
                                     evidence_valid
@@ -21990,17 +22091,31 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                             suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
                         line = line[:point_end] + suffix
             if dxy is not None:
+                # Production Gemini output uses both a narrative form
+                # ("US-Dollar-Index (DX-Y.NYB) bei 106.2 Punkten notiert")
+                # and a compact field form ("US-Dollar-Index DXY
+                # (DX-Y.NYB): 106.2"). Bind both to the same-run snapshot;
+                # never leave the compact current summary on a stale macro cut.
                 dxy_match = re.search(
-                    r"(?i)(US-Dollar-Index\s*\(DX-Y\.NYB\)\s*bei\s*)"
-                    r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten\s+notiert)", line,
+                    r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*"
+                    r"(?:bei\s*|:\s*|=\s*))"
+                    r"([+-]?\d+(?:[.,]\d+)?)(?P<tail>[^\r\n]*)",
+                    line,
                 )
                 if dxy_match:
                     line = line[:dxy_match.start(2)] + dxy + line[dxy_match.end(2):]
-                    point_end = dxy_match.end(3) + (len(dxy) - len(dxy_match.group(2)))
-                    suffix = line[point_end:]
-                    if cutoff and not re.search(r"(?i)Quelle:\s*Yahoo Finance\s*\(DX-Y\.NYB\)", suffix[:250]):
-                        suffix = f" (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {cutoff})" + suffix
-                    line = line[:point_end] + suffix
+                    if cutoff:
+                        # Replace only the observation date belonging to this
+                        # current DXY field; historical delta rows are isolated
+                        # above and are deliberately untouched.
+                        line = re.sub(
+                            r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                            lambda match: match.group(1) + cutoff,
+                            line,
+                            count=1,
+                        )
+                        if not re.search(r"(?i)Quelle:\s*Yahoo Finance\s*\(DX-Y\.NYB\)", line):
+                            line += f" (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {cutoff})"
             if breadth_10s and re.search(r"(?i)vor\s+10\s+Sitzungen", line):
                 current_num, current_den = breadth_10s.group("current").split("/")
                 line = re.sub(
@@ -22061,6 +22176,151 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         text = text[:start] + replacements[number] + text[end:]
     return text
+
+
+def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
+    """Bind current DXY/US10Y prose to the exact same-run live snapshot.
+
+    Runs after the five-part renderer because the legacy eight-section
+    synchronizers cannot reliably target the reordered public document.
+    Historical predecessor-delta rows and the snapshot itself are excluded.
+    Missing/ambiguous evidence is a blocker; no value or date is synthesized.
+    """
+    text = str(report_text or "")
+    headings = list(re.finditer(
+        r"(?im)^[ \t]*(?P<number>[1-5])[.)·][ \t]+(?P<title>[^\r\n]+)$",
+        text,
+    ))
+    section_one = next(
+        (match for match in headings if match.group("number") == "1"
+         and not match.group("title").strip().startswith("[")),
+        None,
+    )
+    if section_one is None:
+        return text, []
+    section_two = next(
+        (match for match in headings if match.start() > section_one.start()
+         and match.group("number") == "2"
+         and re.match(r"(?i)Relative Stärke und Kapitalrotation\b", match.group("title").strip())),
+        None,
+    )
+    if section_two is None:
+        return text, ["Finale Live-Markt-Synchronisierung: Abschnitt 2 als Grenze von Abschnitt 1 fehlt."]
+
+    body_start, body_end = section_one.end(), section_two.start()
+    body = text[body_start:body_end]
+    snapshot_matches = list(re.finditer(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        body,
+    ))
+    if len(snapshot_matches) != 1:
+        return text, []
+    snapshot_match = snapshot_matches[0]
+    snapshot = snapshot_match.group(1)
+
+    snapshot_rows = {
+        "DXY": list(re.finditer(
+            r"(?im)^[ \t]*-[ \t]*Dollar-Proxy[ \t]+DXY[ \t]*\(DX-Y\.NYB\):[ \t]*"
+            r"(?P<value>[0-9]+(?:[.,][0-9]+)?)[^\r\n]*?Datenstichtag[ \t]*:[ \t]*"
+            r"(?P<date>20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        )),
+        "US10Y": list(re.finditer(
+            r"(?im)^[ \t]*-[ \t]*US-10J-Rendite[ \t]*\(\^TNX\):[ \t]*"
+            r"(?P<value>[0-9]+(?:[.,][0-9]+)?)[ \t]*%[^\r\n]*?Datenstichtag[ \t]*:[ \t]*"
+            r"(?P<date>20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        )),
+    }
+    body_without_snapshot = body[:snapshot_match.start()] + body[snapshot_match.end():]
+    history_start = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__)?\s*:",
+        body_without_snapshot,
+    )
+    if history_start:
+        tail = body_without_snapshot[history_start.end():]
+        boundary = re.search(
+            r"(?im)^[ \t]*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", tail
+        )
+    else:
+        boundary = None
+    if not history_start or not boundary:
+        return text, [
+            "Finale Live-Markt-Synchronisierung: Grenzen des historischen Delta-Blocks "
+            "und der aktuellen Belege sind nicht eindeutig; keine Umschreibung erfolgt."
+        ]
+    split_at = history_start.end() + boundary.start()
+    before = body_without_snapshot[:history_start.start()]
+    protected = body_without_snapshot[history_start.start():split_at]
+    after = body_without_snapshot[split_at:]
+
+    patterns = {
+        "DXY": re.compile(
+            r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*(?:bei\s*|:\s*|=\s*))"
+            r"([+-]?\d+(?:[.,]\d+)?)"
+        ),
+        "US10Y": re.compile(
+            r"(?i)(US-10J-Rendite[^\r\n]{0,100}?[:=]\s*)"
+            r"([+-]?\d+(?:[.,]\d+)?)\s*%"
+        ),
+    }
+    claim_records = []
+    findings = []
+    for kind, pattern in patterns.items():
+        matches = []
+        for fragment_name, fragment in (("before", before), ("after", after)):
+            matches.extend((fragment_name, match) for match in pattern.finditer(fragment))
+        if len(matches) > 1:
+            findings.append(
+                f"Finale Live-Markt-Synchronisierung: aktuelle {kind}-Zusammenfassung ist nicht eindeutig "
+                f"(Anzahl={len(matches)})."
+            )
+            continue
+        if not matches:
+            continue
+        if len(snapshot_rows[kind]) != 1:
+            findings.append(
+                f"Finale Live-Markt-Synchronisierung: aktuelle {kind}-Zusammenfassung hat keine "
+                "eindeutige numerische, datierte Snapshot-Beobachtung."
+            )
+            continue
+        fragment_name, match = matches[0]
+        relative_start = (
+            match.start() if fragment_name == "before"
+            else len(before) + len(protected) + match.start()
+        )
+        if relative_start >= snapshot_match.start():
+            absolute_start = relative_start + (snapshot_match.end() - snapshot_match.start())
+        else:
+            absolute_start = relative_start
+        claim_records.append((
+            absolute_start + match.start(2) - match.start(),
+            absolute_start + match.end(2) - match.start(),
+            snapshot_rows[kind][0].group("value"),
+            snapshot_rows[kind][0].group("date"),
+            kind,
+        ))
+
+    updated_body = body
+    # Replace from right to left so earlier absolute offsets remain stable.
+    for value_start, value_end, value, cutoff, kind in sorted(claim_records, reverse=True):
+        updated_body = updated_body[:value_start] + value + updated_body[value_end:]
+        line_start = updated_body.rfind("\n", 0, value_start) + 1
+        line_end = updated_body.find("\n", value_start)
+        if line_end < 0:
+            line_end = len(updated_body)
+        line = updated_body[line_start:line_end]
+        date_match = re.search(r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}", line)
+        if date_match:
+            line = line[:date_match.start(1)] + date_match.group(1) + cutoff + line[date_match.end():]
+        else:
+            source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
+            line += f" (Quelle: {source}, Datenstichtag: {cutoff})"
+        updated_body = updated_body[:line_start] + line + updated_body[line_end:]
+
+    return text[:body_start] + updated_body + text[body_end:], findings
 
 
 def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
@@ -27158,14 +27418,31 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Erst nach der deterministischen FRED-Anreicherung Snapshot-Zeilen
         # ableiten. Damit werden Yahoo ^TNX und FRED DGS10 nicht durch einen
         # früheren, unprovenanzierten Zwischenstand doppelt dokumentiert.
+        live_market_snapshot_source_block = None
         try:
             text, market_snapshot_findings = append_live_market_snapshot(text)
             validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
+            source_snapshot_matches = list(re.finditer(
+                r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+                r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", text,
+            ))
+            if len(source_snapshot_matches) == 1:
+                live_market_snapshot_source_block = source_snapshot_matches[0].group(0)
+            else:
+                validation_errors.append(
+                    "Markt-Snapshot: Originalblock ist nicht eindeutig "
+                    f"(Anzahl={len(source_snapshot_matches)}); kein FINAL möglich."
+                )
             text = normalize_market_first_report_structure(text)
             text = _trading_radar_kanonische_us10y_zeile_normalisieren(text)
             text = _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
             text = _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text)
             text = _trading_radar_unprovenanzierte_treasury_narrative_sperren(text)
+            if live_market_snapshot_source_block:
+                text, snapshot_restore_findings = restore_live_market_snapshot_block(
+                    text, live_market_snapshot_source_block
+                )
+                validation_errors.extend("Markt-Snapshot-Erhalt: " + item for item in snapshot_restore_findings)
         except Exception as snapshot_exc:
             validation_errors.append(
                 f"Markt-Snapshot nicht verfügbar: {type(snapshot_exc).__name__}: {snapshot_exc}"
@@ -27486,6 +27763,24 @@ def speichere_ergebnis(text, eingabedateien=None):
                     input_files=eingabedateien or {},
                     report_date=dt.datetime.now(ZoneInfo("Europe/Berlin")).date(),
                 )
+                # Entity/name resolution can corrupt machine-contract tokens
+                # after the legacy report normalizers have run. Restore only
+                # the explicitly supported token aliases on the final public
+                # artifact, immediately before its independent five-part gate.
+                text = _trading_radar_normalize_public_tokens(text)
+                if live_market_snapshot_source_block:
+                    text, snapshot_restore_findings = restore_live_market_snapshot_block(
+                        text, live_market_snapshot_source_block
+                    )
+                    validation_errors.extend(
+                        "Markt-Snapshot-Erhalt nach öffentlichem Renderer: " + item
+                        for item in snapshot_restore_findings
+                    )
+                text, final_dxy_findings = _trading_radar_five_part_live_market_summary_synchronisieren(text)
+                validation_errors.extend(
+                    "Finale Live-Markt-Synchronisierung: " + item
+                    for item in final_dxy_findings
+                )
                 validation_errors.extend(
                     "Fünfteiliger Bericht/Anlage: " + finding
                     for finding in _five_part_findings
@@ -27533,6 +27828,10 @@ def speichere_ergebnis(text, eingabedateien=None):
                 "Geschlossene Positionen: TAB-2-QUELLE NICHT VERIFIZIERBAR"
             )
 
+        # Final serialization pass: contract tokens must survive all report
+        # transformations and be canonical in the bytes that are actually saved.
+        if _TRADING_RADAR_FIVE_PART_RENDER_ENABLED and _five_part_inputs_ready:
+            text = _trading_radar_normalize_public_tokens(text)
         final_status = "FINAL"
         if validation_errors or str(closed_block or "").startswith("TAB-2-QUELLE NICHT VERIFIZIERBAR"):
             final_status = "NICHT_FINAL"

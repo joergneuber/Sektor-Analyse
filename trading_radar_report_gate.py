@@ -4181,8 +4181,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
 
     expected = {}
     metric_rows = (
-        ("Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\(\^IXIC\):"),
-        ("Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):"),
+        ("Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\([^:\r\n]*\^IXIC[^:\r\n]*\):"),
+        ("Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\([^:\r\n]*\^RUT[^:\r\n]*\):"),
         ("VIX", r"^\s*-\s*Volatilität\s+VIX\s*:"),
         ("US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):"),
         ("TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:"),
@@ -4191,8 +4191,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         if len(re.findall(row_pattern, snapshot, re.I | re.M)) > 1:
             errors.append(f"Live-Markt-Konsistenz: {label} mehrfach im Snapshot.")
     for ticker, label, pattern in (
-        ("^IXIC", "Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\(\^IXIC\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\(\^RUT\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^IXIC", "Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\([^:\r\n]*\^IXIC[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\([^:\r\n]*\^RUT[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"^\s*-\s*Volatilität\s+VIX\s*:\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
@@ -4316,8 +4316,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         )
 
     patterns = (
-        ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite\s*\(\^IXIC\)|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000\s*\(\^RUT\)|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"(?i)(?:\bVIX\b|\^VIX)\s*(?:\([^)]*\))?\s*(?:[:=]|bei|notiert\s+bei)?\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"(?i)(?:US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,80}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),

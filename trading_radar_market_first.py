@@ -1445,6 +1445,49 @@ def _rank_sector_rs_results(sector_rs_results, *, limit=3):
     return winners, losers
 
 
+def restore_live_market_snapshot_block(report_text: str, snapshot_block: str) -> tuple[str, list[str]]:
+    """Restore the exact same-run snapshot after downstream text normalization.
+
+    The snapshot is source evidence, not narrative prose. Later deterministic
+    normalizers may rewrite surrounding report text, but must not silently drop
+    a metric row (especially an explicitly unavailable ^TNX observation) or
+    mutate the captured source block. This helper restores only the captured
+    bytes; it never creates or estimates a market value.
+    """
+    text = str(report_text or "")
+    block = str(snapshot_block or "").strip()
+    start = "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->"
+    end = "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"
+    if not block or block.count(start) != 1 or block.count(end) != 1:
+        return text, ["Live-Markt-Snapshot kann nicht aus einem eindeutigen Originalblock wiederhergestellt werden."]
+    block_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", block,
+    )
+    if not block_match or block_match.group(0) != block:
+        return text, ["Live-Markt-Snapshot-Originalblock enthält unerlaubten Vor-/Nachtext."]
+    current = list(re.finditer(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->", text,
+    ))
+    if len(current) > 1:
+        return text, [f"Live-Markt-Snapshot wurde nachgelagert vervielfacht (Anzahl={len(current)})."]
+    if len(current) == 1:
+        match = current[0]
+        if match.group(0) == block:
+            return text, []
+        return text[:match.start()] + block + text[match.end():], []
+    # The snapshot belongs to section 1. Reinsert it immediately before the
+    # next canonical/legacy section heading, preserving all other text.
+    next_heading = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?2[.·][ \t]*(?:Relative Stärke und Kapitalrotation|Thesen-Update)\b[^\r\n]*$",
+        text,
+    )
+    if not next_heading:
+        return text, ["Live-Markt-Snapshot fehlt und Abschnitt-2-Grenze ist nicht eindeutig."]
+    return text[:next_heading.start()].rstrip() + "\n\n" + block + "\n\n" + text[next_heading.start():], []
+
+
 def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=None) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix."""
     import pandas as pd
@@ -1563,18 +1606,26 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         return _series_for_fields(symbol, ("Adj Close", "Close"))
 
     def _retry_symbol_individually(symbol, fields, expected_date):
-        """Retry one ticker only when its required observation is absent in bulk data."""
-        try:
-            single_data = fetcher([symbol])
-        except Exception:
-            return None
-        if single_data is None or getattr(single_data, "empty", True):
-            return None
-        values = _series_for_fields(symbol, fields, source_data=single_data)
-        if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
-            return None
-        series_overrides[symbol] = values
-        return values
+        """Retry one ticker only when its required observation is absent in bulk data.
+
+        Yahoo's multi-ticker endpoint and single-ticker endpoint can return
+        different response shapes. Try both documented request forms, but
+        accept only the exact independently selected session; a stale bar is
+        never promoted to current evidence.
+        """
+        for request in ([symbol], symbol):
+            try:
+                single_data = fetcher(request)
+            except Exception:
+                continue
+            if single_data is None or getattr(single_data, "empty", True):
+                continue
+            values = _series_for_fields(symbol, fields, source_data=single_data)
+            if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
+                continue
+            series_overrides[symbol] = values
+            return values
+        return None
 
     def _retry_risk_symbol_individually(symbol):
         # Risk indices/futures use the unadjusted daily close.
@@ -1735,7 +1786,7 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             f"- US-10J-Rendite (^TNX): {tnx:.2f}% | Quelle: Yahoo Finance (^TNX); "
             f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; Einheit: %; "
             "Verzögerung: Tages-Schlusskurs; keine Intraday-Aktualität im gelieferten Snapshot."
-        ) if tnx is not None else "- US-10J-Rendite: NICHT VERFÜGBAR.",
+        ) if tnx is not None else "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR.",
         (
             f"- Anleihe-ETF TLT 1M: {fmt(tlt, '%')} | Datenstichtag: {session_cutoff.isoformat()}."
         ) if tlt is not None else "- Anleihe-ETF TLT 1M: NICHT VERFÜGBAR.",
