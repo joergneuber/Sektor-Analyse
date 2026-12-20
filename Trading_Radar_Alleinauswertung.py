@@ -22924,6 +22924,21 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                         content,
                         count=1,
                     )
+                    # Some Gemini summaries put the percentage after the
+                    # numerator/denominator and ETF label, e.g. "3/11 gültige
+                    # ETFs (18.2%)". The former patterns covered only the
+                    # inverse order ("18.2% (3/11 ETFs)") or "bzw. 18.2%".
+                    # Bind this immediately attached percentage to the same
+                    # live cohort; do not touch unrelated percentages later
+                    # on the sentence.
+                    content = re.sub(
+                        r"(?i)(\b\d+\s*/\s*\d+\s+"
+                        r"(?:(?:gültige\s+)?(?:Sektor-)?ETFs?)?\s*\(\s*)"
+                        r"[+-]?\d+(?:[.,]\d+)?\s*%(\s*\))",
+                        lambda match: match.group(1) + f"{current_pct:.1f}%" + match.group(2),
+                        content,
+                        count=1,
+                    )
                 if breadth_cutoff:
                     content = re.sub(
                         r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
