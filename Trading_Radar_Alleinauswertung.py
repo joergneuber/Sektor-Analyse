@@ -22387,7 +22387,74 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 line += f" (Quelle: {source}, Datenstichtag: {cutoff})"
         updated_body = updated_body[:line_start] + line + updated_body[line_end:]
 
-    return text[:body_start] + updated_body + text[body_end:], findings
+    result = text[:body_start] + updated_body + text[body_end:]
+
+    # The public portfolio section is also a current-market assessment. Its
+    # DXY echoes must use the same dated snapshot as section 1; otherwise a
+    # stale Gemini value can survive the post-render pass and block release.
+    section_five = next(
+        (match for match in headings
+         if match.group("number") == "5"
+         and re.match(r"(?i)Portfolio-Auswirkung\b", match.group("title").strip())),
+        None,
+    )
+    if section_five:
+        following_section = next(
+            (match for match in headings if match.start() > section_five.start()),
+            None,
+        )
+        portfolio_end = following_section.start() if following_section else len(result)
+        portfolio = result[section_five.end():portfolio_end]
+        portfolio_dxy_pattern = re.compile(
+            r"(?i)(?P<label>\bDXY(?:\s*\(DX-Y\.NYB\))?\s*(?:bei|:|=)\s*)"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+        )
+        portfolio_lines = []
+        for original_line in portfolio.splitlines(keepends=True):
+            line_body = original_line.rstrip("\r\n")
+            line_ending = original_line[len(line_body):]
+            current_claims = list(portfolio_dxy_pattern.finditer(line_body))
+            if current_claims and not re.search(
+                r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals|zum damaligen",
+                line_body,
+            ):
+                if len(snapshot_rows["DXY"]) != 1:
+                    findings.append(
+                        "Finale Live-Markt-Synchronisierung: Portfolio-DXY kann nicht an "
+                        "einen eindeutigen datierten Live-Snapshot gebunden werden."
+                    )
+                else:
+                    current_dxy = snapshot_rows["DXY"][0].group("value")
+                    current_dxy_date = snapshot_rows["DXY"][0].group("date")
+                    for claim in reversed(current_claims):
+                        line_body = (
+                            line_body[:claim.start("value")]
+                            + current_dxy
+                            + line_body[claim.end("value"):]
+                        )
+                        # Update only a date in the parenthetical annotation
+                        # immediately attached to this DXY value. Never borrow
+                        # a TIPS/US10Y date elsewhere on the same sentence.
+                        suffix_start = claim.start("value") + len(current_dxy)
+                        suffix = line_body[suffix_start:]
+                        annotation = re.match(
+                            r"\s*(?P<annotation>\((?:[^()]|\([^()]*\))*\))",
+                            suffix,
+                        )
+                        if annotation and re.search(r"(?i)Datenstichtag\s*:", annotation.group("annotation")):
+                            canonical_annotation = re.sub(
+                                r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                                lambda match: match.group(1) + current_dxy_date,
+                                annotation.group("annotation"),
+                            )
+                            start = suffix_start + annotation.start("annotation")
+                            end = suffix_start + annotation.end("annotation")
+                            line_body = line_body[:start] + canonical_annotation + line_body[end:]
+            portfolio_lines.append(line_body + line_ending)
+        portfolio = "".join(portfolio_lines)
+        result = result[:section_five.end()] + portfolio + result[portfolio_end:]
+
+    return result, list(dict.fromkeys(findings))
 
 
 def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):

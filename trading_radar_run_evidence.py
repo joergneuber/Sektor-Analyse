@@ -69,6 +69,8 @@ RUNTIME_DISTRIBUTIONS = (
 WORKFLOW_COMPONENT_FILES = {
     "Trading-Radar-Thesenregister bei Bedarf aus Artifact wiederherstellen": ("trading_radar_thesen_persistence.py",),
     "Erfolgreichen Tageslauf prüfen": (".github/workflows/main.yml",),
+    "Trading-Radar Regression-Freigabe fuer diesen Commit pruefen": (".github/workflows/main.yml",),
+    "Trading-Radar Regression-Freigabe fuer diesen Commit pruefen": (".github/workflows/main.yml",),
     "Abhängigkeiten installieren": (".github/workflows/main.yml",),
     "Alpaca-Split-Adjustment-Vertrag pruefen": ("tests/test_alpaca_split_adjustment_contract.py",),
     "Trading-Radar Datenvertrag Regressionstest": ("tests/test_trading_radar_data_contract.py",),
