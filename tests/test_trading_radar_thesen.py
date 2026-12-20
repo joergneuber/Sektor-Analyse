@@ -283,8 +283,14 @@ def test_register_change_lists_reflect_new_update_unchanged_and_archive_transiti
     assert second["new_theses"] == ["macro-usd-002"]
     assert second["archived_theses"] == ["macro-usd-001"]
     assert second["inactive_count"] == 1
-    assert second["updated_theses"] == ["macro-usd-001"]
+    assert second["updated_theses"] == []
     assert second["unchanged_theses"] == []
+    categories = [
+        set(second[key])
+        for key in ("new_theses", "updated_theses", "unchanged_theses", "archived_theses")
+    ]
+    assert all(not categories[i].intersection(categories[j])
+               for i in range(len(categories)) for j in range(i + 1, len(categories)))
     saved = json.loads(path.read_text())
     old = next(item for item in saved["theses"] if item["thesis_id"] == "macro-usd-001")
     assert old["active"] is False and old["status"] == "ERSETZT"
@@ -301,8 +307,15 @@ def test_register_change_lists_reflect_new_update_unchanged_and_archive_transiti
     assert third["new_theses"] == []
     assert third["archived_theses"] == []
     assert third["updated_theses"] == ["macro-usd-002"]
-    assert third["unchanged_theses"] == []  # archived history is retained, not re-emitted as current input
+    assert third["unchanged_theses"] == ["macro-usd-001"]
     assert third["inactive_count"] == 1
+    categories = [
+        set(third[key])
+        for key in ("new_theses", "updated_theses", "unchanged_theses", "archived_theses")
+    ]
+    assert set.union(*categories) == {"macro-usd-001", "macro-usd-002"}
+    assert all(not categories[i].intersection(categories[j])
+               for i in range(len(categories)) for j in range(i + 1, len(categories)))
 
 
 def test_omitted_active_thesis_is_carried_forward_unchanged_without_archiving(tmp_path):
