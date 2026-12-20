@@ -1,0 +1,147 @@
+﻿NEUBER MACRO & MARKETS
+MAKRO-DATENPAKET | Datenabruf=2026-12-20
+HARTE DATENREGEL: Keine Zahl wird geschaetzt. Fehlende Werte bleiben NICHT VERFUEGBAR.
+STATUS: REAL = Originalwert/Primaerquelle | REAL_PUBLIC_SECONDARY = echter Wert aus oeffentlicher Sekundaerquelle | REAL_CACHED = echter gespeicherter Originalwert, Quelle im Lauf nicht neu erreichbar | CALCULATED = deterministisch berechnet | PROXY = Proxy | UNAVAILABLE = keine belastbare Zahl
+
+1. MONETAERES UMFELD, ZINSEN & LIQUIDITAET
+Fed Funds Effective Rate: 4.14 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Fed Target Range Lower: 4.00 | Datenstand=2026-12-09 | STATUS=REAL | SOURCE=https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm
+Fed Target Range Upper: 4.25 | Datenstand=2026-12-09 | STATUS=REAL | SOURCE=https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm
+ECB Deposit Facility Rate: 2.75 | Datenstand=2026-12-23 | STATUS=REAL | SOURCE=https://www.ecb.europa.eu/mopo/implement/sf/html/index.en.html
+M2: 23532.8000 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 2Y Treasury: 4.71 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 5Y Treasury: 4.73 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 10Y Treasury: 4.99 | Datenstand=2026-12-17 | STATUS=REAL | SOURCE=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations) | SERIES_ID=DGS10 | INSTRUMENT=US10Y_NOMINAL | RETRIEVED_AT=2026-12-20T10:18:03+00:00 | DELAY_DAYS=3 | UNIT=%
+US 30Y Treasury: 5.30 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+FED-MARKTERWARTUNG: NICHT BERECHENBAR | STATUS=UNAVAILABLE | Vormonat ist ebenfalls FOMC-Monat; Rekursion erforderlich
+FEDWATCH-A/B: NEUE BERECHNUNG FEHLGESCHLAGEN | STATUS=ERROR | FEHLER=HTTP Error 403: 
+A/B-REGEL: Die bestehende FED-MARKTERWARTUNG bleibt unveraendert; cme-fedwatch-Fehler blockieren den Makro-Lauf nicht.
+
+2. INFLATION, ARBEIT & KONJUNKTUR
+CPI: 337.1960 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.73% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+Core CPI: 340.7320 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+2.93% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+PCE: 132.7030 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.84% | YOY_VORJAHRESMONAT=2025-10-01 | YOY_STATUS=CALCULATED
+Core PCE: 131.3120 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.26% | YOY_VORJAHRESMONAT=2025-10-01 | YOY_STATUS=CALCULATED
+PPI: 290.8690 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+11.06% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+Durchschnittlicher Stundenlohn: 38.1000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Arbeitslosenquote: 4.0000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+JOLTS Job Openings: 7739.0000 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Initial Jobless Claims: 181000.0000 | Datenstand=2026-12-12 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Industrieproduktion: 102.2902 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Kapazitaetsauslastung: 76.6880 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Consumer Sentiment: 51.5000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+NFP / Nonfarm Payrolls: -6,000 | Datenstand=2026-11-01 | Vormonat=2026-10-01 | Payrolls=159,209,000 | Previous Payrolls=159,215,000 | NFP-CHECK: 159,209k - 159,215k = -6,000 | NFP-VALIDIERUNG=OK | STATUS=CALCULATED | SOURCE=https://api.stlouisfed.org/fred/series/observations | SERIES=PAYEMS
+ADP Employment Change: +76,000 | Datenstand=2026-11-01 | Vormonat=2026-10-01 | Payrolls=133,028,000 | STATUS=CALCULATED | SOURCE=https://api.stlouisfed.org/fred/series/observations
+ECI-STATUS: STATUS=REAL | TIER=1 | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | REVISIONSPRUEFUNG=AKTUELL | WORKER_GROUP=CIVILIAN | INDUSTRY=ALL_WORKERS | OCCUPATION=ALL_WORKERS | SUBCELL=ALL_WORKERS | SOURCE=BLS API V1 | RELEASEKALENDER_VERIFIZIERT_BIS=2027-Q3
+ECI Gesamtverguetung SA (3M): 0.8% | UNIT=% | SERIES_ID=CIS1010000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Total compensation | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Loehne und Gehaelter SA (3M): 0.7% | UNIT=% | SERIES_ID=CIS1020000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Wages and salaries | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Sozialleistungen SA (3M): 0.9% | UNIT=% | SERIES_ID=CIS1030000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Total benefits | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Gesamtverguetung NSA (12M): 3.4% | UNIT=% | SERIES_ID=CIU1010000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Total compensation | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Loehne und Gehaelter NSA (12M): 3.1% | UNIT=% | SERIES_ID=CIU1020000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Wages and salaries | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Sozialleistungen NSA (12M): 3.9% | UNIT=% | SERIES_ID=CIU1030000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Total benefits | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-20T10:18:06+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI-REVISIONEN: KEINE SEIT LETZTEM ABRUF
+Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6
+ISM Manufacturing PMI: 55.4 | Datenmonat=2026-11 | New Orders=56.9 | Production=54.8 | Employment=54.2 | Prices=70.2 | Supplier Deliveries=60.2 | Backlog of Orders=53.6 | Inventories=51.0 | Customers' Inventories=42.6 | New Export Orders=52.5 | Imports=55.4 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=https://www.ismworld.org/supply-management-news-and-reports/reports/ism-pmi-reports/pmi/november/ | QUELLENGRUPPE=OFFICIAL_ISM_HTML_VARIANT_1
+ISM Services PMI: 55.8 | Datenmonat=2026-11 | Business Activity=59.4 | New Orders=61.9 | New Export Orders=55.8 | Employment=48.9 | Prices=68.5 | Supplier Deliveries=55.8 | Backlog=55.8 | Inventories=58.9 | Inventory Sentiment=55.8 | Imports=55.8 | Exports=NICHT_APPLICABLE (kein eigener ISM Services Index) | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=https://tradingeconomics.com/united-states/non-manufacturing-pmi | QUELLENGRUPPE=TRADINGECONOMICS_PUBLIC
+S&P Global Services PMI: 51.7 | Datenmonat=2026-11 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public / S&P Global | DATENTYP=SP_GLOBAL_SERVICES | TIER=TIER3_CONTEXT
+
+3. KREDIT, FINANCIAL CONDITIONS & ANLEIHENMARKT
+SLOOS C&I Tightening: 1.7000 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US High Yield OAS: 3.8900 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US Investment Grade OAS: 1.0300 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Chicago Fed NFCI: -0.4330 | Datenstand=2026-12-11 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+BOND-MARKT
+US 2Y Treasury: 4.71 | Datenstand=2026-12-16 | STATUS=REAL
+US 5Y Treasury: 4.73 | Datenstand=2026-12-16 | STATUS=REAL
+US 10Y Treasury: 4.99 | Datenstand=2026-12-17 | STATUS=REAL
+US 30Y Treasury: 5.30 | Datenstand=2026-12-16 | STATUS=REAL
+Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL
+2Y-10Y Spread: 0.28 | STATUS=CALCULATED
+5Y-10Y Spread: 0.26 | STATUS=CALCULATED
+10Y-30Y Spread: 0.31 | STATUS=CALCULATED
+10Y Nominal-Real Differenz: 2.18 | STATUS=CALCULATED
+
+4. EXOGENE FAKTOREN, LIEFERKETTEN & FISKAL
+GSCPI: 1.0787 | Datenstand=2026-11-30 | STATUS=REAL | SOURCE=https://www.newyorkfed.org/medialibrary/research/interactives/gscpi/downloads/gscpi_data.xlsx
+Global Economic Policy Uncertainty: 308.1449 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US Federal Debt/GDP: 121.5258 | Datenstand=2026-07-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+MAKRO-EVENTS / WICHTIGE IMPULSE VORAUS
+ADP: ADP Weekly Employment Change: in 2 Tag(en) (2026-12-22) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+GDP: Final GDP Price Index q/q: in 3 Tag(en) (2026-12-23) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+GDP: Final GDP q/q: in 3 Tag(en) (2026-12-23) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+PCE: Core PCE Price Index m/m: in 3 Tag(en) (2026-12-23) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+JOBLESS_CLAIMS: Unemployment Claims: in 4 Tag(en) (2026-12-24) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+FOREXFACTORY-EVENTDISCOVERY: STATUS=LIVE | EVENTS=49
+MACRO_FOCUS=ADP | FOCUS_EVENT=ADP Weekly Employment Change | EVENT_STATUS=UPCOMING | PRIORITY=HIGH | FOCUS_DATE=2026-12-22 | FED_RELEVANCE=HIGH | WALL_STREET_RELEVANCE=HIGH | SOURCE=ForexFactory
+MACRO_FOCUS_REGEL: Deterministische Ereignispriorisierung; keine Richtungsentscheidung, kein Buy/Sell-Signal.
+IMPULSE-VORAUS-REGEL: Nur verifizierte Termine; ForexFactory ist Event-Discovery, nicht Datenwert-/Richtungsauthoritaet.
+GEOPOLITIK
+GDELT GKG/Bulk DISCOVERY: 9/9 Slices | nur Treffer mit Börsen-/Marktbezug | LATEST=2026-12-20T10:15:00+00:00
+GDELT DOC DISCOVERY-RANKING: Nahost=75, China/Taiwan=26, Russland/Ukraine=16, Handel/Sanktionen=10, Lieferketten/Schifffahrt=2 | DOC-TOP=3
+GDELT-DOC: HTTP 429 erkannt - DOC-Circuit-Breaker aktiviert; keine weiteren DOC-Anfragen im selben Lauf.
+GDELT-DOC-ARTIKELFALLBACK: Deutsche Welle RSS | STATUS=AKTIV
+Nahost: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT
+China/Taiwan: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT
+Russland/Ukraine: ARTIKEL_24H=1 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=Deutsche Welle RSS | GDELT-DOC-FALLBACK
+  - Holodomor: 102 Jahre alter Ukrainer erinnert an Hungersnot von 1933 | https://www.dw.com/de/holodomor-102-jahre-alter-ukrainer-erinnert-an-hungersnot-von-1933/a-80256766?maca=de-VAS_DE_NeuseelandNews-32453-html-copypaste | CONTENT_STATUS=FULL_TEXT
+    ARTICLE_TEXT=Mychajlo Rudenko ist 102 Jahre alt. Ohne seinen Stock kann er nicht mehr gut gehen. Trotzdem züchtet er noch immer Bienen. Er holt ein Drei-Liter-Glas Honig hervor und sagt: "Ich kann Sie doch nicht ohne ein Geschenk gehen lassen." Rudenko wurde am 7. Oktober 1924 im Dorf Nowa Oleksandriwka in der Region Poltawa im Osten der Ukraine geboren, dort hat er auch sein ganzes Leben verbracht. An seine Kindheit erinnert er sich voller Schmerz, denn sie fiel in eine der tragischsten Epochen der ukrainischen Geschichte - den Holodomor von 1932/33. Rudenko war damals acht Jahre alt. Er überlebte, verlor aber viele seiner Angehörigen. Staaten und internationale Organisationen aus über 30 Ländern, darunter auch Deutschland, haben diese Hungersnot - eine Folge der sowjetischen Wirtschaftspolitik unter Diktator Josef Stalin - als Genozid am ukrainischen Volk anerkannt. "Sogar die Bohnen holten sie aus dem Ofen!" Vor dem Holodomor besaß die Familie Rudenko einen eigenen Bauernhof. Sie hielt eine Kuh, ein Pferd, zwei Ochsen und einen Esel. Mychajlo Rudenko lebte mit seinen Eltern und seiner zwei Jahre jüngeren Schwester zusammen. Er sagt, damals habe es genug zu essen gegeben, und er selbst ging bereits zur Schule. Doch mit Beginn der sowjetischen Kollektivierung änderte sich alles. Viele Bauern wurden oft gegen ihren Willen zu landwirtschaftlichen Großbetrieben, sogenannten Kolchosen, zusammengeschlossen. Auch Rudenkos Vater wehrte sich dagegen. Es kam zu Durchsuchungen im Dorf, bei denen spezielle sowjetische Requirierungsbrigaden die Menschen ihrer Nahrungsmittel beraubten. "Sie zogen mit Spitzhacken umher und suchten nach Getreidevorräten. Sie nahmen alles mit, was sie fanden", erzählt Mychajlo Rudenko. Nur, wer in einer Kolchose arbeitete, wurde verpflegt. Aber die Rudenkos blieben wie viele andere Familien ohne jegliche Wintervorräte zurück. Eines Tages kamen die Brigaden nachts zu den Rudenkos nach Hause. Er erinnert sich, wie seine Mutter, im Versuch, wenigstens einige Sachen im Haus zu retten, den Kindern so viel Kleidung wie möglich anzog und sie auf den großen Lehmofen im Haus setzte. "Sie nahmen alles mit, sie holten sogar die Bohnen aus dem gusseisernen Topf im Ofen. Wir hatten nichts mehr zu essen!" "Ich bat meine Mutter um Essen, und sie weinte" Um sich vor dem Hunger zu retten, brachte die Mutter Mychajlo und seine Schwester zu ihren Eltern in das Dorf Krywa Ruda. Dort lebten ihre vier Brüder und ihre Schwester. Doch in diesem Dorf sei die Lage noch schlimmer gewesen, berichtet der 102-jährige Zeitzeuge. Rudenko erinnert sich, wie die Menschen immer mehr an Kraft verloren und nicht mehr arbeiten konnten. "Es gab Menschen, die nicht mehr laufen konnten … Und wenn man nicht mehr arbeiten kann, bekommt man auch nichts zu essen." Auch Rudenko selbst hatte ständig Hunger. "Mein Bauch tat weh, er schwoll an. Ich war hungrig, suchte und bat meine Mutter um etwas zu essen. Doch sie weinte: Es ist nichts da", erinnert er sich. Um zu überleben, so erzählt der Mann, aßen die Menschen alles, was sie finden konnten. "Wir haben irgendein Unkraut gegessen, rissen die Blätter ab. Gänsefuß haben wir gegessen. Nachtschatten, wie ich mich erinnere, auch", erinnert sich Mychajlo. Eine seiner schrecklichsten Kindheitserinnerungen ist, wie seine Familie versuchte, ihren Hunger mit Rote-Bete-Samen zu stillen. Er sagt, er wisse nicht mehr, ob sie die Samen zermahlt oder gekocht hätten, aber er erinnere sich noch genau an die Folgen dieser "Nahrung". "Ich ging zur Toilette bei der Scheune und konnte nicht. Ich hatte schwere Verstopfungen! Auf allen Vieren kroch ich in der Scheune herum und schrie, weil mein Bauch so geschwollen war und ich einfach nicht konnte!", sagt Rudenko mit Tränen in den Augen. "Fast die gesamte Familie starb an Hunger" Die Hungersnot raffte ganze Familien dahin. "Spezielle Karren fuhren durch das Dorf und sammelten die Toten ein," erinnert sich Mychajlo Rudenko: "Sie brachten sie irgendwohin und warfen sie in eine Grube." Einmal habe er Schreie gehört, als Menschen beigesetzt wurden. Und dann, erinnert er sich, habe einer der älteren Bewohner des Dorfes gesagt: "Keiner wird mehr lange schreien. Es wird im Dorf niemanden mehr geben, der schreien könnte. Es stirbt aus." Fast die gesamte Familie mütterlicherseits von Mychajlo Rudenko starb an Hunger, darunter seine vier Brüder Ilko, Saschko, Fedir und Wasyl. Auch seine beiden Großeltern und andere Familienmitglieder überlebten den Holodomor nicht. "Alle sind verhungert", sagt er weinend. "Mein Onkel hat mich vor dem Tod gerettet" Rudenko ist überzeugt, dass er, seine Schwester und seine Mutter nur dank seines Onkels, Hnat Jakymowytsch, überlebt haben, der in ihrem Heimatdorf lebte. Als er sah, wie erschöpft die Familie war, drängte er Mychajlos Mutter, mit den Kindern nach Nowa Oleksandriwka zurückzukehren. "Olena, bring die Kinder hierher, denn dort werden sie sterben", erinnert sich Mychajlo an die Worte seines Onkels. An den Rückweg erinnert sich Rudenko noch gut. Die Kinder waren so erschöpft, dass sie kaum laufen konnten. Ihre Mutter trug sie abwechselnd auf ihren Schultern. "Ich konnte nicht gehen. Ich habe geweint, weil mir die Beine weh taten." Jakymowytsch arbeitete als Stallknecht auf einer Kolchose. Mychajlo Rudenko weiß nicht mehr, was genau sein Onkel ihnen zu essen brachte, aber er ist sich sicher, dass er und seine Mutter ohne die Hilfe seines Onkels gestorben wären. "Schon damals wollte man die Ukraine vernichten" Ukrainischen Historikern zufolge starben beim Holodomor in der Ukraine in den 1930er Jahren fast vier Millionen Menschen. Die Hungersnot wurde 1932/33 von der sowjetischen Führung in der Ukraine künstlich herbeigeführt, um die ukrainischen Bauern in Kolchosen zu zwingen und gleichzeitig den nationalen Widerstand zu brechen. 2006 stufte das ukrainische Parlament den Holodomor als Genozid am ukrainischen Volk ein. Mychajlo Rudenko erinnert sich, später, als er in die Schule gekommen sei, habe man gesagt, Stalin sei dafür verantwortlich. Damals war es jedoch sehr gefährlich, sich offen gegen die sowjetische Regierung zu stellen. Seine Familie litt wenige Jahre nach dem Holodomor erneut unter dem Stalinismus. Mychajlo berichtet, dass sein Vater und sein Bruder eines Nachts im Jahr 1937 von der Geheimpolizei verhaftet worden seien. Das Haus wurde gründlich durchsucht. Sein Vater wurde später in Poltawa erschossen. Mychajlo zufolge wurde ihm zur Last gelegt, Verbindungen zu einer Gruppe gehabt zu haben, die die sowjetischen Behörden als "Bande" bezeichnet hätten. Zwar habe er sich nicht gegen die Machthaber aufgelehnt, aber an Treffen dieser "Bande" teilgenommen. Erst 1962 wurde sein Vater rehabilitiert. Mychajlos Mutter erlebte dies jedoch nicht mehr. Auf Rudenkos Tisch liegt eine Zeitung, die auf ihrer Titelseite über die aktuelle Hungersnot im russisch besetzten Oleschky in der Region Cherson berichtet. Er hat den Holodomor und die stalinistischen Repressionen überlebt und ist nun Zeuge einer weiteren Tragödie geworden - Russlands umfassendem Krieg gegen die Ukraine. Der Mann vergleicht das heutige Vorgehen der russischen Machthaber mit den Verbrechen des Stalin-Regimes, an das er sich aus seiner Kindheit erinnert. "Dieser Putin zerstört einfach alles. Schon damals wollte man die Ukraine vernichten. Und jetzt macht er gar keinen Hehl daraus, dass er das auch will", sagt Mychajlo. Als besonders schmerzlich empfindet er den russischen Beschuss ukrainischer Städte und die vielen Toten. Er findet, dass die Verantwortlichen für die Verbrechen gegen die Ukrainer zur Rechenschaft gezogen werden müssen: "Ich denke, es wird einen Gerichtsprozess geben! Es ist klar, dass es einen Prozess geben muss. Das weiß auch er - Putin." Adaption aus dem Ukrainischen: Markian Ostaptschuk
+Handel/Sanktionen: THEMEN_TREFFER_24H_SAMPLE=10 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=GDELT GKG/Bulk | SLICES=9 | ABDECKUNG=24H_SAMPLE | LATEST=2026-12-20T10:15:00+00:00
+Lieferketten/Schifffahrt: THEMEN_TREFFER_24H_SAMPLE=2 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=GDELT GKG/Bulk | SLICES=9 | ABDECKUNG=24H_SAMPLE | LATEST=2026-12-20T10:15:00+00:00
+BOERSENHAMMER / BIG NEWS 24H:
+  Holodomor: 102 Jahre alter Ukrainer erinnert an Hungersnot von 1933 | CLUSTER=Russland/Ukraine | RANKING=GDELT_HYBRIDREL | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=https://www.dw.com/de/holodomor-102-jahre-alter-ukrainer-erinnert-an-hungersnot-von-1933/a-80256766?maca=de-VAS_DE_NeuseelandNews-32453-html-copypaste
+GEOPOLITIK-DATENREGEL: GDELT wird zweistufig verarbeitet: GKG/Bulk ist die Börsen-/Markt-Discovery aus 9 ueber 24h verteilten Slices; DOC liefert nur fuer die Top-3 Markt-Themen konkrete Artikel. GKG/Bulk ist keine vollstaendige 24h-Abdeckung und keine vollstaendige Artikelanzahl. Python leitet daraus kein makrooekonomisches Richtungsurteil ab. Konkrete DOC-News duerfen Gemini qualitativ informieren; GDELT bleibt TIER-3 und kann das Makro-Gate nicht sperren.
+
+5. MARKT, FX, KRYPTO & ROHSTOFFE
+LME Nickel: 15040.50 | Datenstand=2026-12-18 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PARTIAL_GROUP_PLUS_FIELD_FALLBACK
+LME Blei: 1875.20 | Datenstand=2026-12-18 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PARTIAL_GROUP_PLUS_FIELD_FALLBACK
+LME Zinn: 41821.00 | Datenstand=2026-12-18 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PARTIAL_GROUP_PLUS_FIELD_FALLBACK
+LME Kobalt: 49155.00 | Datenstand=2026-12-18 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=MetalsMarket LME Cash Settlements | DATENTYP=LME_CASH_SETTLEMENT_PUBLIC | QUELLENWAHL=PREFERRED_FIELD_METALSMARKET_COBALT_CASH
+LME Kupfer: 11866.00 | Datenstand=2026-12-18 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=Westmetall Public | DATENTYP=LME_COPPER_CASH_SETTLEMENT | QUELLENWAHL=PREFERRED_FIELD_WESTMETALL_COPPER_CASH
+S&P 500: 7301.330078 | Datenstand=2026-12-18 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=+3.33% | 1M=-0.30% | 3M=-4.56% | 6M=-2.66% | 1J=+7.77% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=^GSPC
+Nasdaq Composite: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^IXIC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17
+Russell 2000: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^RUT | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-14,2026-12-15,2026-12-16,2026-12-17
+DAX: 25464.880859 | Datenstand=2026-12-18 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=+0.59% | 1M=-1.05% | 3M=+0.64% | 6M=+1.92% | 1J=+5.23% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=^GDAXI
+EuroStoxx 50: 6120.589844 | Datenstand=2026-12-18 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=+0.74% | 1M=-0.55% | 3M=-1.85% | 6M=-2.74% | 1J=+6.60% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=^STOXX50E
+Nikkei 225: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^N225 | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15
+VIX: 17.389999 | Datenstand=2026-12-18 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=-25.20% | 1M=-29.19% | 3M=+17.42% | 6M=+3.64% | 1J=+3.08% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=^VIX
+DXY: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=DX-Y.NYB | DATENTYP=REAL_MARKET
+EUR/USD: 1.073065 | Datenstand=2026-12-18 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=-0.56% | 1M=-2.39% | 3M=-6.50% | 6M=-6.35% | 1J=-8.62% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=EURUSD=X
+USD/JPY: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=JPY=X | DATENTYP=REAL_MARKET
+Bitcoin: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=BTC-USD | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-16,2026-12-17
+Ethereum: 1563.358154 | Datenstand=2026-12-19 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-19 | 5T=+13.01% | 1M=-10.93% | 3M=-40.85% | 6M=-9.45% | 1J=-47.50% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=ETH-USD
+WTI: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=CL=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Brent: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=BZ=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Erdgas: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=NG=F | DATENTYP=REAL_FUTURES
+Gold: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=GC=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17
+Silber: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=SI=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Platin: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=PL=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Palladium: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=PA=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Kupfer: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=HG=F | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-15,2026-12-16,2026-12-17,2026-12-18
+Aluminium: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=ALI=F | DATENTYP=REAL_FUTURES
+Zink: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=ZNC=F | DATENTYP=REAL_FUTURES
+Lithium: 55.650002 | Datenstand=2026-12-18 | STATUS=PROXY | DATENTYP=PROXY | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-18 | 5T=+2.41% | 1M=+0.14% | 3M=-21.06% | 6M=-32.26% | 1J=-12.80% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=LIT
+Eisenerz: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=TIO=F | DATENTYP=REAL_FUTURES
+Lithium TE: 91850.00 | Einheit=CNY/T | Datenstand=2026-12-18 | STATUS=REAL_CACHED | DATENTYP=TE_PUBLIC_LITHIUM | SOURCE=TradingEconomics Public Commodities | Beobachtungen=61 | CACHE=.macro_cache/lithium_te_cache.json
+
+6. DATENQUALITAETS-GATEKEEPER
+MAKRO-SZENARIO-GATE: FREIGEGEBEN
+DATENQUALITAET: EINGESCHRAENKT
+SEKUNDAERE DATENHINWEISE: DXY, Reales BIP-Wachstum
+LME-QUALITAET: HEALTHY
+KRITISCHE DATENLUECKEN: KEINE
+REGEL: Bei GESPERRT darf keine Base/Bull/Bear-Prognose mit Zahlen ausgegeben werden. Die Tagesauswertung darf die bestehende regelbasierte Analyse trotzdem weiter ausgeben.
+CACHE-REGEL: REAL_CACHED darf nur verwendet werden, wenn der gespeicherte Originalwert innerhalb seiner definierten Datenaltersgrenze liegt. Es werden keine Werte fortgeschrieben oder geschaetzt.
+ECI-CACHE-REGEL: REAL_CACHED nur bei letzter laut BLS-Releasekalender veroeffentlichter Quartalsperiode und revisionsaktuellem Snapshot; Original-Abrufzeitpunkt bleibt erhalten. Keine Monatsinterpolation, Schaetzung oder Fortschreibung.
+
+8. GEMINI-MAKRO-INTERPRETATION
+INTERPRETATION: DURCH GEMINI
+PYTHON-ROLLE: Rohdaten, objektive Berechnungen und Datenqualitaets-Gate; keine makrooekonomische Szenario- oder Marktumfeldinterpretation.
+MAKRO-GATE: autoritativ; FREIGEGEBEN erlaubt die Interpretation durch Gemini, GESPERRT begrenzt die Zukunftsaussagen gemaess Master-Anweisung.
+GEMINI-AUFTRAG: Divergenzen und Zusammenhaenge aus dem gesamten Makro-Datenpaket erkennen, interpretieren und daraus Makro-Szenario, Marktumfeld, Sektorwirkung und Zukunftsperspektive ableiten.
+
+9. INTERPRETATIONSREGELN FUER GEMINI
+Die Makro-Interpretation erfolgt vollstaendig durch Gemini auf Basis des gesamten Datenpakets. Keine Python-Schwellen oder vorgefertigten Makro-Urteile uebernehmen.
+Horizonte: 1-4 Wochen | 1-3 Monate | 3-6 Monate | >6 Monate.
+Das MAKRO-SZENARIO-GATE ist die einzige autoritative Python-Entscheidung fuer die Freigabe von Punkt 2; Gemini darf das Gate nicht neu bewerten oder wegen TIER-2-/TIER-3-Luecken ueberschreiben.
+Wenn das MAKRO-SZENARIO-GATE GESPERRT ist: KEINE geschaetzten Makro-Prognosewerte und KEINE kuenstliche Szenario-Sicherheit. Konkrete TIER-1-Datenluecken benennen und Zukunftsaussagen entsprechend begrenzen.

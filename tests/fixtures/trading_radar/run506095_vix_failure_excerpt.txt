@@ -1,0 +1,47 @@
+1. Gesamtmarkt und Marktregime
+
+EXECUTIVE ENTSCHEIDUNG
+Setup-Status: 0 bestätigte Setups (technische Prüfkandidaten und Watchlist sind keine bestätigten Trades; Details in Abschnitt 5).
+Haupthese: Anhaltend robuste Energiepreise, hohe Industriemetallnotierungen und ein expansiver ISM Manufacturing PMI (55.4, Quelle: ISM, Datenstand: Dezember 2026) stützen physische Infrastruktur, Grundstoffe und Qualitätswerte in einem restriktiven Zinsumfeld mit erhöhten Nominal- und Realzinsen (10Y TIPS bei 2.81 %, Quelle: FRED DFII10, Datenstand: 2026-12-16).
+Zeithorizont: Mittel- bis langfristig
+Konfidenz: mittel
+
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7301.33 Punkte (Vorher: 6984.58 → Nachher: 7301.33).
+2. [GEÄNDERT] S&P 500 Index (^GSPC) 1M-Performance -0.30% (Vorher: -5.97% → Nachher: -0.30%).
+3. [GEÄNDERT] Realzins 10Y TIPS 2.81 % (Vorher: 2.80 % → Nachher: 2.81 %).
+4. [UNVERÄNDERT] ISM Manufacturing PMI 55.4
+
+ENTFALLEN AUS DER DELTA-LISTE:
+- Kern-CPI 340.7320
+
+Stärkste Belege: ISM Manufacturing PMI bei 55.4 (Quelle: ISM, Datenstand: Dezember 2026), stabiler Realzins (10Y TIPS) von 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16) sowie solide Fundamentaldaten und Sektor-Relative-Stärke bei Grundstoff-, Industrie- und Gesundheitswerten wie Nucor Corporation (NUE), AbbVie Inc. (ABBV), American Tower Corporation (AMT) und Crown Castle Inc. (CCI).
+Makrophasen-Gate: GESPERRT
+Wichtigste Gegenbelege: Fortgesetzte Schwäche bei Edelmetall-Futures unter ihren gleitenden Durchschnitten (Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68, Quelle: Yahoo Finance, Datenstichtag: 2026-12-11) sowie positive 3M-Relative-Stärke im Energie-ETF (XLE) bei +1.90% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16).
+Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.29 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-18); M2-Geldmenge: 23532.8000 Mrd. USD (Quelle: Federal Reserve, Datenstichtag: 2026-12-11); Chicago Fed NFCI: -0.4070 (Quelle: Chicago Fed, Datenstichtag: 2026-12-11); Cboe Volatility Index (^VIX): 23.77 (Quelle: Yahoo Finance (Cboe Global Markets, Inc. (CBOE) Volatility Index (Cboe Global Markets, Inc. (CBOE) Volatility Index (^VIX))), Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+
+**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**
+- Datenstand UTC: 2026-12-20T11:01:12+00:00
+- Index S&P 500 (S&P 500 Index (^GSPC)): letzter Schluss 7301.33; 1M -0.30%; 3M -5.97%.
+- Index Nasdaq Composite (NASDAQ Composite Index (^IXIC)): letzter Schluss 24888.18; 1M +1.88%; 3M -8.24%.
+- Index Russell 2000 (Russell 2000 Index (^RUT)): letzter Schluss 2687.17; 1M -1.00%; 3M -6.54%.
+- Volatilität VIX: 17.39 | Quelle: Yahoo Finance (^VIX); Abrufzeit: 2026-12-20T11:01:12+00:00; Datenstichtag: 2026-12-18; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Abrufzeit: 2026-12-20T11:01:12+00:00; Datenstichtag: 2026-12-18; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-20T11:01:12+00:00; Datenstichtag: 2026-12-18; Einheit: %; Verzögerung: Tages-Schlusskurs; keine Intraday-Aktualität im gelieferten Snapshot.
+- Anleihe-ETF TLT 1M: +0.96% | Datenstichtag: 2026-12-18.
+- Marktbreite Sektor-ETFs über eigenem SMA50: 3/11 gültige ETFs (27.3%); Coverage 11/11; 5S aktuell 3/11 (27.3%) vs. Referenz 3/11 (27.3%); Δ +0/11 (+0.0 Prozentpunkte; Kohorte 11/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS) 2026-12-11); 10S aktuell 3/11 (27.3%) vs. Referenz 9/11 (81.8%); Δ -6/11 (-54.5 Prozentpunkte; Kohorte 11/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS) 2026-12-04); SMA50: 3/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS).
+- Marktbreite-Proxy: 3/11 gültige Sektor-ETFs über eigenem SMA50; Coverage 11/11.
+- S&P-500-Trendstruktur (Stichtag 2026-12-18): 5S +3.33%, 10S +0.06%.
+- S&P-500-/SMA50-Marktbreitenvergleich (deskriptiv, kein Signal; gegenläufig nur in einem der geprüften Horizonte (5 oder 10 Sitzungen)): 5S: S&P +3.33%, Marktbreite +0/11 (+0.0 Prozentpunkte), nicht gegenläufig; 10S: S&P +0.06%, Marktbreite -6/11 (-54.5 Prozentpunkte), gegenläufig.
+- Quelle: Yahoo Finance (Adj Close für SPY-RS und Marktbreite; übrige Kursfelder gemäß Datenreihe).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+
+2. Relative Stärke und Kapitalrotation
+Abschnittsgrenze für den historischen Replay-Test.
+
+### Audit: Berichtskonsistenz
+- Berichtskonsistenz: undatierter/gleichdatiger VIX in der Executive Summary weicht vom Live-Snapshot ab (23.77 statt 17.39).
+TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL
