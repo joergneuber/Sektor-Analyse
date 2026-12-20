@@ -2687,3 +2687,91 @@ Keine.
 Keine.
 """
     assert gate.validate_executive_market_metric_consistency(text) == []
+
+
+def _five_part_snapshot_report(portfolio_line: str, breadth_line: str) -> str:
+    return f"""1. Gesamtmarkt und Marktregime
+Indizes/Marktbreite: {breadth_line}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-16
+- Marktbreite Sektor-ETFs: SMA50: 3/11 von 11 ETFs | gemeinsamer abgeschlossener Datenstichtag 2026-12-16
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Gemeinsamer Datenstichtag: 2026-12-16
+3. Thesen, Szenarien und Vorschau
+Keine.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+{portfolio_line}
+"""
+
+
+def test_five_part_gate_rejects_stale_undated_portfolio_dxy_and_wrong_breadth_percentage():
+    report = _five_part_snapshot_report(
+        "Erhöhte Realzinsen (10Y TIPS bei 2.81 %, Quelle: FRED DFII10, Datenstand: 2026-12-16) "
+        "und ein starker US-Dollar (DXY bei 106.62) belasten die Positionen.",
+        "Marktbreite 3/11 gültige ETFs (18.2%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("Dollar-Proxy in portfolio_auswirkung" in item and "106.62" in item for item in findings), findings
+    assert any("Marktbreitenquote" in item and "27.3" in item for item in findings), findings
+
+
+def test_five_part_gate_accepts_snapshot_consistent_portfolio_dxy_and_breadth_percentage():
+    report = _five_part_snapshot_report(
+        "Starker US-Dollar (DXY bei 106.29) belastet die Positionen.",
+        "Marktbreite 3/11 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings
+
+
+def test_five_part_gate_does_not_bind_an_unrelated_percentage_to_market_breadth():
+    report = _five_part_snapshot_report(
+        "DXY bei 106.29.",
+        "Marktbreite 3/11 gültige ETFs; Relative Stärke (18.2%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings
+
+
+def test_five_part_gate_uses_half_up_rounding_for_market_breadth_percentage():
+    report = _five_part_snapshot_report(
+        "DXY bei 106.29.",
+        "Marktbreite 1/16 gültige ETFs (6.3%).",
+    ).replace(
+        "SMA50: 3/11 von 11 ETFs",
+        "SMA50: 1/16 von 16 ETFs",
+        1,
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings
+
+
+def test_five_part_gate_rejects_zero_denominator_market_breadth_without_crashing():
+    report = _five_part_snapshot_report(
+        "DXY bei 106.29.",
+        "Marktbreite 3/0 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("SMA50-Marktbreite" in item for item in findings), findings
+    assert any("nicht berechenbar (Nenner ist 0)" in item for item in findings), findings
+
+
+def test_five_part_gate_rejects_dated_but_not_historically_labelled_stale_portfolio_dxy():
+    report = _five_part_snapshot_report(
+        "Starker US-Dollar (DXY bei 106.62, Quelle: Yahoo Finance, Datenstichtag: 2026-12-10) belastet die Positionen.",
+        "Marktbreite 3/11 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("DXY-Datenstichtag" in item and "2026-12-10" in item for item in findings), findings
+
+
+def test_five_part_gate_preserves_explicitly_dated_historical_portfolio_dxy():
+    report = _five_part_snapshot_report(
+        "Historischer Vergleich: DXY bei 106.62 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-10).",
+        "Marktbreite 3/11 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings

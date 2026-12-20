@@ -307,13 +307,14 @@ def test_register_change_lists_reflect_new_update_unchanged_and_archive_transiti
     assert third["new_theses"] == []
     assert third["archived_theses"] == []
     assert third["updated_theses"] == ["macro-usd-002"]
-    assert third["unchanged_theses"] == ["macro-usd-001"]
+    assert third["unchanged_theses"] == []
+    assert third["inactive_unchanged_theses"] == ["macro-usd-001"]
     assert third["inactive_count"] == 1
     categories = [
         set(third[key])
         for key in ("new_theses", "updated_theses", "unchanged_theses", "archived_theses")
     ]
-    assert set.union(*categories) == {"macro-usd-001", "macro-usd-002"}
+    assert set.union(*categories) == {"macro-usd-002"}
     assert all(not categories[i].intersection(categories[j])
                for i in range(len(categories)) for j in range(i + 1, len(categories)))
 
@@ -642,6 +643,8 @@ def test_legacy_omission_archives_are_migrated_without_fabricating_terminal_stat
     migrated = next(item for item in saved["theses"] if item["thesis_id"] == "legacy-omitted-001")
 
     assert result["updated"] is True
+    assert result["updated_theses"] == []
+    assert result["inactive_updated_theses"] == ["legacy-omitted-001"]
     assert migrated["active"] is False
     assert migrated["status"] == "ARCHIVIERT"
     assert migrated["historical_status"] == "BESTÄTIGT"  # original status remains auditable
@@ -1020,3 +1023,35 @@ def test_register_comparison_rejects_missing_active_thesis():
     result = compare_thesis_registers({"theses": [active]}, {"theses": []})
     assert result["removed"] == [active["thesis_id"]]
     assert any("muss unter derselben thesis_id fortgeführt werden" in error for error in result["errors"]), result
+
+
+def test_inactive_historical_records_are_not_counted_as_current_unchanged_theses(tmp_path):
+    import copy
+
+    path = tmp_path / "register.json"
+    baseline = payload()
+    for index in range(36):
+        item = copy.deepcopy(baseline["theses"][0])
+        item["thesis_id"] = f"historical-{index:02d}"
+        item["thesis"] = f"Historische These {index:02d}"
+        baseline["theses"].append(item)
+
+    first = update_register(report(baseline), str(path))
+    assert first["active_count"] == 37
+
+    archived_payload = copy.deepcopy(baseline)
+    for item in archived_payload["theses"][1:]:
+        item["status"] = "INVALIDIERT"
+        item["replaced_by"] = None
+    second = update_register(report(archived_payload), str(path))
+    assert second["archived_theses"] == [f"historical-{index:02d}" for index in range(36)]
+    assert second["inactive_count"] == 36
+
+    final = update_register(report(payload()), str(path))
+    assert final["unchanged_theses"] == ["macro-usd-001"]
+    assert final["inactive_unchanged_theses"] == [f"historical-{index:02d}" for index in range(36)]
+    assert final["active_count"] == 1
+    assert final["inactive_count"] == 36
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert len(saved["theses"]) == 37
+    assert sum(item["active"] is False for item in saved["theses"]) == 36

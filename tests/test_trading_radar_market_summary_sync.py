@@ -164,7 +164,21 @@ def test_pipeline_runs_summary_sync_after_live_snapshot_without_legacy_scenario_
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     ]
     names = [name for name, _ in calls]
-    assert names.count("_trading_radar_tips_real_yield_provenienz_synchronisieren") >= 2
+    assert names.count("_trading_radar_tips_real_yield_provenienz_synchronisieren") >= 3
+    render_line = min(
+        line for name, line in calls
+        if name == "_render_trading_radar_five_part_report"
+    )
+    assert any(
+        line > render_line
+        for name, line in calls
+        if name == "_trading_radar_tips_real_yield_provenienz_synchronisieren"
+    ), "DFII10-Provenienz muss nach dem letzten öffentlichen Renderer erneut geprüft werden"
+    assert any(
+        line > render_line
+        for name, line in calls
+        if name == "_trading_radar_validate_tips_real_yield_against_macro_source"
+    ), "TIPS-Validator muss den final gerenderten Bericht prüfen"
     first_treasury = min(line for name, line in calls if name == "_trading_radar_treasury_provenienz_ergänzen")
     first_tips = min(line for name, line in calls if name == "_trading_radar_tips_real_yield_provenienz_synchronisieren")
     first_unprovenanced = min(line for name, line in calls if name == "_trading_radar_unprovenanzierte_thesen_treasury_werte_sperren")
@@ -314,6 +328,7 @@ def test_sector_rs_rank_labels_are_relative_not_absolute_winners_or_losers():
 
 def test_tips_provenance_sync_uses_dfii10_and_preserves_predecessor_history():
     sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
+    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
     report = (
         "1. Trading-Radar\n"
         "Datenstand UTC: 2026-12-15T18:57:00+00:00\n"
@@ -323,18 +338,51 @@ def test_tips_provenance_sync_uses_dfii10_and_preserves_predecessor_history():
         "Haupthese: Restriktives Umfeld (10Y TIPS bei 2.80 %, Quelle: US Treasury, Datenstand: 2026-10-21).\n"
         "MAKROPHASE\nStützende Evidenz: Realzins 10Y TIPS bei 2.80 % (Quelle: US Treasury, Datenstand: 2026-10-21).\n"
     )
-    macro = (
-        "Realzins 10Y TIPS: 2.85 | Datenstand=2026-12-10 | STATUS=REAL | "
+    matching_macro = (
+        "Realzins 10Y TIPS: 2.80 | Datenstand=2026-12-10 | STATUS=REAL | "
         "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
     )
-    updated = sync_tips(report, macro)
+    updated = sync_tips(report, matching_macro)
     assert "Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)" in updated
-    assert updated.count("Realzins 10Y TIPS bei 2.85 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)") == 2
-    assert "10Y TIPS bei 2.85 %, Quelle: FRED DFII10, Datenstand: 2026-12-10" in updated
+    assert updated.count("Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)") == 2
+    assert "10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)" in updated
     assert "Quelle: US Treasury, Datenstand: 2026-10-21" not in updated.replace(
         "Vorher: Realzins 10Y TIPS bei 2.70 % (Quelle: FRED DFII10, Datenstand: 2026-10-21)", ""
     )
-    assert sync_tips(updated, macro) == updated
+    assert validate_tips(updated, matching_macro) == []
+    assert sync_tips(updated, matching_macro) == updated
+
+    conflicting_macro = matching_macro.replace("2.80 |", "2.85 |")
+    conflicting = sync_tips(report, conflicting_macro)
+    assert "10Y TIPS bei 2.80 %" in conflicting
+    assert "Realzins 10Y TIPS bei 2.80 %" in conflicting
+    assert any("weicht von der aktuellen" in item for item in validate_tips(conflicting, conflicting_macro))
+
+
+def test_tips_sync_collapses_nested_duplicate_citations_without_changing_the_value():
+    sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
+    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
+    report = (
+        "1. Trading-Radar\n"
+        "Datenstand UTC: 2026-12-18T18:00:00+00:00\n"
+        "MAKROPHASE\n"
+        "Stützende Evidenz: Realzins 10Y TIPS bei 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)"
+        "(Quelle: FRED FRED Yahoo Finance, FRED (DFII10), Datenstand: 2026-12-16)"
+        "(Quelle: FRED Yahoo Finance, FRED (DFII10), Datenstand: 2026-12-16).\n"
+        "Zinsen / Dollar: Realzins bei 2.81 % "
+        "(Quelle: FRED Yahoo Finance, FRED (DFII10), Datenstand: 2026-12-16).\n"
+    )
+    macro = (
+        "Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
+    )
+    updated = sync_tips(report, macro)
+    assert "Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16)." in updated
+    assert updated.count("Quelle: FRED DFII10, Datenstand: 2026-12-16") == 2
+    assert "Realzins bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16)" in updated
+    assert "FRED Yahoo Finance" not in updated
+    assert validate_tips(updated, macro) == []
 
 
 def test_tips_phase_evidence_is_checked_against_exact_current_macro_observation():

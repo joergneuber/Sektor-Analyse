@@ -4514,3 +4514,24 @@ def test_live_snapshot_retries_tnx_with_scalar_yahoo_request_when_list_shape_omi
     assert "- US-10J-Rendite (^TNX): 4.98%" in result
     assert "Datenstichtag: 2026-12-18" in result
     assert not any("TNX" in item for item in findings)
+
+
+def test_macro_phase_gate_binds_generic_realzins_to_fred_dfii10_provenance():
+    from trading_radar_neuauswertung import validate_macro_phase_block
+
+    report = (
+        "Datenstand UTC: 2026-12-18T18:00:00+00:00\n"
+        + _phase9_macro_block_text().replace(
+            "Stützende Evidenz: S&P 500 und Marktbreite am gemeinsamen Datenstichtag.",
+            "Stützende Evidenz: Realzins bei 2.81 % "
+            "(Quelle: FRED DFII10, Datenstand: 2026-12-16).",
+        )
+    )
+    assert validate_macro_phase_block(report) == []
+
+    malformed = report.replace(
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)",
+        "(Quelle: FRED Yahoo Finance, FRED (DFII10), Datenstand: 2026-12-16)",
+    )
+    findings = validate_macro_phase_block(malformed)
+    assert any("numerischer TIPS-Beleg in 'Stützende Evidenz'" in item for item in findings), findings
