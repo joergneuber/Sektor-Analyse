@@ -8,7 +8,10 @@ permissions:
   actions: read
 
 jobs:
-  regression-tests:
+  # Prüft ausschließlich, ob der aktuelle Code den fest gepinnten historischen
+  # Fehlerbericht repariert und danach alle Code-/Report-Regressionen besteht.
+  historical-replay-regression:
+    name: Historischer Replay und Code-Regression
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -35,9 +38,8 @@ jobs:
       - name: Syntax aller Python-Dateien prüfen
         run: python -m compileall -q .
 
-      # Fest gepinnter historischer Fehlbericht. Der Replay darf nicht auf den
-      # jeweils neuesten Hauptlauf ausweichen, da genau der alte Fehlerfall
-      # reproduzierbar gegen den aktuellen Code geprüft werden soll.
+      # Fest gepinnter historischer Fehlbericht. Kein Fallback auf den neuesten
+      # Hauptlauf: genau der damalige Fehlerfall wird gegen aktuellen Code geprüft.
       - name: "Historischen Originalbericht #506095 herunterladen"
         uses: actions/download-artifact@v4
         with:
@@ -89,7 +91,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Regressionsergebnis verbindlich bewerten
+      - name: Code-Regression verbindlich bewerten
         if: ${{ always() }}
         env:
           REPLAY_OUTCOME: ${{ steps.historical-replay.outcome }}
@@ -97,8 +99,85 @@ jobs:
           PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
         run: |
           set -euo pipefail
-          echo "REGRESSION_FINAL | historical_replay=$REPLAY_OUTCOME | bitcoin_metals=$BITCOIN_OUTCOME | pytest=$PYTEST_OUTCOME"
+          echo "CODE_REGRESSION | historical_replay=$REPLAY_OUTCOME | bitcoin_metals=$BITCOIN_OUTCOME | pytest=$PYTEST_OUTCOME"
           [ "$REPLAY_OUTCOME" = "success" ] || { echo "::error::Historischer Bericht erreicht mit aktuellem Code keinen FINAL_CANDIDATE-Status."; exit 1; }
           [ "$BITCOIN_OUTCOME" = "success" ] || { echo "::error::Bitcoin-/Edelmetall-Test fehlgeschlagen."; exit 1; }
           [ "$PYTEST_OUTCOME" = "success" ] || { echo "::error::Pytest-Regression fehlgeschlagen."; exit 1; }
-          echo "REGRESSION_FINAL=PASS | Berichtstext- und Makro-Gates bestanden; Anlagen-Evidenz historisch COMPLETE (Metadatenprüfung)."
+          echo "CODE_REGRESSION=PASS | Historischer Bericht wurde durch aktuelle Reparaturen und unveränderte Report-Gates geprüft."
+
+  # Separates Release-Gate für den aktuellen Hauptlauf. Ein NICHT_FINAL-Bericht
+  # blockiert die Produktionsfreigabe, färbt aber nicht den Code-Replay-Job rot.
+  latest-production-report-gate:
+    name: Aktueller Produktionsbericht – separates Release-Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Python einrichten
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Audit-Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pandas==3.0.6 numpy==2.4.6 requests scipy alpaca-py==0.45.0 exchange-calendars==4.13.2 lxml pyyaml openpyxl
+
+      - name: Letzten Hauptlauf statusunabhängig ermitteln
+        id: latest-main-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/trading_radar_latest_main_run.py
+
+      - name: Bericht des letzten Hauptlaufs unverändert herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.latest-main-run.outputs.artifact_name }}
+          run-id: ${{ steps.latest-main-run.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: latest-main-report
+
+      - name: Berichtdatei und SHA-256 verifizieren
+        id: report-file
+        run: |
+          set -euo pipefail
+          mapfile -t reports < <(find latest-main-report -type f -name '*.txt' -print)
+          if [ "${#reports[@]}" -ne 1 ]; then
+            echo "::error::Erwartet wurde genau eine TXT-Berichtsdatei; gefunden: ${#reports[@]}"
+            exit 1
+          fi
+          report="${reports[0]}"
+          report_sha="$(sha256sum "$report" | awk '{print $1}')"
+          echo "report_path=$report" >> "$GITHUB_OUTPUT"
+          echo "report_sha256=$report_sha" >> "$GITHUB_OUTPUT"
+          echo "LATEST_MAIN_REPORT | run_id=${{ steps.latest-main-run.outputs.run_id }} | commit=${{ steps.latest-main-run.outputs.run_commit }} | status=${{ steps.latest-main-run.outputs.run_status }} | conclusion=${{ steps.latest-main-run.outputs.run_conclusion }} | artifact_id=${{ steps.latest-main-run.outputs.artifact_id }} | artifact_digest=${{ steps.latest-main-run.outputs.artifact_digest }} | file_sha256=$report_sha"
+
+      - name: Dynamischen Hauptlauf-Bericht mit aktuellen Gates prüfen
+        id: dynamic-report-audit
+        continue-on-error: true
+        run: python scripts/audit_trading_radar_report_artifact.py "${{ steps.report-file.outputs.report_path }}"
+
+      - name: Produktionsbericht als separates Release-Gate bewerten
+        if: ${{ always() }}
+        env:
+          SELECT_OUTCOME: ${{ steps.latest-main-run.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.report-file.outcome }}
+          AUDIT_OUTCOME: ${{ steps.dynamic-report-audit.outcome }}
+          REPORT_STATUS: ${{ steps.dynamic-report-audit.outputs.report_status || 'UNKNOWN' }}
+          REPORT_FINDINGS: ${{ steps.dynamic-report-audit.outputs.finding_count || '-1' }}
+          AUDIT_TECHNICAL_ERRORS: ${{ steps.dynamic-report-audit.outputs.technical_error_count || '-1' }}
+        run: |
+          set -euo pipefail
+          echo "PRODUCTION_REPORT_GATE | latest_run_selection=$SELECT_OUTCOME | report_download=$DOWNLOAD_OUTCOME | dynamic_report_audit=$AUDIT_OUTCOME | report_status=$REPORT_STATUS | report_findings=$REPORT_FINDINGS | audit_technical_errors=$AUDIT_TECHNICAL_ERRORS"
+          [ "$SELECT_OUTCOME" = "success" ] || { echo "::error::Letzter Hauptlauf konnte nicht ermittelt werden."; exit 1; }
+          [ "$DOWNLOAD_OUTCOME" = "success" ] || { echo "::error::Bericht des letzten Hauptlaufs fehlt oder konnte nicht geladen werden."; exit 1; }
+          [ "$AUDIT_OUTCOME" = "success" ] || { echo "::error::Dynamische Prüfung des letzten Hauptlauf-Berichts war technisch nicht ausführbar."; exit 1; }
+          [ "$AUDIT_TECHNICAL_ERRORS" = "0" ] || { echo "::error::Mindestens ein Report-Validator konnte nicht vollständig ausgeführt werden."; exit 1; }
+          [ "$REPORT_STATUS" = "FINAL" ] || { echo "::error::Letzter Hauptlauf ist fachlich NICHT_FINAL; die gefundenen Befunde bleiben release-blockierend."; exit 1; }
+          [ "$REPORT_FINDINGS" = "0" ] || { echo "::error::Der letzte Hauptlauf enthält fachliche Report-Findings; keine Freigabe."; exit 1; }
+          echo "PRODUCTION_REPORT_GATE=PASS | aktueller Hauptlauf ist fachlich FINAL und ohne Findings."
