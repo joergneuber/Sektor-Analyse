@@ -31,6 +31,21 @@ jobs:
       - name: Code auschecken
         uses: actions/checkout@v5
 
+      # Der separate Regression-only-Workflow ist die Freigabeschranke.
+      # Der Hauptlauf darf nur starten, wenn genau derselbe Commit dort gruen ist.
+      - name: Trading-Radar Regression-Freigabe fuer diesen Commit pruefen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          workflow_runs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/trading-radar-run1438-regression.yml/runs?head_sha=${GITHUB_SHA}&per_page=100")"
+          successful_runs="$(printf '%s' "$workflow_runs" | jq --arg sha "$GITHUB_SHA" '[.[] | .workflow_runs[]? | select(.head_sha == $sha and .head_branch == env.GITHUB_REF_NAME and .status == "completed" and .conclusion == "success")] | length')"
+          if [ "$successful_runs" -lt 1 ]; then
+            echo "::error::Keine erfolgreiche Trading-Radar-Regression fuer Commit ${GITHUB_SHA}; Hauptlauf bleibt gesperrt."
+            exit 1
+          fi
+          echo "Trading-Radar Regression-Freigabe PASS | commit=${GITHUB_SHA} | successful_runs=${successful_runs}"
+
       # Das Thesenregister ist Lauf-zu-Lauf-State. Ein fehlender Cache ist
       # ausdrücklich kein leerer/abgeglichener Vorzustand; der erste Lauf
       # erzeugt nur einen Baseline-Snapshot und bleibt bis zum Folgelauf NICHT_FINAL.
@@ -1340,7 +1355,7 @@ jobs:
           fi
           echo "TRADING_RADAR_FACHLICH_FINAL=$report_status" >> "$GITHUB_OUTPUT"
           echo "TRADING_RADAR_REPORT_MAIL_ELIGIBLE=true" >> "$GITHUB_OUTPUT"
-          echo "REPORT_CHECK=PASS | frischer Bericht, acht Abschnitte und eindeutiger Status=$report_status"
+          echo "REPORT_CHECK=PASS | frischer Bericht, fünf Hauptabschnitte und eindeutiger Status=$report_status"
 
       # Das Gate-Ergebnis wird erst nach dem Report-Check in den End-Snapshot
       # geschrieben. NICHT_FINAL ist ein wahrheitsgemäßer Audit-Ausgang und

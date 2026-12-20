@@ -1,0 +1,96 @@
+name: Trading-Radar Run-1438 Regression (nur Tests)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - Trading_Radar_Alleinauswertung.py
+      - trading_radar_neuauswertung.py
+      - trading_radar_report_gate.py
+      - trading_radar_thesen.py
+      - trading_radar_market_first.py
+      - trading_radar_five_part.py
+      - trading_radar_szenarien.py
+      - run_trading_radar_report_gate_regression_shard.py
+      - .github/workflows/main.yml
+      - .github/workflows/trading-radar-run1438-regression.yml
+      - tests/test_trading_radar_thesen.py
+      - tests/test_trading_radar_market_summary_sync.py
+      - tests/test_trading_radar_report_gate.py
+      - tests/test_trading_radar_market_first.py
+      - tests/test_trading_radar_market_first_prompt.py
+      - tests/test_trading_radar_production_market_first_integration.py
+      - tests/test_trading_radar_report_consistency.py
+      - tests/test_trading_radar_live_snapshot_delta_repair.py
+      - tests/test_trading_radar_five_part.py
+      - tests/test_trading_radar_m01_m09_fixes.py
+      - tests/test_trading_radar_run1438_post_render_integration.py
+
+permissions:
+  contents: read
+
+jobs:
+  regression-only:
+    name: Trading-Radar Fachregression (ohne Hauptlauf)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: .
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Python einrichten
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Testabhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install alpaca-py==0.45.0 "pandas<3.1" exchange-calendars google-auth-oauthlib google-api-python-client google-auth-httplib2 groq yfinance scipy scikit-learn google-genai requests lxml xlrd cme-fedwatch openpyxl pyyaml pytest
+
+      - name: Thesen-, TIPS- und Post-Renderer-Regression (Pflicht)
+        run: >-
+          pytest -q -W error
+          tests/test_trading_radar_thesen.py
+          tests/test_trading_radar_market_summary_sync.py
+          tests/test_trading_radar_run1438_post_render_integration.py
+
+      - name: Report-Gate Regression 1/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 0
+      - name: Report-Gate Regression 2/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 1
+      - name: Report-Gate Regression 3/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 2
+      - name: Report-Gate Regression 4/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 3
+      - name: Report-Gate Regression 5/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 4
+      - name: Report-Gate Regression 6/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 5
+      - name: Report-Gate Regression 7/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 6
+      - name: Report-Gate Regression 8/8 (Pflicht)
+        run: python run_trading_radar_report_gate_regression_shard.py 7
+
+      - name: Market-First-Regression (Pflicht)
+        run: >-
+          pytest -q -W error
+          tests/test_trading_radar_market_first.py
+          tests/test_trading_radar_market_first_prompt.py
+          tests/test_trading_radar_production_market_first_integration.py
+
+      - name: Report-Konsistenz-Regression (Pflicht)
+        run: pytest -q -W error tests/test_trading_radar_report_consistency.py
+
+      - name: Live-Snapshot- und Five-Part-Regression (Pflicht)
+        run: >-
+          pytest -q -W error
+          tests/test_trading_radar_live_snapshot_delta_repair.py
+          tests/test_trading_radar_five_part.py
+
+      - name: TIPS-/Realzins-Provenienz-Regression (Pflicht)
+        run: pytest -q -W error tests/test_trading_radar_m01_m09_fixes.py -k "tips or real_yield or provenance"
