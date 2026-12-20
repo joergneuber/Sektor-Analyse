@@ -499,3 +499,83 @@ def test_changed_dxy_delta_updates_current_and_after_but_preserves_historical_be
     assert "notiert bei 106.29" in dxy_delta
     assert "Vorher: 105.90" in dxy_delta
     assert "Nachher: 106.29" in dxy_delta
+
+
+def test_run1436_historical_report_replay_fixes_known_errors_without_loosening_gates():
+    """Replay a sanitized excerpt of the real non-final Run #1436 report.
+
+    This is a fixed historical regression fixture: a later code change must
+    continue to repair the stale DXY claims and damaged public tokens while
+    keeping an ambiguous macro phase blocked.
+    """
+    from trading_radar_five_part import normalize_public_report_tokens
+    from trading_radar_report_gate import (
+        _validate_five_part_live_market_delta_consistency,
+        _validate_five_part_macro_gate_coherence,
+    )
+
+    fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "trading_radar"
+        / "run1436_known_failure_excerpt.txt"
+    )
+    original = fixture.read_text(encoding="utf-8")
+    assert "stieg auf 106.62" in original
+    assert "DXY 106.62" in original
+    assert "Reliance, Inc. (RS)" in original
+    assert "Name nicht aufgelöst (TRADING_RADAR_EVENTS_BEGIN)" in original
+
+    replayed = normalize_public_report_tokens(synchronize(original))
+
+    # The current DXY claim and the section-2 summary must both bind to the
+    # same-run snapshot. The historical S&P predecessor values stay intact.
+    assert "stieg auf 106.29" in replayed
+    assert "DXY 106.29" in replayed
+    assert "stieg auf 106.62" not in replayed
+    assert "DXY 106.62" not in replayed
+    assert "Vorher: 6984.58" in replayed
+    assert "Vorher: -5.97%" in replayed
+    assert "Nachher: 7301.33" in replayed
+    assert "Nachher: -0.30%" in replayed
+
+    # Prose normalization must not turn the RS metric into a company name or
+    # leave schema/event markers damaged by entity resolution.
+    assert "Reliance, Inc. (RS)" not in replayed
+    assert "1M-RS" in replayed and "3M-RS" in replayed
+    assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in replayed
+    assert "[[TRADING_RADAR_EVENTS_END]]" in replayed
+    assert "Name nicht aufgelöst (TRADING_RADAR_EVENTS_BEGIN)" not in replayed
+    assert "### TECHNISCHE ANLAGE" in replayed
+    assert "Name nicht aufgelöst (ANLAGE)" not in replayed
+    assert "IDENTITIES_MATCH" in replayed
+    assert "Name nicht aufgelöst (IDENTITIES_MATCH)" not in replayed
+    assert "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" in replayed
+    # Unverified event evidence is preserved as a blocker, not silently deleted.
+    assert "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" in replayed
+    assert "Quellenprüfung: NICHT VERIFIZIERT" in replayed
+
+    # The old ambiguous legacy macro approval must be replaced by distinct
+    # gates, with NICHT EINDEUTIG remaining blocked. No gate is loosened.
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in replayed
+    assert "Makrophasen-Gate: GESPERRT" in replayed
+    assert "Makro-Gate: FREIGEGEBEN" not in replayed
+
+    market_findings = _validate_five_part_live_market_delta_consistency(replayed)
+    assert not any("DXY" in finding or "S&P 500" in finding for finding in market_findings), market_findings
+    assert _validate_five_part_macro_gate_coherence(replayed, require_macro=True) == []
+
+
+def test_run1436_historical_report_replay_is_idempotent():
+    from trading_radar_five_part import normalize_public_report_tokens
+
+    fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "trading_radar"
+        / "run1436_known_failure_excerpt.txt"
+    )
+    original = fixture.read_text(encoding="utf-8")
+    once = normalize_public_report_tokens(synchronize(original))
+    twice = normalize_public_report_tokens(synchronize(once))
+    assert twice == once
