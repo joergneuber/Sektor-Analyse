@@ -22,4 +22,3 @@
 - Beschädigte Anlage-/Identitätsmarker.
 
 Das Fixture ist bewusst ein historischer Testdatensatz. Es wird nicht mit aktuellen Live-Daten überschrieben und darf nicht als vollständiger Originalbericht ausgegeben werden.
-
