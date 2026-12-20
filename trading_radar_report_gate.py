@@ -4068,20 +4068,49 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             is_dxy = bool(re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line))
             changed = bool(re.search(r"(?i)\[(?:GEÄNDERT|GEANDERT)\]", line))
             after_matches = list(re.finditer(
-                r"(?i)Nachher\s*:\s*[\"„]?\s*([0-9]+(?:[.,][0-9]+)?)", line
+                r"(?i)Nachher\s*:\s*[\"„]?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)", line
             ))
             current_matches = []
             if is_sp:
-                current_matches = list(re.finditer(
-                    r"(?i)(?:(?:schließt|schloss|notiert|steht)\s+(?:bei\s+)?|"
-                    r"\^GSPC\)\s*(?:notiert\s+)?bei\s+)"
-                    r"([0-9]+(?:[.,][0-9]+)?)", line
-                ))
-                expected, label = expected_sp, "S&P 500"
+                # The S&P close and its percentage performance are different
+                # metrics. Never compare a signed 1M/3M percentage with index
+                # points; bind each claim to the corresponding snapshot field.
+                performance_period = (
+                    "1M" if re.search(r"(?i)1M[- ]Performance", line)
+                    else "3M" if re.search(r"(?i)3M[- ]Performance", line)
+                    else None
+                )
+                if performance_period:
+                    snapshot_row = re.search(
+                        r"(?im)^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:"
+                        r"[^\r\n]*;\s*1M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%"
+                        r"\s*;\s*3M\s*([+-]?[0-9]+(?:[.,][0-9]+)?)%",
+                        snapshot,
+                    )
+                    metric_index = 1 if performance_period == "1M" else 2
+                    expected = (
+                        float(snapshot_row.group(metric_index).replace(",", "."))
+                        if snapshot_row else None
+                    )
+                    current_matches = list(re.finditer(
+                        rf"(?i){performance_period}[- ]Performance(?:\s+von)?\s*"
+                        rf"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                        line,
+                    ))
+                    label = f"S&P 500 {performance_period}-Performance"
+                else:
+                    current_matches = list(re.finditer(
+                        r"(?i)(?:Schlusskurs\s+|"
+                        r"(?:schließt|schloss|notiert|steht)\s+(?:bei\s+)?|"
+                        r"\^GSPC\)\s*(?:notiert\s+)?bei\s+)"
+                        r"([0-9]+(?:[.,][0-9]+)?)", line
+                    ))
+                    expected, label = expected_sp, "S&P 500"
             elif is_dxy:
                 current_matches = list(re.finditer(
                     r"(?i)(?:US-Dollar-Index|Dollar-Index|DXY|Dollar-Proxy|DX-Future|UUP)"
-                    r"(?:\s*\([^)]*\))?\s*(?:notiert\s+bei|bei|:)?\s*"
+                    r"(?:\s*\([^)]*\))?\s*(?:(?:notiert\s+bei|stieg\s+auf|fiel\s+auf|"
+                    r"erreichte|bei|:)?\s*)"
                     r"([0-9]+(?:[.,][0-9]+)?)", line
                 ))
                 expected, label = expected_dxy, "DXY/Dollar-Proxy"
@@ -4424,7 +4453,8 @@ def _validate_five_part_macro_gate_coherence(text: str, *, require_macro: bool =
     if not executive:
         return ["Makro-Gate-Konsistenz: Abschnitt 1 fehlt."]
     macro_blocks = list(re.finditer(
-        r"(?ims)^\s*MAKROPHASE\s*\r?\n(?P<body>.*?)(?=^\s*---\s*$|^<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)",
+        r"(?ims)^\s*(?:#{1,6}\s*)?MAKROPHASE\s*\r?\n"
+        r"(?P<body>.*?)(?=^\s*---\s*$|^<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)",
         executive,
     ))
     if len(macro_blocks) != 1:

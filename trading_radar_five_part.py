@@ -943,6 +943,20 @@ def normalize_public_report_tokens(report: str) -> str:
         lambda m: m.group(1).upper() + "-RS", text,
     )
     text = re.sub(
+        r"(?i)\b(1M|3M)\s*-\s*Reliance,\s*Inc\.\s*"
+        r"\(kurzfristiger\s+Reliance,\s*Inc\.\s*\(RS\)\)",
+        lambda m: m.group(1).upper() + "-RS", text,
+    )
+    text = re.sub(
+        r"(?i)\bkurzfristiger\s+Reliance,\s*Inc\.\s*\(RS\)(?=-Divergenz)",
+        "RS", text,
+    )
+    text = re.sub(
+        r"(?i)\bVerhältnis\s*-\s*Reliance,\s*Inc\.\s*"
+        r"\(kurzfristiger\s+Reliance,\s*Inc\.\s*\(RS\)\)",
+        "Verhältnis-RS", text,
+    )
+    text = re.sub(
         r"(?i)\bVerhältnis\s*-\s*Reliance,\s*Inc\.\s*\(RS\)",
         "Verhältnis-RS", text,
     )
@@ -960,7 +974,7 @@ def normalize_public_report_tokens(report: str) -> str:
     # unchanged, but expose a separate phase gate so NICHT EINDEUTIG can never
     # be mistaken for an approved phase classification.
     macro_block = re.compile(
-        r"(?ims)(^[ \t]*MAKROPHASE[ \t]*\r?\n)"
+        r"(?ims)(^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*\r?\n)"
         r"(?P<body>.*?)(?=^[ \t]*---[ \t]*$|^<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)"
     )
 

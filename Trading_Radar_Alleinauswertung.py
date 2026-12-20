@@ -22465,6 +22465,57 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
             r"([0-9]+(?:[.,][0-9]+)?)", snapshot
         ):
             current_dxy = dxy_value.group(1)
+            # Synchronize only the current DXY claim in the predecessor delta
+            # to the same-run snapshot. Historical "Vorher" values remain intact.
+            delta_start = re.search(
+                r"(?im)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+                r"(?:\*\*|__)?\s*:", executive,
+            )
+            if delta_start:
+                delta_tail = executive[delta_start.end():]
+                delta_end = re.search(
+                    r"(?im)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:",
+                    delta_tail,
+                )
+                if delta_end:
+                    block_end = delta_start.end() + delta_end.start()
+                    delta_block = executive[delta_start.end():block_end]
+                    synced_delta_lines = []
+                    for original_line in delta_block.splitlines(keepends=True):
+                        line_body = original_line.rstrip("\r\n")
+                        line_ending = original_line[len(line_body):]
+                        if re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|US-Dollar-Index|Dollar-Index", line_body):
+                            if re.search(r"(?i)Nachher\s*:", line_body):
+                                line_body = re.sub(
+                                    r"(?i)(Nachher\s*:\s*[\"„]?\s*)"
+                                    r"[+-]?[0-9]+(?:[.,][0-9]+)?",
+                                    lambda match: match.group(1) + current_dxy,
+                                    line_body,
+                                    count=1,
+                                )
+                                # Also bind the current claim preceding the
+                                # historical Vorher/Nachher comparison.
+                                line_body = re.sub(
+                                    r"(?i)((?:notiert\s+bei|stieg\s+auf|fiel\s+auf|erreichte|\bbei)\s*)"
+                                    r"[+-]?[0-9]+(?:[.,][0-9]+)?",
+                                    lambda match: match.group(1) + current_dxy,
+                                    line_body,
+                                    count=1,
+                                )
+                            elif not re.search(r"(?i)Vorher\s*:", line_body):
+                                line_body = re.sub(
+                                    r"(?i)((?:stieg|fiel)\s+auf|notiert\s+bei|\bbei)\s*"
+                                    r"[+-]?[0-9]+(?:[.,][0-9]+)?",
+                                    lambda match: match.group(1) + " " + current_dxy,
+                                    line_body,
+                                    count=1,
+                                )
+                        synced_delta_lines.append(line_body + line_ending)
+                    executive = (
+                        executive[:delta_start.end()]
+                        + "".join(synced_delta_lines)
+                        + executive[block_end:]
+                    )
             dxy_date_match = re.search(
                 r"(?im)^\s*-\s*Dollar-Proxy\s+DXY\s*\(DX-Y\.NYB\):[^\r\n]*?"
                 r"Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
@@ -22478,8 +22529,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 risk_date_match.group(1) if risk_date_match else None
             )
             prefix = re.sub(
-                r"(?i)(\bDXY\b[^\r\n]{0,60}?\bbei\s+)"
-                r"[0-9]+(?:[.,][0-9]+)?",
+                r"(?i)(\bDXY\b(?:\s*\([^)]*\))?\s*"
+                r"(?:(?:notiert\s+bei|bei)\s+|:\s*)?)"
+                r"[+-]?[0-9]+(?:[.,][0-9]+)?",
                 lambda match: match.group(1) + current_dxy,
                 prefix,
             )
@@ -22560,9 +22612,9 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
         if match:
             canonical_summaries[key] = f"{key}: {match.group(1).strip()}"
 
-    # Synchronize only current executive claims after the historical
-    # predecessor-delta block. The delta list is evidence of what changed
-    # between reports and must remain byte-for-byte untouched.
+    # Synchronize current executive claims to the same-run snapshot. Historical
+    # Vorher values remain untouched; only current delta claims/Nachher values
+    # are rebound to the authoritative live snapshot above.
     if index_match or index_metrics:
         updated = []
         in_current_summary = False
@@ -23161,7 +23213,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "BESTÄTIGTE", "SETUPS", "WATCHLIST", "KANDIDATEN", "VERWORFENE",
         "VERWERFEN", "INVALIDIERT", "HANDELBAR", "PRÜFEN", "EREIGNIS",
         "ABWARTEN", "NICHT", "LIVE", "SYSTEM", "FINAL", "PASS", "FAIL",
-        "DX-Y.NYB",
+        "DX-Y.NYB", "TRADING_RADAR_EVENTS_BEGIN", "TRADING_RADAR_EVENTS_END",
+        "ANLAGE", "IDENTITIES_MATCH",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR", "KEINER",
         "FOMC", "FOMC_DECISION", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
@@ -23243,7 +23296,12 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         ):
             return True
         if upper == "RS" and (
-            re.search(r"(?i)\b(?:Relative\s+Strength|Relative\s+Stärke|Sektor)[- ]$", before)
+            re.search(
+                r"(?i)\b(?:1M|3M)\s*-\s*$|"
+                r"\b(?:Relative\s+Strength|Relative\s+Stärke|Sektor|Verhältnis)"
+                r"[- ]\s*$|\bkurzfristiger\s*$",
+                before,
+            )
             or re.match(r"(?i)\s+(?:Linie|Rating|Indikator|nicht\s+verfügbar|nicht\s+verfuegbar)\b", after)
         ):
             return True
@@ -28744,6 +28802,9 @@ if __name__ == "__main__":
         report_text = _trading_radar_name_ticker_normalisieren(
             report_text, _trading_radar_final_name_ticker_source_files()
         )
+        # The entity resolver is prose-oriented. Restore exact public schema
+        # vocabulary after this final pass before persisting/revalidating bytes.
+        report_text = _trading_radar_normalize_public_tokens(report_text)
         final_name_ticker_findings = list(
             globals().get("_TRADING_RADAR_NAME_TICKER_FINDINGS", [])
         )
