@@ -22063,18 +22063,25 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
             ending = "\r\n" if original.endswith("\r\n") else "\n" if original.endswith("\n") else ""
             line = original[:-len(ending)] if ending else original
             if vix is not None:
+                # Gemini emits both narrative ("... (^VIX) bei 23.77 Punkten")
+                # and compact ("... (^VIX): 23.77") forms. Bind either form to
+                # the exact same-run snapshot; the previous narrative-only
+                # matcher silently left compact executive-summary values stale.
                 vix_match = re.search(
-                    r"(?i)(Cboe Volatility Index\s*\(\^VIX\)[^\r\n]*?\b(?:bei|mit)\s*)"
-                    r"([+-]?\d+(?:[.,]\d+)?)(\s+Punkten)", line,
+                    r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
+                    r"(?:(?:bei|mit)\s*|[:=]\s*))"
+                    r"([+-]?\d+(?:[.,]\d+)?)(?:\s+Punkten)?",
+                    line,
                 )
                 if vix_match:
-                    line = line[:vix_match.start(2)] + vix + line[vix_match.end(2):]
-                    point_end = vix_match.end(3) + (len(vix) - len(vix_match.group(2)))
+                    prefix = line[:vix_match.start(2)]
+                    suffix = line[vix_match.end(2):]
                     if cutoff:
-                        suffix = line[point_end:]
-                        annotation_prefix = re.match(r"(?i)(\s*)\(Quelle:\s*Yahoo Finance", suffix)
-                        if annotation_prefix:
-                            open_pos = annotation_prefix.end(1)
+                        annotation_match = re.search(
+                            r"(?i)\(Quelle:\s*Yahoo Finance\b", suffix
+                        )
+                        if annotation_match:
+                            open_pos = annotation_match.start()
                             depth = 0
                             close_pos = None
                             for pos in range(open_pos, len(suffix)):
@@ -22086,10 +22093,22 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                                         close_pos = pos + 1
                                         break
                             if close_pos is not None:
-                                suffix = suffix[:open_pos] + f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix[close_pos:]
+                                suffix = (
+                                    suffix[:open_pos]
+                                    + f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
+                                    + suffix[close_pos:]
+                                )
+                            else:
+                                suffix = (
+                                    f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
+                                    + suffix
+                                )
                         else:
-                            suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
-                        line = line[:point_end] + suffix
+                            suffix = (
+                                f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
+                                + suffix
+                            )
+                    line = prefix + vix + suffix
             if dxy is not None:
                 # Production Gemini output uses both a narrative form
                 # ("US-Dollar-Index (DX-Y.NYB) bei 106.2 Punkten notiert")
@@ -22179,7 +22198,7 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
 
 
 def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
-    """Bind current DXY/US10Y prose to the exact same-run live snapshot.
+    """Bind current VIX/DXY/US10Y prose to the exact same-run live snapshot.
 
     Runs after the five-part renderer because the legacy eight-section
     synchronizers cannot reliably target the reordered public document.
@@ -22220,6 +22239,12 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     snapshot = snapshot_match.group(1)
 
     snapshot_rows = {
+        "VIX": list(re.finditer(
+            r"(?im)^[ \t]*-[ \t]*Volatilität[ \t]+VIX[ \t]*:[ \t]*"
+            r"(?P<value>[0-9]+(?:[.,][0-9]+)?)[^\r\n]*?Datenstichtag[ \t]*:[ \t]*"
+            r"(?P<date>20\d{2}-\d{2}-\d{2})",
+            snapshot,
+        )),
         "DXY": list(re.finditer(
             r"(?im)^[ \t]*-[ \t]*Dollar-Proxy[ \t]+DXY[ \t]*\(DX-Y\.NYB\):[ \t]*"
             r"(?P<value>[0-9]+(?:[.,][0-9]+)?)[^\r\n]*?Datenstichtag[ \t]*:[ \t]*"
@@ -22257,6 +22282,11 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     after = body_without_snapshot[split_at:]
 
     patterns = {
+        "VIX": re.compile(
+            r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
+            r"(?:bei\s*|mit\s*|[:=]\s*))"
+            r"([+-]?\d+(?:[.,]\d+)?)(?:\s+Punkten)?"
+        ),
         "DXY": re.compile(
             r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*(?:bei\s*|:\s*|=\s*))"
             r"([+-]?\d+(?:[.,]\d+)?)"
@@ -22312,12 +22342,47 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         if line_end < 0:
             line_end = len(updated_body)
         line = updated_body[line_start:line_end]
-        date_match = re.search(r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}", line)
-        if date_match:
-            line = line[:date_match.start(1)] + date_match.group(1) + cutoff + line[date_match.end():]
+        if kind == "VIX":
+            # DXY and VIX can share one executive-summary line with separate
+            # dates. Bind the date immediately following this VIX claim only.
+            suffix_start = value_start + len(value)
+            suffix = line[suffix_start - line_start:]
+            annotation_match = re.search(
+                r"(?i)\(Quelle:\s*Yahoo Finance\b", suffix
+            )
+            if annotation_match:
+                open_pos = annotation_match.start()
+                depth = 0
+                close_pos = None
+                for pos in range(open_pos, len(suffix)):
+                    if suffix[pos] == "(":
+                        depth += 1
+                    elif suffix[pos] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            close_pos = pos + 1
+                            break
+                if close_pos is not None:
+                    suffix = (
+                        suffix[:open_pos]
+                        + f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
+                        + suffix[close_pos:]
+                    )
+                else:
+                    findings.append(
+                        "Finale Live-Markt-Synchronisierung: VIX-Quellenannotation ist nicht "
+                        "geschlossen; die Datumsprovenienz bleibt ungeklärt."
+                    )
+            else:
+                suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
+            line = line[:suffix_start - line_start] + suffix
         else:
-            source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
-            line += f" (Quelle: {source}, Datenstichtag: {cutoff})"
+            date_match = re.search(r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}", line)
+            if date_match:
+                line = line[:date_match.start(1)] + date_match.group(1) + cutoff + line[date_match.end():]
+            else:
+                source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
+                line += f" (Quelle: {source}, Datenstichtag: {cutoff})"
         updated_body = updated_body[:line_start] + line + updated_body[line_end:]
 
     return text[:body_start] + updated_body + text[body_end:], findings
