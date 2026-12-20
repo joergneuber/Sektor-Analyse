@@ -405,6 +405,34 @@ def test_final_five_part_dxy_summary_is_rebound_after_renderer_without_touching_
     assert "US-Dollar-Index DXY (DX-Y.NYB): 106.62" not in updated
 
 
+def test_final_five_part_portfolio_dxy_is_rebound_to_same_run_snapshot():
+    import trading_radar_report_gate as report_gate
+
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] DXY bei 106.2900 (Vorher: 106.62 → Nachher: 106.2900).\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.2900 | Quelle: Yahoo Finance (DX-Y.NYB); "
+        "Datenstichtag: 2026-12-18\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine.\n"
+        "5. Portfolio-Auswirkung\n"
+        "Das Portfolio steht wegen erhöhter Realzinsen (10Y TIPS bei 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)) und des starken US-Dollars "
+        "(DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16)) unter Druck.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "DXY bei 106.2900 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-18)" in updated
+    assert "DXY bei 106.62" not in updated
+    assert "FRED DFII10, Datenstand: 2026-12-16" in updated
+    assert report_gate._validate_five_part_additional_snapshot_metrics(updated) == []
+
+
 def test_final_five_part_us10y_summary_is_rebound_to_same_run_tnx_snapshot():
     report = (
         "1. Gesamtmarkt und Marktregime\n"
