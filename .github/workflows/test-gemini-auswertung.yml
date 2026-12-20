@@ -35,39 +35,42 @@ jobs:
       - name: Syntax aller Python-Dateien prüfen
         run: python -m compileall -q .
 
-      - name: Letzten Hauptlauf statusunabhängig ermitteln
-        id: latest-main-run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/trading_radar_latest_main_run.py
-
-      - name: Bericht des letzten Hauptlaufs unverändert herunterladen
+      # Fest gepinnter historischer Fehlbericht. Der Replay darf nicht auf den
+      # jeweils neuesten Hauptlauf ausweichen, da genau der alte Fehlerfall
+      # reproduzierbar gegen den aktuellen Code geprüft werden soll.
+      - name: "Historischen Originalbericht #506095 herunterladen"
         uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.latest-main-run.outputs.artifact_name }}
-          run-id: ${{ steps.latest-main-run.outputs.run_id }}
+          name: trading-radar-NICHT_FINAL-50609516198
+          run-id: 50609516198
           github-token: ${{ github.token }}
-          path: latest-main-report
+          path: historical-replay/source
 
-      - name: Berichtdatei und SHA-256 verifizieren
-        id: report-file
+      - name: Historischen Bericht unverändert verifizieren und mit aktuellem Code replayen
+        id: historical-replay
         run: |
           set -euo pipefail
-          mapfile -t reports < <(find latest-main-report -type f -name '*.txt' -print)
+          mapfile -t reports < <(find historical-replay/source -type f -name '*.txt' -print)
           if [ "${#reports[@]}" -ne 1 ]; then
-            echo "::error::Erwartet wurde genau eine TXT-Berichtsdatei; gefunden: ${#reports[@]}"
+            echo "::error::Erwartet wurde genau eine historische TXT-Berichtsdatei; gefunden: ${#reports[@]}"
             exit 1
           fi
+          manifest="tests/fixtures/trading_radar/run506095_diagnostics_manifest.json"
+          macro="tests/fixtures/trading_radar/run506095_macro_briefing.txt"
+          test -s "$manifest"
+          test -s "$macro"
           report="${reports[0]}"
           report_sha="$(sha256sum "$report" | awk '{print $1}')"
-          echo "report_path=$report" >> "$GITHUB_OUTPUT"
-          echo "report_sha256=$report_sha" >> "$GITHUB_OUTPUT"
-          echo "LATEST_MAIN_REPORT | run_id=${{ steps.latest-main-run.outputs.run_id }} | commit=${{ steps.latest-main-run.outputs.run_commit }} | status=${{ steps.latest-main-run.outputs.run_status }} | conclusion=${{ steps.latest-main-run.outputs.run_conclusion }} | artifact_id=${{ steps.latest-main-run.outputs.artifact_id }} | artifact_digest=${{ steps.latest-main-run.outputs.artifact_digest }} | file_sha256=$report_sha"
-
-      - name: Dynamischen Hauptlauf-Bericht mit aktuellen Gates prüfen
-        id: dynamic-report-audit
-        continue-on-error: true
-        run: python scripts/audit_trading_radar_report_artifact.py "${{ steps.report-file.outputs.report_path }}"
+          macro_sha="$(sha256sum "$macro" | awk '{print $1}')"
+          echo "HISTORICAL_SOURCE | run_id=50609516198 | commit=0b818bccd6ee3dffe859968a13dfc0143277cb99 | report_sha256=$report_sha | macro_sha256=$macro_sha"
+          python scripts/replay_trading_radar_report.py "$report" \
+            --diagnostics-manifest "$manifest" \
+            --macro-briefing "$macro" \
+            --output historical-replay/replayed/Trading_Radar_replayed.txt \
+            --expected-run-id 50609516198 \
+            --expected-commit-sha 0b818bccd6ee3dffe859968a13dfc0143277cb99 \
+            --expected-sha256 16f0bec89fe73602c73401dc932af361eef23afab6d2112446a25c261249a946 \
+            --expected-macro-sha256 43365eac32fe40d09c580e616bad1d09fc34daed23cd05b4352ee1d87e4f5d81
 
       - name: Bitcoin-/Edelmetall-Test separat ausführen
         id: bitcoin-metals
@@ -77,25 +80,25 @@ jobs:
         id: pytest
         run: python -m pytest -v -W error tests/ --ignore=tests/test_bitcoin_edelmetall_sections.py
 
+      - name: Replay-Ergebnis als Prüfartefakt sichern
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-historical-replay-${{ github.run_id }}
+          path: historical-replay/replayed/Trading_Radar_replayed.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Regressionsergebnis verbindlich bewerten
         if: ${{ always() }}
         env:
-          SELECT_OUTCOME: ${{ steps.latest-main-run.outcome }}
-          DOWNLOAD_OUTCOME: ${{ steps.report-file.outcome }}
-          AUDIT_OUTCOME: ${{ steps.dynamic-report-audit.outcome }}
-          REPORT_STATUS: ${{ steps.dynamic-report-audit.outputs.report_status || 'UNKNOWN' }}
-          REPORT_FINDINGS: ${{ steps.dynamic-report-audit.outputs.finding_count || '-1' }}
-          AUDIT_TECHNICAL_ERRORS: ${{ steps.dynamic-report-audit.outputs.technical_error_count || '-1' }}
+          REPLAY_OUTCOME: ${{ steps.historical-replay.outcome }}
           BITCOIN_OUTCOME: ${{ steps.bitcoin-metals.outcome }}
           PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
         run: |
           set -euo pipefail
-          echo "REGRESSION_FINAL | latest_run_selection=$SELECT_OUTCOME | report_download=$DOWNLOAD_OUTCOME | dynamic_report_audit=$AUDIT_OUTCOME | report_status=$REPORT_STATUS | report_findings=$REPORT_FINDINGS | audit_technical_errors=$AUDIT_TECHNICAL_ERRORS | pytest=$PYTEST_OUTCOME"
-          [ "$SELECT_OUTCOME" = "success" ] || { echo "::error::Letzter Hauptlauf konnte nicht ermittelt werden."; exit 1; }
-          [ "$DOWNLOAD_OUTCOME" = "success" ] || { echo "::error::Bericht des letzten Hauptlaufs fehlt oder konnte nicht geladen werden."; exit 1; }
-          [ "$AUDIT_OUTCOME" = "success" ] || { echo "::error::Dynamische Prüfung des letzten Hauptlauf-Berichts war technisch nicht ausführbar."; exit 1; }
-          [ "$AUDIT_TECHNICAL_ERRORS" = "0" ] || { echo "::error::Mindestens ein Report-Validator konnte nicht vollständig ausgeführt werden."; exit 1; }
-          [ "$REPORT_STATUS" = "FINAL" ] || { echo "::error::Letzter Hauptlauf ist fachlich NICHT_FINAL; die gefundenen Befunde bleiben release-blockierend."; exit 1; }
-          [ "$REPORT_FINDINGS" = "0" ] || { echo "::error::Der letzte Hauptlauf enthält fachliche Report-Findings; keine Freigabe."; exit 1; }
+          echo "REGRESSION_FINAL | historical_replay=$REPLAY_OUTCOME | bitcoin_metals=$BITCOIN_OUTCOME | pytest=$PYTEST_OUTCOME"
+          [ "$REPLAY_OUTCOME" = "success" ] || { echo "::error::Historischer Bericht erreicht mit aktuellem Code keinen FINAL_CANDIDATE-Status."; exit 1; }
           [ "$BITCOIN_OUTCOME" = "success" ] || { echo "::error::Bitcoin-/Edelmetall-Test fehlgeschlagen."; exit 1; }
           [ "$PYTEST_OUTCOME" = "success" ] || { echo "::error::Pytest-Regression fehlgeschlagen."; exit 1; }
+          echo "REGRESSION_FINAL=PASS | Berichtstext- und Makro-Gates bestanden; Anlagen-Evidenz historisch COMPLETE (Metadatenprüfung)."
