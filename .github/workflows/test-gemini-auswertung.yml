@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   regression-tests:
@@ -14,6 +15,8 @@ jobs:
     steps:
       - name: Repository auschecken
         uses: actions/checkout@v5
+        with:
+          ref: main
 
       - name: Python einrichten
         uses: actions/setup-python@v6
@@ -32,8 +35,61 @@ jobs:
       - name: Syntax aller Python-Dateien prüfen
         run: python -m compileall -q .
 
+      - name: Letzten Hauptlauf statusunabhängig ermitteln
+        id: latest-main-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/trading_radar_latest_main_run.py
+
+      - name: Bericht des letzten Hauptlaufs unverändert herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.latest-main-run.outputs.artifact_name }}
+          run-id: ${{ steps.latest-main-run.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: latest-main-report
+
+      - name: Berichtdatei und SHA-256 verifizieren
+        id: report-file
+        run: |
+          set -euo pipefail
+          mapfile -t reports < <(find latest-main-report -type f -name '*.txt' -print)
+          if [ "${#reports[@]}" -ne 1 ]; then
+            echo "::error::Erwartet wurde genau eine TXT-Berichtsdatei; gefunden: ${#reports[@]}"
+            exit 1
+          fi
+          report="${reports[0]}"
+          report_sha="$(sha256sum "$report" | awk '{print $1}')"
+          echo "report_path=$report" >> "$GITHUB_OUTPUT"
+          echo "report_sha256=$report_sha" >> "$GITHUB_OUTPUT"
+          echo "LATEST_MAIN_REPORT | run_id=${{ steps.latest-main-run.outputs.run_id }} | commit=${{ steps.latest-main-run.outputs.run_commit }} | status=${{ steps.latest-main-run.outputs.run_status }} | conclusion=${{ steps.latest-main-run.outputs.run_conclusion }} | artifact_id=${{ steps.latest-main-run.outputs.artifact_id }} | artifact_digest=${{ steps.latest-main-run.outputs.artifact_digest }} | file_sha256=$report_sha"
+
+      - name: Dynamischen Hauptlauf-Bericht mit aktuellen Gates prüfen
+        id: dynamic-report-audit
+        continue-on-error: true
+        run: python scripts/audit_trading_radar_report_artifact.py "${{ steps.report-file.outputs.report_path }}"
+
       - name: Bitcoin-/Edelmetall-Test separat ausführen
+        id: bitcoin-metals
         run: python tests/test_bitcoin_edelmetall_sections.py gemini_auswertung.py
 
       - name: Übrige Tests im tests-Ordner ausführen (Warnungen als Fehler)
+        id: pytest
         run: python -m pytest -v -W error tests/ --ignore=tests/test_bitcoin_edelmetall_sections.py
+
+      - name: Regressionsergebnis verbindlich bewerten
+        if: ${{ always() }}
+        env:
+          SELECT_OUTCOME: ${{ steps.latest-main-run.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.report-file.outcome }}
+          AUDIT_OUTCOME: ${{ steps.dynamic-report-audit.outcome }}
+          BITCOIN_OUTCOME: ${{ steps.bitcoin-metals.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          set -euo pipefail
+          echo "REGRESSION_FINAL | latest_run_selection=$SELECT_OUTCOME | report_download=$DOWNLOAD_OUTCOME | dynamic_report_audit=$AUDIT_OUTCOME | pytest=$PYTEST_OUTCOME"
+          [ "$SELECT_OUTCOME" = "success" ] || { echo "::error::Letzter Hauptlauf konnte nicht ermittelt werden."; exit 1; }
+          [ "$DOWNLOAD_OUTCOME" = "success" ] || { echo "::error::Bericht des letzten Hauptlaufs fehlt oder konnte nicht geladen werden."; exit 1; }
+          [ "$AUDIT_OUTCOME" = "success" ] || { echo "::error::Dynamische Prüfung des letzten Hauptlauf-Berichts ist fehlgeschlagen."; exit 1; }
+          [ "$BITCOIN_OUTCOME" = "success" ] || { echo "::error::Bitcoin-/Edelmetall-Test fehlgeschlagen."; exit 1; }
+          [ "$PYTEST_OUTCOME" = "success" ] || { echo "::error::Pytest-Regression fehlgeschlagen."; exit 1; }
