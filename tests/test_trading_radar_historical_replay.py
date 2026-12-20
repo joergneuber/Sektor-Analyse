@@ -66,6 +66,31 @@ def test_replay_fails_closed_when_snapshot_has_no_unique_dated_vix_observation()
     assert "Cboe Volatility Index (^VIX): 23.77" in replayed
 
 
+def test_replay_runs_full_market_snapshot_sync_before_narrow_final_sync():
+    import ast
+
+    replay_source = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "replay_trading_radar_report.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(replay_source)
+    repair = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "repair_report_text"
+    )
+    calls = [
+        (node.func.attr, node.lineno)
+        for node in ast.walk(repair)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    ]
+    full_sync = next(line for name, line in calls
+                     if name == "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren")
+    final_sync = next(line for name, line in calls
+                      if name == "_trading_radar_five_part_live_market_summary_synchronisieren")
+    assert full_sync < final_sync
+
+
 def test_historical_annex_evidence_fails_closed_on_run_or_completeness_mismatch():
     from scripts.replay_trading_radar_report import validate_historical_evidence
 

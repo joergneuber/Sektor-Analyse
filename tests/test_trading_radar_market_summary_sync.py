@@ -136,6 +136,23 @@ def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     assert validate_all(updated) == []
 
 
+def test_breadth_percentage_after_ratio_is_rebound_to_live_snapshot():
+    report = _report().replace(
+        "- Marktbreite: SMA50: 9/11 von 11 ETFs.",
+        "- Marktbreite: SMA50: 3/11 von 11 ETFs.",
+    ).replace(
+        "Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs (Datenstand 2026-12-08).",
+        "Marktbreite Sektor-ETFs über eigenem SMA50: 3/11 gültige ETFs (18.2%) "
+        "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-08).",
+    )
+    updated = synchronize(report)
+    executive = _NS["_trading_radar_report_sections"](updated)[1]
+
+    assert "3/11 gültige ETFs (27.3%)" in executive
+    assert "3/11 gültige ETFs (18.2%)" not in executive
+    assert _NS["_trading_radar_validate_current_breadth_consistency"](updated) == []
+
+
 def test_market_summary_synchronization_is_idempotent():
     first = sanitize_treasury(synchronize(_report()))
     second = sanitize_treasury(synchronize(first))
