@@ -743,10 +743,58 @@ def markiere_hebeltrader_quelle(ticker_liste: list[str], issue_label: str) -> No
         changed = False
         for ticker in ticker_liste:
             key = str(ticker).strip().upper()
-            if key in liste and isinstance(liste[key], dict):
-                if liste[key].get("quelle") != issue_label:
-                    liste[key]["quelle"] = issue_label
-                    changed = True
+            if key not in liste or not isinstance(liste[key], dict):
+                continue
+            entry = liste[key]
+            legacy_source = entry.get("quelle")
+            if isinstance(legacy_source, str):
+                legacy_source = legacy_source.strip()
+            else:
+                legacy_source = "-"
+            first_source = entry.get("quelle_erstaufnahme")
+            if not isinstance(first_source, str) or not first_source.strip():
+                # Preserve the first documented source; '-' means that the
+                # previous source was not recorded and cannot be reconstructed.
+                first_source = legacy_source if legacy_source and legacy_source != "-" else issue_label
+                entry["quelle_erstaufnahme"] = first_source
+                changed = True
+            history = entry.get("hebeltrader_ausgaben")
+            if not isinstance(history, list):
+                history = []
+            history = list(dict.fromkeys(
+                label.strip() for label in history
+                if isinstance(label, str) and label.strip()
+            ))
+            prior_latest = entry.get("quelle_letzte_hebeltrader_ausgabe")
+            for prior_label in (first_source, prior_latest, legacy_source):
+                if (
+                    isinstance(prior_label, str)
+                    and prior_label.startswith("HEBELTRADER ")
+                    and prior_label not in history
+                ):
+                    history.append(prior_label)
+            if issue_label not in history:
+                history.append(issue_label)
+            def issue_order(label):
+                match = re.fullmatch(r"HEBELTRADER\s+(\d+)/(\d{2}|\d{4})", label)
+                if not match:
+                    return (1, 0, label.casefold())
+                year = int(match.group(2))
+                if year < 100:
+                    year += 2000
+                return (0, year, int(match.group(1)))
+            history.sort(key=issue_order)
+            if entry.get("hebeltrader_ausgaben") != history:
+                entry["hebeltrader_ausgaben"] = history
+                changed = True
+            if entry.get("quelle_letzte_hebeltrader_ausgabe") != issue_label:
+                entry["quelle_letzte_hebeltrader_ausgabe"] = issue_label
+                changed = True
+            # Compatibility field: existing consumers continue to see the
+            # most recent HEBELTRADER issue, while the history remains intact.
+            if entry.get("quelle") != issue_label:
+                entry["quelle"] = issue_label
+                changed = True
         if changed:
             temp = path + ".tmp"
             with open(temp, "w", encoding="utf-8") as f:
@@ -840,12 +888,34 @@ def main(argv: list[str] | None = None) -> int:
             "persistenter HEBELTRADER-Stand bleibt unverändert."
         )
 
-    check_map = {x["ticker"]: x for x in checks}
+    expected_tickers = [str(item["ticker"]).strip().upper() for item in valid]
+    check_map = {str(item.get("ticker", "")).strip().upper(): item for item in checks}
+    if (
+        len(expected_tickers) != len(set(expected_tickers))
+        or len(check_map) != len(checks)
+        or set(check_map) != set(expected_tickers)
+    ):
+        raise RuntimeError(
+            "Einzel-Check-Ergebnis ist unvollständig oder enthält doppelte/fremde Ticker; "
+            "HEBELTRADER-Ausgabe wird nicht als verarbeitet gespeichert."
+        )
+    unresolved = [
+        ticker for ticker in expected_tickers
+        if str(check_map[ticker].get("status", "")).upper() == "NICHT AUSGELESEN"
+    ]
+    invalid_statuses = [
+        ticker for ticker in expected_tickers
+        if str(check_map[ticker].get("status", "")).upper()
+        not in {"KAUFKANDIDAT A", "KAUFKANDIDAT B", "KAUFKANDIDAT C", "KEIN KANDIDAT"}
+    ]
+    if unresolved or invalid_statuses:
+        raise RuntimeError(
+            "Einzel-Check nicht vollständig auswertbar; persistenter HEBELTRADER-Stand "
+            "und Quellenhistorie bleiben unverändert. "
+            f"NICHT AUSGELESEN={unresolved}; ungültige Status={invalid_statuses}"
+        )
     for candidate in valid:
-        check = dict(check_map.get(
-            candidate["ticker"],
-            {"ticker": candidate["ticker"], "status": "NICHT AUSGELESEN"},
-        ))
+        check = dict(check_map[str(candidate["ticker"]).strip().upper()])
         # Name + Ticker bleiben auch im strukturierten Ergebnis immer gemeinsam
         # sichtbar; die bestehende A/B/C-Logik des Einzel-Checks wird dadurch
         # nicht verändert.

@@ -755,8 +755,18 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
         changed = not old or any(old.get(field) != entry.get(field) for field in content_fields)
         old_version = int(old.get("version", 0) or 0)
         entry["version"] = old_version + 1 if changed else max(1, old_version)
+        is_new_archive_transition = bool(
+            old
+            and old.get("active", True) is True
+            and entry.get("status") in TERMINAL_STATUSES
+        )
         if not old:
             new_ids.append(entry["thesis_id"])
+        elif is_new_archive_transition:
+            # ARCHIVIERT is its own lifecycle-diff category. A terminal
+            # transition may also increment the stored version, but must not
+            # appear in AKTUALISIERT as well.
+            archived_ids.append(str(entry["thesis_id"]))
         elif changed:
             updated_ids.append(entry["thesis_id"])
         else:
@@ -791,8 +801,6 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
                 "Expliziter Status INVALIDIERT" if entry["status"] == "INVALIDIERT"
                 else f"Explizit ersetzt durch {entry['replaced_by']}"
             )
-            if old.get("active", True) is True:
-                archived_ids.append(str(entry["thesis_id"]))
         else:
             entry.pop("archived_at", None)
             entry.pop("archive_reason", None)
@@ -825,6 +833,10 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
                 archived["historical_status"] = archived_status
                 archived["status"] = "ARCHIVIERT"
                 archived["archive_reason"] = MIGRATED_LEGACY_OMISSION_ARCHIVE_REASON
+            if archived == old:
+                unchanged_ids.append(str(old_id))
+            else:
+                updated_ids.append(str(old_id))
             current.append(archived)
     merged = {"schema_version": 1, "updated_at": now, "theses": current}
     _validate_register_snapshot(merged, label="Nachzustand")

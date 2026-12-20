@@ -318,13 +318,48 @@ def _normalisiere_beobachtungseintrag(ticker, eintrag):
     quelle = eintrag.get("quelle", "-")
     if quelle is None or not str(quelle).strip():
         quelle = "-"
+    quelle = str(quelle).strip()
+    erstquelle = eintrag.get("quelle_erstaufnahme")
+    if not isinstance(erstquelle, str) or not erstquelle.strip():
+        erstquelle = quelle if quelle != "-" else None
+    else:
+        erstquelle = erstquelle.strip()
+    letzte_hebeltrader = eintrag.get("quelle_letzte_hebeltrader_ausgabe")
+    if not isinstance(letzte_hebeltrader, str) or not letzte_hebeltrader.strip():
+        letzte_hebeltrader = quelle if quelle.upper().startswith("HEBELTRADER ") else None
+    else:
+        letzte_hebeltrader = letzte_hebeltrader.strip()
+    ausgaben_raw = eintrag.get("hebeltrader_ausgaben", [])
+    if not isinstance(ausgaben_raw, list):
+        ausgaben_raw = []
+    ausgaben = []
+    for label in ausgaben_raw:
+        if isinstance(label, str) and label.strip() and label.strip() not in ausgaben:
+            ausgaben.append(label.strip())
+    if letzte_hebeltrader and letzte_hebeltrader not in ausgaben:
+        ausgaben.append(letzte_hebeltrader)
 
     return {
         "status": status or "UNBEKANNT",
         "letzter_check": letzter_check or "?",
         "last_candidate_date": last_candidate_date,
         "beobachtung_start_date": beobachtung_start_date,
-        "quelle": str(quelle).strip(),
+        "quelle": quelle,
+        "quelle_erstaufnahme": erstquelle,
+        "quelle_letzte_hebeltrader_ausgabe": letzte_hebeltrader,
+        "hebeltrader_ausgaben": ausgaben,
+    }
+
+
+def _beobachtung_quellenfelder(eintrag):
+    """Keep provenance fields intact when a technical status is refreshed."""
+    normalized = _normalisiere_beobachtungseintrag("", eintrag)
+    return {
+        key: normalized[key]
+        for key in (
+            "quelle", "quelle_erstaufnahme", "quelle_letzte_hebeltrader_ausgabe",
+            "hebeltrader_ausgaben",
+        )
     }
 
 
@@ -537,7 +572,7 @@ def aktualisiere_beobachtungsliste(ticker, status, grund=None):
             "status": status,
             "letzter_check": heute,
             "last_candidate_date": heute,
-            "quelle": quelle,
+            **_beobachtung_quellenfelder(liste.get(ticker, {"quelle": quelle})),
         }
         speichere_beobachtungsliste(liste)
         print(
@@ -552,7 +587,7 @@ def aktualisiere_beobachtungsliste(ticker, status, grund=None):
             "status": status,
             "letzter_check": heute,
             "last_candidate_date": heute,
-            "quelle": quelle,
+            **_beobachtung_quellenfelder(liste.get(ticker, {"quelle": quelle})),
         }
         speichere_beobachtungsliste(liste)
         print(
@@ -576,6 +611,9 @@ def aktualisiere_beobachtungsliste(ticker, status, grund=None):
                 "last_candidate_date": None,
                 "beobachtung_start_date": heute,
                 "quelle": "-",
+                "quelle_erstaufnahme": None,
+                "quelle_letzte_hebeltrader_ausgabe": None,
+                "hebeltrader_ausgaben": [],
             }
             liste[ticker] = eintrag
 

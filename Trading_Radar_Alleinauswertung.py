@@ -22070,12 +22070,13 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                 vix_match = re.search(
                     r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
                     r"(?:(?:bei|mit)\s*|[:=]\s*))"
-                    r"([+-]?\d+(?:[.,]\d+)?)(?:\s+Punkten)?",
+                    r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+Punkten)?",
                     line,
                 )
                 if vix_match:
                     prefix = line[:vix_match.start(2)]
-                    suffix = line[vix_match.end(2):]
+                    unit = vix_match.group("unit") or ""
+                    suffix = line[vix_match.end(2) + len(unit):]
                     if cutoff:
                         annotation_match = re.search(
                             r"(?i)\(Quelle:\s*Yahoo Finance\b", suffix
@@ -22108,7 +22109,7 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                                 f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
                                 + suffix
                             )
-                    line = prefix + vix + suffix
+                    line = prefix + vix + unit + suffix
             if dxy is not None:
                 # Production Gemini output uses both a narrative form
                 # ("US-Dollar-Index (DX-Y.NYB) bei 106.2 Punkten notiert")
@@ -22285,7 +22286,7 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         "VIX": re.compile(
             r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
             r"(?:bei\s*|mit\s*|[:=]\s*))"
-            r"([+-]?\d+(?:[.,]\d+)?)(?:\s+Punkten)?"
+            r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+Punkten)?"
         ),
         "DXY": re.compile(
             r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*(?:bei\s*|:\s*|=\s*))"
@@ -22327,8 +22328,8 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             absolute_start = relative_start
         claim_records.append((
             absolute_start + match.start(2) - match.start(),
-            absolute_start + match.end(2) - match.start(),
-            snapshot_rows[kind][0].group("value"),
+            absolute_start + (match.end("unit") if kind == "VIX" and match.group("unit") else match.end(2)) - match.start(),
+            snapshot_rows[kind][0].group("value") + (match.group("unit") or "" if kind == "VIX" else ""),
             snapshot_rows[kind][0].group("date"),
             kind,
         ))
