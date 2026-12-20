@@ -8,7 +8,7 @@ import hashlib
 import math
 import datetime
 import zipfile
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -4405,14 +4405,37 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                             f"({actual[0]}/{actual[1]}) widerspricht Snapshot "
                             f"({expected['SMA50'][0]}/{expected['SMA50'][1]})."
                         )
+                    # If the report publishes a percentage beside the ratio,
+                    # verify the arithmetic instead of accepting a plausible
+                    # but incorrect model-generated percentage.
+                    suffix = current[match.end():match.end() + 100]
+                    percent = re.match(
+                        r"(?i)^\s*(?:(?:von\s+\d+\s+)?(?:gültig(?:e|en|er|es)?\s+)?"
+                        r"(?:Sektor[- ]?)?ETFs?\s*)?"
+                        r"\(\s*(?P<value>[0-9]+(?:[.,][0-9]+)?)\s*%\s*\)",
+                        suffix,
+                    )
+                    if percent:
+                        ratio_pct = (
+                            (Decimal(actual[0]) * Decimal(100) / Decimal(actual[1])).quantize(
+                                Decimal("0.1"), rounding=ROUND_HALF_UP
+                            )
+                            if actual[1] else None
+                        )
+                        shown_pct = Decimal(percent.group("value").replace(",", "."))
+                        if ratio_pct is None or abs(shown_pct - ratio_pct) > Decimal("0.05"):
+                            expected_pct_text = (
+                                f"{ratio_pct:.1f} %" if ratio_pct is not None
+                                else "nicht berechenbar (Nenner ist 0)"
+                            )
+                            errors.append(
+                                f"Live-Markt-Konsistenz: Marktbreitenquote in {location} "
+                                f"({actual[0]}/{actual[1]} = {shown_pct:.1f} %) ist rechnerisch falsch; "
+                                f"erwartet {expected_pct_text}."
+                            )
         if dollar_value is not None and re.search(r"(?i)DXY|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", current):
-            if line_dates and (
-                not expected_dates.get("DOLLAR_PROXY")
-                or expected_dates["DOLLAR_PROXY"] not in line_dates
-            ):
-                return
             if dollar_identity and "DX-Y.NYB" in dollar_identity:
-                identity_pattern = r"(?i)(?:DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB)\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?|DX-Y\.NYB)\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
                 if (
                     re.search(r"(?i)DXY|DX-Y\.NYB", current)
                     and re.search(r"(?i)DX=F|\bUUP\b", current)
@@ -4429,6 +4452,44 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                 if re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", current):
                     errors.append("Live-Markt-Konsistenz: UUP-ETF darf nicht als DXY-Index oder DX-Future bezeichnet werden.")
             for match in re.finditer(identity_pattern, current):
+                # Bind a date only when it is in the annotation immediately
+                # attached to this DXY value. A separate TIPS/treasury date
+                # elsewhere on the sentence must not suppress a stale DXY.
+                suffix = current[match.end():]
+                annotation_body = None
+                parenthetical = re.match(
+                    r"\s*\((?P<body>(?:[^()]|\([^()]*\))*)\)", suffix
+                )
+                if parenthetical:
+                    annotation_body = parenthetical.group("body")
+                else:
+                    comma_annotation = re.match(
+                        r"\s*,\s*Quelle\s*:[^;\r\n]*?Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}",
+                        suffix,
+                        re.I,
+                    )
+                    if comma_annotation:
+                        annotation_body = comma_annotation.group(0)
+                dxy_date_match = re.search(
+                    r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                    annotation_body or "",
+                )
+                expected_dxy_date = expected_dates.get("DOLLAR_PROXY")
+                if dxy_date_match and (
+                    not expected_dxy_date or dxy_date_match.group(1) != expected_dxy_date
+                ):
+                    explicitly_historical = bool(re.search(
+                        r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals|zum damaligen",
+                        current,
+                    ))
+                    if not explicitly_historical:
+                        errors.append(
+                            f"Live-Markt-Konsistenz: DXY-Datenstichtag in {location} "
+                            f"({dxy_date_match.group(1)}) widerspricht Snapshot "
+                            f"({expected_dxy_date or 'nicht verfügbar'}). "
+                            "Ein aktueller DXY-Wert darf nicht mit einem abweichenden Datenstichtag ausgegeben werden."
+                        )
+                    continue
                 actual = float(match.group(1).replace(",", "."))
                 if abs(actual - dollar_value) > 0.005:
                     errors.append(
@@ -4438,7 +4499,15 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
 
     for section_key, body in scan_sections.items():
         for line in body.splitlines():
-            check_line(line, section_key)
+            # Portfolio prose is a current assessment, not an archive. An
+            # undated DXY figure there must match the same-run snapshot; an
+            # explicitly dated historical observation remains distinguishable.
+            portfolio_dxy_claim = (
+                section_key == "portfolio_auswirkung"
+                and bool(re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line))
+                and not re.search(r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht", line)
+            )
+            check_line(line, section_key, always_check=portfolio_dxy_claim)
     for line in delta_block.splitlines():
         check_line(line, "Delta-Liste", always_check=True)
     return list(dict.fromkeys(errors))

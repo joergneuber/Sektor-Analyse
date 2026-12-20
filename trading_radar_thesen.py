@@ -718,6 +718,8 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
     new_ids: list[str] = []
     updated_ids: list[str] = []
     unchanged_ids: list[str] = []
+    inactive_unchanged_ids: list[str] = []
+    inactive_updated_ids: list[str] = []
     archived_ids: list[str] = []
     current_ids = {item["thesis_id"] for item in theses}
     current_status_by_id = {item["thesis_id"]: item.get("status") for item in theses}
@@ -834,9 +836,13 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
                 archived["status"] = "ARCHIVIERT"
                 archived["archive_reason"] = MIGRATED_LEGACY_OMISSION_ARCHIVE_REASON
             if archived == old:
-                unchanged_ids.append(str(old_id))
+                # Historical inactive records remain persisted, but they are
+                # not current unchanged theses in the report-level M-05 diff.
+                inactive_unchanged_ids.append(str(old_id))
             else:
-                updated_ids.append(str(old_id))
+                # Metadata migrations of an already inactive record are
+                # historical maintenance, not a current active-thesis update.
+                inactive_updated_ids.append(str(old_id))
             current.append(archived)
     merged = {"schema_version": 1, "updated_at": now, "theses": current}
     _validate_register_snapshot(merged, label="Nachzustand")
@@ -879,6 +885,8 @@ def update_register(report: str, register_path: str, *, data_cutoff: str | None 
         "new_theses": sorted(new_ids),
         "updated_theses": sorted(updated_ids),
         "unchanged_theses": sorted(unchanged_ids),
+        "inactive_unchanged_theses": sorted(inactive_unchanged_ids),
+        "inactive_updated_theses": sorted(inactive_updated_ids),
         "archived_theses": sorted(archived_ids),
         "thesis_versions": current_thesis_versions,
         "carried_forward_theses": [

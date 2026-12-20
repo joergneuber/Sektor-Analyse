@@ -1522,6 +1522,7 @@ def validate_macro_phase_block(section: str) -> list[str]:
         evidence_text = values[label]
         tips_claim_pattern = re.compile(
             r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+            r"Realzins|"
             r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
             r"TIPS[- ]Realrendite\s*10Y)"
             r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"

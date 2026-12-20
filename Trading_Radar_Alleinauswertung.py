@@ -9510,6 +9510,7 @@ def gemini_auswertung_starten():
                      "BITCOIN-REGEL IM TRADE-STORY-UNIVERSUM: Pi-Cycle-Bottom DOWN-Cross (150-EMA von oben nach unten durch 0.745*471SMA) ist LONG/AKKUMULATION und kann VALIDE SETUP sein. Pi-Cycle UP-Cross beendet die Akkumulationsphase und ist kein generisches SELL. 50W-SMA UP-Cross ist LONG/BUY; 50W-SMA DOWN-Cross ist EXIT/SELL und daher kein Long-Kandidat. Verwende ausschliesslich die strukturierten Bitcoin-Felder im Tagesuniversum. "
                     "HEBELTRADER-EINZELCHECK / INTERNE DATENQUELLE: Falls die bereitgestellte Datei 'hebeltrader_einzel_check.json' vorhanden ist, nutze sie als strukturierte Quelle fuer die zuletzt erfolgreich verarbeitete HEBELTRADER-Ausgabe und verwende die aus Drive synchronisierte neueste Version, falls sie neuer ist. Diese Datenquelle ist KEINE eigene Ausgabekategorie. Ihre A/B/C-/Technik-/Setup-Informationen duerfen ausschließlich in die fachlich passenden Abschnitte der verbindlichen 1–11-Struktur einfließen. Insbesondere darf daraus niemals eine zusätzliche nummerierte Ausgabestruktur erzeugt werden. Die bestehende einzel_check.py-Logik, insbesondere A/B/C, Momentum, Gruende, Risiken und die Watchlist-Bereinigung nach >45 Tagen ohne A/B/C, darf nicht neu berechnet, veraendert, aufgehoben oder ersetzt werden. Fuer konkrete technische Details sind ausschließlich die bereits berechneten Felder aus den bereitgestellten autoritativen Einzel-Check-/HebelTrader-Daten zu verwenden. Einstieg, Stop, TP1, TP2 und CRV duerfen nur angegeben werden, wenn sie aus bereitgestellten Daten ersichtlich sind; fehlende Werte duerfen nicht erfunden oder geschaetzt werden. Wenn aus den vorhandenen technischen Daten eine Ableitung transparent moeglich ist, muss sie als Ableitung gekennzeichnet werden. Breakout allein aktiviert Fibonacci nicht; Fibonacci/Extension nur bei qualifizierter und bestaetigter A-B-C-Struktur. Wenn die HEBELTRADER-JSON fehlt, erfinde keinen HEBELTRADER-Inhalt. Fuer A-Kandidaten, die nicht aus HEBELTRADER stammen, nutze die bereitgestellte einzel_check_historie.jsonl ausschließlich als autoritative technische Historie des aktuellen Auswertungstages. Die Beobachtungsliste bleibt ausschließlich fuer Status, Quelle und Watchlist-Zugehoerigkeit massgeblich. Die sichtbare Darstellung richtet sich ausschließlich nach der verbindlichen 1–11-Struktur. "
 "FÜNFTEILIGER ÖFFENTLICHER BERICHT: Die interne 1–11-Struktur ist nur ein validiertes Zwischenformat. Der finale Python-Renderer ordnet sie verbindlich in fünf Hauptabschnitte um: 1 Gesamtmarkt und Marktregime, 2 Relative Stärke und Kapitalrotation, 3 Thesen/Szenarien/Vorschau, 4 Technische Kandidaten und Trading, 5 Portfolio-Auswirkung. Keine zusätzlichen Hauptabschnitte. Das Portfolio bleibt nachgelagerte Wirkung und darf die Abschnitte 1–4 nicht begrenzen. "
+"AKTUELLE ZAHLEN IM PORTFOLIOABSCHNITT: DXY, VIX, US-10Y und Marktbreite dürfen in Abschnitt 5 nur mit den exakten Werten aus dem aktuellen Live-Markt-Snapshot wiederholt werden. Keine Werte aus Vorberichten, alten Portfoliotexten oder Delta-Vorher-Feldern übernehmen. Wenn der aktuelle Snapshot keinen eindeutigen Wert enthält, die Zahl weglassen. Jede Marktbreitenquote muss mathematisch Zähler/Nenner × 100 entsprechen und auf eine Dezimalstelle gerundet sein; keine Prozentwerte schätzen. "
 "PORTFOLIO-MAKRO-ABGLEICH / WARNER: Vergleiche die autoritativen offenen Positionen mit dem von Gemini aus dem Makro-Datenpaket abgeleiteten Marktumfeld und den Sektorwirkungen. Wenn eine offene Position klar oder zunehmend gegen das Makro-Bild bzw. die relevante Sektorwirkung laeuft, MUSS dies in 10.1 Sofortiger Handlungsbedarf als '⚠ MAKRO-KONFLIKT' gekennzeichnet und die betroffene Position namentlich/Ticker zugeordnet werden. Nenne kurz den konkreten Widerspruch aus den vorhandenen Daten. Das ist eine Warnung zur erneuten Pruefung, KEINE automatische Verkaufs-/Kaufempfehlung und keine neue technische Kennzahl. Wenn kein belastbarer Konflikt aus den bereitgestellten Daten ableitbar ist, erfinde keinen.\nLITHIUM-DATENTRENNUNG: 'Lithium' mit STATUS=PROXY ist ausschließlich der LIT-Proxy. Der separat bereitgestellte 'Lithium TE' Wert ist der autoritative Lithiumcarbonat-Referenzwert in CNY/T und darf nicht mit dem LIT-Proxy gleichgesetzt, ersetzt oder als derselbe Preis dargestellt werden. Verwende fuer Lithium TE ausschließlich den letzten tatsaechlich verfuegbaren Datenstand <= Datenabrufdatum des aktuellen Makro_Briefings. Übernimm Wert, Einheit und den tatsächlichen Datenstand exakt aus dem Datenpaket; ein älterer legitimer Datenstand darf nicht als aktuelleres Datum ausgegeben werden. Wenn kein belastbarer Wert <= Zieldatum vorhanden ist, verwende NICHT VERFUEGBAR und erfinde keinen Wert.\nPUNKT-7-ARCHITEKTUR: Der bestehende Makro-/Portfolio-Datenblock bleibt autoritativ; Python liefert die Fakten, Gemini interpretiert nur die qualitative Ebene.\nFINAL-SYNTHESE – VOLLSTAENDIGE MARKTBREITE: Nutze fuer die Synthese nicht nur die kompakten 7.1-Kernwerte. Der finale Fakten-Handoff enthaelt das vollstaendige aktuelle Markt-/Index-Briefing und den Live-Benchmark. Beziehe relevante Entwicklungen, Marktbreite, regionale Divergenzen und Querverbindungen aktiv ein, wenn sie eine These erklaeren, bestaetigen, abschwaechen oder neu entstehen lassen. Nicht jede Zahl muss genannt werden; die vollstaendige Datenbasis soll aber verfuegbar sein. Vermeide reine Aufzaehlung und leite aus mehreren Datenpunkten eine belastbare Synthese ab.\nPUNKT-10-ARCHITEKTUR: Python stellt die autoritative Positionsfaktenbasis bereit und erzeugt 10.5 geschlossene Positionen deterministisch. Gemini erzeugt 10.1, 10.2, 10.3 und 10.4 als qualitative Interpretation. 10.3 darf ausschließlich Positionen enthalten, bei denen sich die Investmentthese gegenüber dem vorherigen Lauf bzw. der bereitgestellten Historie belastbar verändert hat. Gemini darf in 10.3/10.5 keine Faktenblöcke erzeugen.\nPOSITIONSZAHLEN-GATE: Bei jeder offenen oder geschlossenen Position sind Einstieg, Aktueller Kurs, Stop, TP1 und TP2 strikt positionsgebunden. Niemals den aktuellen Kurs als Einstieg, den Einstieg als aktuellen Kurs oder Stop/TP-Werte aus einer anderen Position übernehmen. Wenn eine Zahl nicht in der autoritativen Positionsquelle vorhanden ist, lasse sie weg statt sie zu schätzen oder zu rekonstruieren.\n"
                     "AUTORITATIVE OFFENE-POSITIONEN-LISTE (ausschließlich aus Offene Positionen+Check.csv):\n"
                     + (offene_quelle or "(keine offenen Positionen gefunden)") + "\n"
@@ -24726,12 +24727,17 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
     annotation = f"(Quelle: FRED DFII10, Datenstand: {observed.isoformat()})"
     claim_pattern = re.compile(
         r"(?i)(?P<label>(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"Realzins|"
         r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y))"
         r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
         r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
         r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
-        r"(?P<annotation>\s*(?:\([^()\r\n]*\)|,\s*Quelle\s*:[^;\n)]*)?)"
+        r"(?P<annotation>(?:\s*(?:"
+        r"\([^()\r\n]*(?:\([^()\r\n]*\)[^()\r\n]*)*\)|"
+        r",\s*Quelle\s*:[^;\r\n]*?\bDatenstand\s*:\s*20\d{2}-\d{2}-\d{2}|"
+        r",\s*Datenstand\s*:\s*20\d{2}-\d{2}-\d{2}"
+        r"))*)"
     )
 
     # Protect the historical predecessor section up to the next known current
@@ -24759,14 +24765,33 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
 
     def replace_claims(fragment):
         def replace_claim(match):
+            # Never repair a conflicting numeric observation by overwriting it.
+            # A value mismatch remains visible for the independent validator.
+            try:
+                reported_value = float(match.group("value").replace(",", "."))
+            except (TypeError, ValueError, OverflowError):
+                return match.group(0)
+            if abs(reported_value - value) > 0.005:
+                return match.group(0)
+
             existing_annotation = match.group("annotation") or ""
-            if existing_annotation.lstrip().startswith(","):
-                replacement_annotation = f", Quelle: FRED DFII10, Datenstand: {observed.isoformat()}"
-            else:
-                replacement_annotation = " " + annotation
+            if existing_annotation and not re.search(
+                r"(?i)Quelle|Datenstand|FRED|Yahoo Finance", existing_annotation
+            ):
+                return match.group(0)
+            if match.group("label").strip().casefold() == "realzins" and not re.search(
+                r"(?i)DFII10", existing_annotation
+            ):
+                # A generic real-yield label is bound to DFII10 only when its
+                # existing provenance explicitly identifies that FRED series.
+                return match.group(0)
+            # The annotation parser consumes balanced one-level nested
+            # parentheses and repeated adjacent citations. Replace the whole
+            # chain with one canonical DFII10 provenance, leaving the number
+            # byte-for-byte unchanged.
             return (
                 match.group("label") + match.group("connector")
-                + f"{value:.2f} %" + replacement_annotation
+                + match.group("value") + " % " + annotation
             )
         return claim_pattern.sub(replace_claim, fragment)
     return replace_claims(before) + protected + replace_claims(after)
@@ -24800,6 +24825,7 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
 
     tips_claim = re.compile(
         r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"Realzins|"
         r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y)"
         r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
@@ -27949,6 +27975,19 @@ def speichere_ergebnis(text, eingabedateien=None):
                 validation_errors.extend(
                     "Finale Live-Markt-Synchronisierung: " + item
                     for item in final_dxy_findings
+                )
+                # The renderer is the final content-producing transformation.
+                # Rebind DFII10 provenance only when the displayed numeric value
+                # already equals the current REAL source; mismatched values are
+                # preserved and remain blockers. This pass also collapses nested
+                # or duplicated citations introduced by the renderer.
+                _tips_before_final_render_check = text
+                text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
+                if text != _tips_before_final_render_check:
+                    print("TRADING_RADAR_TIPS_PROVENIENZ_NORMALISIERT=true | Zahlen unverändert | Quelle=FRED DFII10")
+                validation_errors.extend(
+                    "Finale TIPS-Provenienz: " + finding
+                    for finding in _trading_radar_validate_tips_real_yield_against_macro_source(text, makro_text)
                 )
                 validation_errors.extend(
                     "Fünfteiliger Bericht/Anlage: " + finding
