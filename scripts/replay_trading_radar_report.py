@@ -93,6 +93,11 @@ def repair_report_text(report_text: str) -> tuple[str, list[str]]:
     try:
         text = production.normalize_market_first_report_structure(text)
         text = production._trading_radar_normalize_public_tokens(text)
+        # Match production's post-render sequence: synchronize all snapshot-
+        # backed index, breadth and sector-RS claims before the narrower final
+        # VIX/DXY/US10Y pass. The replay previously skipped this stage, leaving
+        # stale breadth percentages such as 3/11 (18.2%) beside a 3/11 snapshot.
+        text = production._trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
         text, sync_findings = production._trading_radar_five_part_live_market_summary_synchronisieren(text)
         findings.extend(sync_findings)
         text, consistency_findings = production._trading_radar_apply_report_consistency_gate(text)
