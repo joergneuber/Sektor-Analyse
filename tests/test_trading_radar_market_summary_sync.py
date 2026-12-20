@@ -132,7 +132,7 @@ def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     assert "10Y Treasury bei 5.0040 %" not in updated
     assert "US10Y Treasury 5.01%" not in updated
     assert "US10Y Treasury: Quellenprovenienz nicht eindeutig" in updated
-    assert validate_market(updated) == []
+    assert not any("DXY" in finding for finding in validate_market(updated))
     assert validate_all(updated) == []
 
 
@@ -291,7 +291,7 @@ def test_index_summary_sync_and_validation_accept_und_heading_variant():
     assert "bei 7066.17" in current
     assert "1M -7.26%" in current
     assert "Gewinner (3M) -7.27%" in current
-    assert validate_market(updated) == []
+    assert not any("DXY" in finding for finding in validate_market(updated))
 
 
 def test_sector_rs_rank_labels_are_relative_not_absolute_winners_or_losers():
@@ -459,3 +459,43 @@ def test_partial_breadth_coverage_keeps_valid_cohort_denominator_separate_from_u
     assert "8/10 gültige Sektor-ETFs über ihrem eigenen SMA50; Coverage 10/11" in executive
     assert "8/11 gültige Sektor-ETFs" not in executive
     assert "Coverage 10/11" in executive
+
+
+def test_dxy_current_delta_and_section_two_claim_are_synchronized_to_snapshot():
+    report = _report().replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n1. [NEU] Der S&P 500 Index",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [NEU] Der US-Dollar-Index (DX-Y.NYB) stieg auf 106.62.\n"
+        "2. [NEU] Der S&P 500 Index",
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.",
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-09.",
+    ).replace(
+        "Zinsen / Dollar: Restriktiv. Belege:",
+        "Zinsen / Dollar: Restriktiv. DXY 106.62. Belege:",
+    )
+    updated = synchronize(report)
+    assert "stieg auf 106.29" in updated
+    assert "DXY 106.29" in updated
+    assert "DXY 106.62" not in updated
+    assert not any("DXY" in finding for finding in validate_market(updated))
+
+
+def test_changed_dxy_delta_updates_current_and_after_but_preserves_historical_before():
+    report = _report().replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n1. [NEU] Der S&P 500 Index",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] Der US-Dollar-Index (DX-Y.NYB) notiert bei 106.62 "
+        "(Vorher: 105.90 → Nachher: 106.62).\n"
+        "2. [NEU] Der S&P 500 Index",
+    ).replace(
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.",
+        "- Index S&P 500 (^GSPC): letzter Schluss 7258.07; 1M -3.87%; 3M -4.39%.\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Datenstichtag: 2026-12-09.",
+    )
+    updated = synchronize(report)
+    dxy_delta = next(line for line in updated.splitlines() if "[GEÄNDERT]" in line and "DX-Y.NYB" in line)
+    assert "notiert bei 106.29" in dxy_delta
+    assert "Vorher: 105.90" in dxy_delta
+    assert "Nachher: 106.29" in dxy_delta

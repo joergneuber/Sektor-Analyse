@@ -447,3 +447,28 @@ def test_snapshot_parser_does_not_accept_a_provider_alias_with_the_wrong_ticker(
     )
     findings = gate._validate_five_part_additional_snapshot_metrics(report)
     assert any("Nasdaq Composite" in item for item in findings), findings
+
+
+def test_delta_parser_distinguishes_sp500_close_from_signed_performance():
+    report = _report().replace(
+        "1. [GEÄNDERT] S&P 500 (^GSPC) schließt bei 7196.60 Punkten "
+        "(Vorher: „6984.58“ → Nachher: „7196.60“).",
+        "1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7196.60 Punkte "
+        "(Vorher: 6984.58 → Nachher: 7196.60).\n"
+        "2. [GEÄNDERT] S&P 500 Index (^GSPC) 1M-Performance +2.10% "
+        "(Vorher: -1.00% → Nachher: +2.10%).",
+    ).replace(
+        "2. [GEÄNDERT] US-Dollar-Index",
+        "3. [GEÄNDERT] US-Dollar-Index",
+    )
+    assert validate_five_part_report(report) == []
+
+
+def test_new_dxy_delta_claim_is_compared_to_same_run_snapshot():
+    report = _report().replace(
+        "2. [GEÄNDERT] US-Dollar-Index (DX-Y.NYB) notiert bei 106.05 "
+        "(Vorher: „106.62“ → Nachher: „106.05“).",
+        "2. [NEU] Der US-Dollar-Index (DX-Y.NYB) stieg auf 106.62.",
+    )
+    findings = validate_five_part_report(report)
+    assert any("DXY/Dollar-Proxy" in item and "106.62" in item for item in findings), findings
