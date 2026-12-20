@@ -18,6 +18,8 @@ _HELPER_NAMES = {
     "_trading_radar_apply_report_consistency_gate",
     "_trading_radar_index_snapshot_metrics",
     "_trading_radar_validate_current_index_summary_line",
+    "_trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren",
+    "_trading_radar_five_part_live_market_summary_synchronisieren",
 }
 _SELECTED_NODES = []
 for _node in _PRODUCTION_TREE.body:
@@ -470,6 +472,172 @@ NICHT HANDELBAR: keine Kandidaten
 5. Portfolio-Auswirkung
 Portfolio wird nachgelagert bewertet.
 """
+
+
+
+synchronize_live_snapshot_metrics = _HELPER_NAMESPACE[
+    "_trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren"
+]
+synchronize_five_part_live_summary = _HELPER_NAMESPACE[
+    "_trading_radar_five_part_live_market_summary_synchronisieren"
+]
+
+
+def test_current_executive_vix_is_synchronized_in_compact_and_narrative_formats():
+    historical = "Historischer VIX: 23.77 (Datenstichtag: 2026-12-16)."
+    snapshot = """<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.39 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-18.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-18.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"""
+    summary_formats = (
+        "Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): "
+        "106.29 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-18); "
+        "Cboe Volatility Index (^VIX): 23.77 "
+        "(Quelle: Yahoo Finance (Cboe Global Markets (^VIX)), Datenstichtag: 2026-12-16).",
+        "Dollar, Liquidität und Volatilität: Cboe Volatility Index (^VIX) "
+        "bei 23.77 Punkten (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).",
+    )
+
+    for summary in summary_formats:
+        report = f"""# 1. Trading-Radar
+{summary}
+
+Wichtigste Veränderungen seit dem letzten Bericht:
+{historical}
+Stärkste Belege:
+Aktuelle Marktdaten.
+{snapshot}
+
+# 2. Thesen-Update
+Thesenregister.
+
+# 3. Ereignisradar
+Keine relevanten Ereignisse.
+
+# 4. Assetklassenvergleich
+Relative Stärke.
+
+# 5. Technische Kandidaten
+Keine bestätigten Setups.
+
+# 6. Portfolio & Risiko
+Portfolio geprüft.
+
+# 7. MSCI-Vergleich
+Vergleich geprüft.
+
+# 8. Daten-/Prüfanhang
+Daten geprüft.
+"""
+        synchronized = synchronize_live_snapshot_metrics(report)
+        assert "Cboe Volatility Index (^VIX): 17.39" in synchronized or (
+            "Cboe Volatility Index (^VIX) bei 17.39 Punkten" in synchronized
+        ), synchronized
+        assert "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-18)" in synchronized
+        # The predecessor/history block is intentionally immutable.
+        assert historical in synchronized
+
+
+
+
+def test_post_render_five_part_vix_summary_uses_same_run_snapshot_and_preserves_history():
+    historical = "VIX: 23.77 (Datenstichtag: 2026-12-16)"
+    report = """1. Gesamtmarkt und Marktregime
+EXECUTIVE ENTSCHEIDUNG
+Wichtigste Veränderungen seit dem letzten Bericht:
+{historical}
+Stärkste Belege:
+Aktuelle Marktdaten.
+Dollar, Liquidität und Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.29 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-18); Cboe Volatility Index (^VIX): 23.77 (Quelle: Yahoo Finance (Cboe Global Markets (^VIX)), Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.39 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-18.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-18.
+- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-18.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix.
+
+3. Thesen, Szenarien und Vorschau
+Thesenregister.
+
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+""".format(historical=historical)
+
+    synchronized, findings = synchronize_five_part_live_summary(report)
+
+    assert findings == [], findings
+    assert "Cboe Volatility Index (^VIX): 17.39" in synchronized
+    assert "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-18)" in synchronized
+    assert "US-Dollar-Index DXY (DX-Y.NYB): 106.29" in synchronized
+    assert historical in synchronized
+
+
+
+
+def test_post_render_vix_sync_fails_closed_when_snapshot_vix_is_missing():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Historischer VIX: 23.77 (Datenstichtag: 2026-12-16)
+Stärkste Belege:
+Dollar, Liquidität und Volatilität: Cboe Volatility Index (^VIX): 23.77.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-18.
+- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-18.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix.
+
+3. Thesen, Szenarien und Vorschau
+Thesenregister.
+
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+    synchronized, findings = synchronize_five_part_live_summary(report)
+
+    assert any("aktuelle VIX-Zusammenfassung" in item for item in findings), findings
+    assert "Cboe Volatility Index (^VIX): 23.77" in synchronized
+
+
+
+
+def test_post_render_vix_sync_blocks_malformed_source_annotation():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Historischer VIX: 23.77 (Datenstichtag: 2026-12-16)
+Stärkste Belege:
+Dollar, Liquidität und Volatilität: Cboe Volatility Index (^VIX): 23.77 (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.39 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-18.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix.
+
+3. Thesen, Szenarien und Vorschau
+Thesenregister.
+
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+    synchronized, findings = synchronize_five_part_live_summary(report)
+
+    assert any("VIX-Quellenannotation ist nicht geschlossen" in item for item in findings), findings
+    assert "Cboe Volatility Index (^VIX): 17.39" in synchronized
+    assert "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-18)" not in synchronized
+
 
 
 def test_five_part_consistency_gate_reads_public_sections_and_flags_undated_live_conflicts():
