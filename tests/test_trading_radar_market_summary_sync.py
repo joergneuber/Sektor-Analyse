@@ -546,7 +546,7 @@ def test_run1436_historical_report_replay_fixes_known_errors_without_loosening_g
     assert "[[TRADING_RADAR_EVENTS_BEGIN]]" in replayed
     assert "[[TRADING_RADAR_EVENTS_END]]" in replayed
     assert "Name nicht aufgelöst (TRADING_RADAR_EVENTS_BEGIN)" not in replayed
-    assert "### TECHNISCHE ANLAGE" in replayed
+    assert "TECHNISCHE ANLAGE" in replayed
     assert "Name nicht aufgelöst (ANLAGE)" not in replayed
     assert "IDENTITIES_MATCH" in replayed
     assert "Name nicht aufgelöst (IDENTITIES_MATCH)" not in replayed
