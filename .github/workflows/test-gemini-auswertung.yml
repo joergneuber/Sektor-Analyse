@@ -83,13 +83,19 @@ jobs:
           SELECT_OUTCOME: ${{ steps.latest-main-run.outcome }}
           DOWNLOAD_OUTCOME: ${{ steps.report-file.outcome }}
           AUDIT_OUTCOME: ${{ steps.dynamic-report-audit.outcome }}
+          REPORT_STATUS: ${{ steps.dynamic-report-audit.outputs.report_status || 'UNKNOWN' }}
+          REPORT_FINDINGS: ${{ steps.dynamic-report-audit.outputs.finding_count || '-1' }}
+          AUDIT_TECHNICAL_ERRORS: ${{ steps.dynamic-report-audit.outputs.technical_error_count || '-1' }}
           BITCOIN_OUTCOME: ${{ steps.bitcoin-metals.outcome }}
           PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
         run: |
           set -euo pipefail
-          echo "REGRESSION_FINAL | latest_run_selection=$SELECT_OUTCOME | report_download=$DOWNLOAD_OUTCOME | dynamic_report_audit=$AUDIT_OUTCOME | pytest=$PYTEST_OUTCOME"
+          echo "REGRESSION_FINAL | latest_run_selection=$SELECT_OUTCOME | report_download=$DOWNLOAD_OUTCOME | dynamic_report_audit=$AUDIT_OUTCOME | report_status=$REPORT_STATUS | report_findings=$REPORT_FINDINGS | audit_technical_errors=$AUDIT_TECHNICAL_ERRORS | pytest=$PYTEST_OUTCOME"
           [ "$SELECT_OUTCOME" = "success" ] || { echo "::error::Letzter Hauptlauf konnte nicht ermittelt werden."; exit 1; }
           [ "$DOWNLOAD_OUTCOME" = "success" ] || { echo "::error::Bericht des letzten Hauptlaufs fehlt oder konnte nicht geladen werden."; exit 1; }
-          [ "$AUDIT_OUTCOME" = "success" ] || { echo "::error::Dynamische Prüfung des letzten Hauptlauf-Berichts ist fehlgeschlagen."; exit 1; }
+          [ "$AUDIT_OUTCOME" = "success" ] || { echo "::error::Dynamische Prüfung des letzten Hauptlauf-Berichts war technisch nicht ausführbar."; exit 1; }
+          [ "$AUDIT_TECHNICAL_ERRORS" = "0" ] || { echo "::error::Mindestens ein Report-Validator konnte nicht vollständig ausgeführt werden."; exit 1; }
+          [ "$REPORT_STATUS" = "FINAL" ] || { echo "::error::Letzter Hauptlauf ist fachlich NICHT_FINAL; die gefundenen Befunde bleiben release-blockierend."; exit 1; }
+          [ "$REPORT_FINDINGS" = "0" ] || { echo "::error::Der letzte Hauptlauf enthält fachliche Report-Findings; keine Freigabe."; exit 1; }
           [ "$BITCOIN_OUTCOME" = "success" ] || { echo "::error::Bitcoin-/Edelmetall-Test fehlgeschlagen."; exit 1; }
           [ "$PYTEST_OUTCOME" = "success" ] || { echo "::error::Pytest-Regression fehlgeschlagen."; exit 1; }
