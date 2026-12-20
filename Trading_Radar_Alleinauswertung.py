@@ -22866,50 +22866,95 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
             updated.append(content + ending)
         executive = "".join(updated)
 
-    # Rebuild section 1 into the original report without disturbing other sections.
-    section1_match = re.search(
-        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
-        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
-        text,
-    )
-    if section1_match:
+    # Rebuild the sections using the active public contract. The previous
+    # implementation searched only for legacy headings ("1. Trading-Radar"
+    # and "4. Assetklassenvergleich"). In the five-section contract those
+    # headings are "1. Gesamtmarkt und Marktregime" and
+    # "2. Relative Stärke und Kapitalrotation". As a result, synchronized
+    # values were calculated but silently never written back to the report.
+    public_matches = _trading_radar_public_section_matches(text)
+    if len(public_matches) == 5:
+        # Section 1: replace the complete market-regime body.
+        first_body_start = public_matches[0].end()
+        first_body_end = public_matches[1].start()
         text = (
-            text[:section1_match.start("body")]
-            + executive
-            + text[section1_match.end("body"):]
+            text[:first_body_start]
+            + "\n\n"
+            + executive.strip("\r\n")
+            + "\n\n"
+            + text[first_body_end:]
         )
 
-    # Replace the model-authored early summary with the canonical matrix
-    # summaries. The later matrix lines themselves are left unchanged.
-    section4_match = re.search(
-        r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?4[.)·][ \t]*Assetklassenvergleich[^\r\n]*\r?\n)"
-        r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?5[.)·][ \t]*Technische Kandidaten\b)",
-        text,
-    )
-    if section4_match:
-        original_body = section4_match.group("body")
-        leading_ws = re.match(r"^\s*", original_body).group(0)
-        trailing_ws = re.search(r"\s*$", original_body).group(0)
-        body = leading_ws + asset.strip("\r\n") + trailing_ws
-        matrix_start = re.search(
-            r"(?im)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);", body
-        )
-        if matrix_start:
-            prefix = body[:matrix_start.start()]
-            suffix = body[matrix_start.start():]
-            for key, canonical in canonical_summaries.items():
-                prefix = re.sub(
-                    rf"(?im)^\s*{key}\s*:\s*[^\r\n]*$",
-                    canonical,
-                    prefix,
-                    count=1,
-                )
-            body = prefix + suffix
-            text = (
-                text[:section4_match.start("body")]
-                + body
-                + text[section4_match.end("body"):]
+        # Recompute offsets after replacing section 1. Logical section 4
+        # (relative strength) is public section 2 in the five-section contract.
+        public_matches = _trading_radar_public_section_matches(text)
+        if len(public_matches) == 5:
+            body = asset.strip("\r\n")
+            matrix_start = re.search(
+                r"(?im)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);", body
             )
+            if matrix_start:
+                prefix = body[:matrix_start.start()]
+                suffix = body[matrix_start.start():]
+                for key, canonical in canonical_summaries.items():
+                    prefix = re.sub(
+                        rf"(?im)^\s*{key}\s*:\s*[^\r\n]*$",
+                        canonical,
+                        prefix,
+                        count=1,
+                    )
+                body = prefix + suffix
+                text = (
+                    text[:public_matches[1].end()]
+                    + "\n\n"
+                    + body.strip("\r\n")
+                    + "\n\n"
+                    + text[public_matches[2].start():]
+                )
+    else:
+        # Backward compatibility for reports that still use the legacy
+        # eight-section contract.
+        section1_match = re.search(
+            r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?1[.)·][ \t]*Trading-Radar[^\r\n]*\r?\n)"
+            r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?2[.)·][ \t]*Thesen-Update\b)",
+            text,
+        )
+        if section1_match:
+            text = (
+                text[:section1_match.start("body")]
+                + executive
+                + text[section1_match.end("body"):]
+            )
+
+        section4_match = re.search(
+            r"(?ims)^(?P<header>[ \t]*(?:#{1,6}\s*)?4[.)·][ \t]*Assetklassenvergleich[^\r\n]*\r?\n)"
+            r"(?P<body>.*?)(?=^[ \t]*(?:#{1,6}\s*)?5[.)·][ \t]*Technische Kandidaten\b)",
+            text,
+        )
+        if section4_match:
+            original_body = section4_match.group("body")
+            leading_ws = re.match(r"^\s*", original_body).group(0)
+            trailing_ws = re.search(r"\s*$", original_body).group(0)
+            body = leading_ws + asset.strip("\r\n") + trailing_ws
+            matrix_start = re.search(
+                r"(?im)^Relative-Stärke-Matrix\s*\((?:adjusted close|adj close);", body
+            )
+            if matrix_start:
+                prefix = body[:matrix_start.start()]
+                suffix = body[matrix_start.start():]
+                for key, canonical in canonical_summaries.items():
+                    prefix = re.sub(
+                        rf"(?im)^\s*{key}\s*:\s*[^\r\n]*$",
+                        canonical,
+                        prefix,
+                        count=1,
+                    )
+                body = prefix + suffix
+                text = (
+                    text[:section4_match.start("body")]
+                    + body
+                    + text[section4_match.end("body"):]
+                )
     return _trading_radar_false_rs_entity_expansion_normalisieren(
         _trading_radar_relative_staerke_matrix_duplikate_bereinigen(text)
     )
