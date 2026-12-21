@@ -2799,3 +2799,106 @@ def test_m08_treats_spaced_betroffene_these_field_as_event_continuation():
     )
     errors = gate.validate_report(report)
     assert not any(error.startswith("M-08:") for error in errors), errors
+
+
+def _five_part_sector_rs_report(*, matrix_xle="-2.50", thesis_line="", technical_line="", portfolio_line=""):
+    rows = [
+        "- Rohstoff-ETF (XLB) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Kommunikations-ETF (XLC) 1M-RS +0.10%; 3M-RS +0.20%",
+        f"- Energie-ETF (XLE) 1M-RS +1.00%; 3M-RS {matrix_xle}%",
+        "- Finanz-ETF (XLF) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Industrie-ETF (XLI) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Technologie-ETF (XLK) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Immobilien-ETF (XLRE) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Gesundheit-ETF (XLV) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Zyklischer-Konsum-ETF (XLY) 1M-RS +0.10%; 3M-RS +0.20%",
+    ]
+    return (
+        "1. Gesamtmarkt und Marktregime\nMarktregime: neutral.\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+        "Relative-Stärke-Matrix (Adj Close)\nGemeinsamer Datenstichtag: 2026-12-18\n"
+        "Sektoren (SPY-relative Verhältnis-RS):\n" + "\n".join(rows) + "\n"
+        "3. Thesen, Szenarien und Vorschau\n" + thesis_line + "\n"
+        "4. Technische Kandidaten und Trading\n" + technical_line + "\n"
+        "5. Portfolio-Auswirkung\n" + portfolio_line + "\n"
+    )
+
+
+def test_five_part_gate_rejects_xle_3m_conflict_in_thesis_against_matrix():
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+        thesis_line="Gegenbeleg: Energie-ETF (XLE) (-2.50% 3M-RS); Datenstichtag: 2026-12-18.",
+    ).replace("(-2.50% 3M-RS)", "(+1.90% 3M-RS)", 1)
+    findings = gate._validate_five_part_sector_rs_consistency(report)
+    assert any("XLE" in item and "Thesenabschnitt" in item for item in findings), findings
+    integrated_findings = gate.validate_five_part_report(report)
+    assert any("XLE" in item and "Thesenabschnitt" in item for item in integrated_findings), integrated_findings
+
+
+def test_five_part_gate_checks_sector_rs_in_technical_and_portfolio_sections():
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+        technical_line="Energie-ETF (XLE) 3M-RS +1.90%; Datenstichtag: 2026-12-18.",
+        portfolio_line="XLE (Energie-ETF) 3M-RS +1.90%; Datenstichtag: 2026-12-18.",
+    )
+    findings = gate._validate_five_part_sector_rs_consistency(report)
+    assert any("Technische-Kandidaten-Abschnitt" in item for item in findings), findings
+    assert any("Portfolio-Abschnitt" in item for item in findings), findings
+
+
+def test_five_part_gate_checks_all_eleven_sector_etfs_and_does_not_confuse_1m_with_3m():
+    report = _five_part_sector_rs_report(matrix_xle="-2.50")
+    # XLE's 1M value intentionally differs; this is not a 3M conflict.
+    assert gate._validate_five_part_sector_rs_consistency(report) == []
+    tampered = report.replace("XLRE) 1M-RS +0.10%; 3M-RS +0.20%", "XLRE) 1M-RS +0.10%; 3M-RS +9.20%")
+    # Add a current same-date XLRE counter-observation in another public section.
+    tampered = tampered.replace("3. Thesen, Szenarien und Vorschau", "3. Thesen, Szenarien und Vorschau\nImmobilien-ETF (XLRE) 3M-RS +8.20%; Datenstichtag: 2026-12-18")
+    findings = gate._validate_five_part_sector_rs_consistency(tampered)
+    assert any("XLRE" in item for item in findings), findings
+
+
+def test_legacy_fallback_sector_rs_consistency_covers_all_eleven_etfs():
+    report = """1. Trading-Radar
+EXECUTIVE ENTSCHEIDUNG
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: NICHT VERIFIZIERBAR
+Stärkste Belege: keine.
+
+2. Thesen-Update
+Immobilien-ETF (XLRE) 3M-RS +9.00%; Datenstichtag: 2026-12-18.
+
+3. Ereignisradar
+Keine.
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix
+Gemeinsamer Datenstichtag: 2026-12-18
+Sektoren (SPY-relative Verhältnis-RS):
+- Rohstoff-ETF (XLB) 1M-RS +0.10%; 3M-RS +0.20%
+- Kommunikations-ETF (XLC) 1M-RS +0.10%; 3M-RS +0.20%
+- Energie-ETF (XLE) 1M-RS +0.10%; 3M-RS +0.20%
+- Finanz-ETF (XLF) 1M-RS +0.10%; 3M-RS +0.20%
+- Industrie-ETF (XLI) 1M-RS +0.10%; 3M-RS +0.20%
+- Technologie-ETF (XLK) 1M-RS +0.10%; 3M-RS +0.20%
+- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +0.20%
+- Immobilien-ETF (XLRE) 1M-RS +0.10%; 3M-RS +0.20%
+- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +0.20%
+- Gesundheit-ETF (XLV) 1M-RS +0.10%; 3M-RS +0.20%
+- Zyklischer-Konsum-ETF (XLY) 1M-RS +0.10%; 3M-RS +0.20%
+
+5. Technische Kandidaten
+Keine.
+
+6. Portfolio & Risiko
+Keine.
+
+7. MSCI-Vergleich
+Keine.
+
+8. Daten-/Prüfanhang
+Keine.
+"""
+    findings = gate.validate_executive_market_metric_consistency(report)
+    assert any("XLRE" in item and "Thesenabschnitt" in item for item in findings), findings

@@ -1601,3 +1601,155 @@ def test_final_name_ticker_audit_uses_run_bound_source_map(monkeypatch):
 def test_final_name_ticker_audit_fails_closed_without_source_map(monkeypatch):
     monkeypatch.delattr(radar, "_GEMINI_EINGABEDATEIEN_AUSWERTUNG", raising=False)
     assert radar._trading_radar_final_name_ticker_source_files() == {}
+
+
+def test_five_part_public_report_is_valid_predecessor_and_post_render_delta_auditable():
+    previous = """1. Gesamtmarkt und Marktregime
+Executive Entscheidung.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. Marktbreite bleibt bei 8/11.
+
+2. Relative Stärke und Kapitalrotation
+Matrix.
+
+3. Thesen, Szenarien und Vorschau
+These.
+
+4. Technische Kandidaten und Trading
+Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+    current = previous.replace("Marktbreite bleibt bei 8/11.", "Marktbreite bleibt bei 8/11.", 1)
+
+    assert radar._trading_radar_vorbericht_text_gueltig(previous)
+    assert radar._extrahiere_trading_radar_delta_aussagen(previous) == [
+        "Marktbreite bleibt bei 8/11."
+    ]
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert len(comparison["unveraendert"]) == 1
+
+
+def test_five_part_public_report_with_malformed_section_contract_is_not_valid_predecessor():
+    malformed = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. Aussage.
+
+2. Relative Stärke und Kapitalrotation
+Matrix.
+
+3. Thesen, Szenarien und Vorschau
+These.
+
+4. Technische Kandidaten und Trading
+Kandidaten.
+"""
+    assert not radar._trading_radar_vorbericht_text_gueltig(malformed)
+    assert radar.vergleiche_trading_radar_vorberichte(malformed, malformed)["status"] == "NICHT_VERIFIZIERBAR"
+
+
+def test_post_render_audit_reconciles_verified_status_and_fails_closed_on_mismatch():
+    report_text = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. Aussage.
+
+2. Relative Stärke und Kapitalrotation
+Matrix.
+
+3. Thesen, Szenarien und Vorschau
+These.
+
+4. Technische Kandidaten und Trading
+Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio.
+TRADING_RADAR_FACHLICH_FINAL=FINAL
+"""
+    matched, findings = radar._trading_radar_post_render_vorbericht_status_pruefen(
+        report_text, "VERIFIZIERT"
+    )
+    assert matched == report_text
+    assert findings == []
+
+    blocked, findings = radar._trading_radar_post_render_vorbericht_status_pruefen(
+        report_text, "NICHT_VERIFIZIERBAR"
+    )
+    assert findings and "Post-Render-Audit" in findings[0]
+    assert "Vorberichtvergleich: NICHT VERIFIZIERBAR" in blocked
+    assert "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" in blocked
+    assert "TRADING_RADAR_FACHLICH_FINAL=FINAL" not in blocked
+
+
+def test_post_render_audit_rejects_duplicate_or_malformed_status_lines():
+    report_text = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+Vorberichtvergleich: VERIFIZIERT (vom Modell ergänzt)
+1. Aussage.
+
+2. Relative Stärke und Kapitalrotation
+Matrix.
+
+3. Thesen, Szenarien und Vorschau
+These.
+
+4. Technische Kandidaten und Trading
+Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio.
+TRADING_RADAR_FACHLICH_FINAL=FINAL
+"""
+    blocked, findings = radar._trading_radar_post_render_vorbericht_status_pruefen(
+        report_text, "VERIFIZIERT"
+    )
+    assert findings
+    assert "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL" in blocked
+    assert blocked.count("Vorberichtvergleich: NICHT VERIFIZIERBAR") == 2
+
+
+def test_legacy_predecessor_and_public_five_part_current_report_are_comparable():
+    previous = report(["1. Marktbreite bleibt bei 8/11."])
+    current = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [UNVERÄNDERT] Marktbreite bleibt bei 8/11.
+Stärkste Belege: Marktbreite bleibt bei 8/11.
+
+2. Relative Stärke und Kapitalrotation
+Matrix.
+
+3. Thesen, Szenarien und Vorschau
+These.
+
+4. Technische Kandidaten und Trading
+Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert len(comparison["unveraendert"]) == 1
+
+
+def test_new_delta_claim_already_present_outside_previous_delta_is_rejected():
+    previous = report([]).replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: Marktbreite bleibt bei 8/11.",
+        1,
+    )
+    current = with_verified_status(report([
+        "1. [NEU] Marktbreite bleibt bei 8/11."
+    ]))
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert comparison["neu"] == ["Marktbreite bleibt bei 8/11."]
+    findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert any("bereits enthalten oder ihm zu ähnlich" in item for item in findings), findings
