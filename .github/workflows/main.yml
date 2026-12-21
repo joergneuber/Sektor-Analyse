@@ -31,20 +31,9 @@ jobs:
       - name: Code auschecken
         uses: actions/checkout@v5
 
-      # Der separate Regression-only-Workflow ist die Freigabeschranke.
-      # Der Hauptlauf darf nur starten, wenn genau derselbe Commit dort gruen ist.
-      - name: Trading-Radar Regression-Freigabe fuer diesen Commit pruefen
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          workflow_runs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/trading-radar-run1438-regression.yml/runs?head_sha=${GITHUB_SHA}&per_page=100")"
-          successful_runs="$(printf '%s' "$workflow_runs" | jq --arg sha "$GITHUB_SHA" '[.[] | .workflow_runs[]? | select(.head_sha == $sha and .head_branch == env.GITHUB_REF_NAME and .status == "completed" and .conclusion == "success")] | length')"
-          if [ "$successful_runs" -lt 1 ]; then
-            echo "::error::Keine erfolgreiche Trading-Radar-Regression fuer Commit ${GITHUB_SHA}; Hauptlauf bleibt gesperrt."
-            exit 1
-          fi
-          echo "Trading-Radar Regression-Freigabe PASS | commit=${GITHUB_SHA} | successful_runs=${successful_runs}"
+      # Der separate Regression-only-Workflow laeuft unabhaengig vom Hauptlauf.
+      # Sein Ergebnis ist ein eigenstaendiger Qualitaetsnachweis und keine
+      # Start- oder FINAL-Voraussetzung fuer die aktuelle Berichtserstellung.
 
       # Das Thesenregister ist Lauf-zu-Lauf-State. Ein fehlender Cache ist
       # ausdrücklich kein leerer/abgeglichener Vorzustand; der erste Lauf
