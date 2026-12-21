@@ -1026,6 +1026,200 @@ def normalize_public_report_tokens(report: str) -> str:
     text = macro_block.sub(_clarify_macro_gates, text)
     return text
 
+
+def synchronize_public_sector_rs_claims(report: str) -> str:
+    """Bind current public 3M sector-RS claims to the section-2 canonical matrix.
+
+    Candidate-specific dates remain untouched. Every synchronized RS claim gets
+    its own explicit Sektor-RS-Datenstichtag field. Historical predecessor-delta
+    statements are deliberately preserved verbatim.
+    """
+    text = str(report or "")
+    sections = extract_public_sections(text)
+    matrix_section = sections.get("relative_staerke_kapitalrotation", "")
+    if not matrix_section:
+        return text
+
+    date_match = re.search(
+        r"(?im)^[ \t]*(?:Gemeinsamer(?: abgeschlossener)?[ \t]+)?Datenstichtag[ \t]*:[ \t]*"
+        r"(20\d{2}-\d{2}-\d{2})(?=T|[ \t]|$)",
+        matrix_section,
+    )
+    matrix_date = date_match.group(1) if date_match else None
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    matrix_value_candidates: dict[str, set[str]] = {}
+    for line in matrix_section.splitlines():
+        # Only canonical ETF rows carrying both horizons define the matrix.
+        # Nearby narrative claims in section 2 are checked/rewritten against it.
+        if not (
+            re.match(r"^[ \t]*[-*•]", line)
+            and re.search(r"(?i)\b1M(?:-RS)?\b", line)
+            and re.search(r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b", line)
+        ):
+            continue
+        ticker_match = re.search(r"(?i)\((XLRE|XL[A-Z])\)", line)
+        if not ticker_match:
+            continue
+        ticker = ticker_match.group(1).upper()
+        if ticker not in tickers:
+            continue
+        value_match = re.search(
+            r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\s*(?:bei|:|=)?\s*"
+            r"([+-]?\d+(?:[.,]\d+)?)\s*%?",
+            line,
+        )
+        if value_match is None:
+            value_match = re.search(
+                r"(?i)([+-]?\d+(?:[.,]\d+)?)\s*%?\s*"
+                r"3M(?:[- ](?:RS|Relative[- ]Stärke))\b",
+                line,
+            )
+        if value_match:
+            matrix_value_candidates.setdefault(ticker, set()).add(value_match.group(1))
+    matrix_values = {
+        ticker: next(iter(values))
+        for ticker, values in matrix_value_candidates.items()
+        if len(values) == 1
+    }
+    if not matrix_date or any(ticker not in matrix_values for ticker in tickers):
+        # The renderer cannot certify a partial or undated authority. Leave the
+        # report untouched; the downstream gate reports the missing provenance.
+        return text
+
+    heading_matches = public_section_matches(text)
+    if len(heading_matches) != 5:
+        return text
+    # Synchronize current claims in all five sections. The section-2 matrix
+    # rows remain authoritative; section-1 predecessor deltas stay historical.
+    replacements: list[tuple[int, int, str]] = []
+    for index, heading in enumerate(heading_matches):
+        number = int(heading.group("number"))
+        if number not in {1, 2, 3, 4, 5}:
+            continue
+        end = heading_matches[index + 1].start() if index + 1 < len(heading_matches) else len(text)
+        body = text[heading.end():end]
+        lines = body.splitlines(keepends=True)
+        in_historical_delta = False
+        output_lines = []
+        for raw_line in lines:
+            line = raw_line.rstrip("\r\n")
+            ending = raw_line[len(line):]
+            if re.search(
+                r"(?i)^\s*(?:\*\*|__)?(?:Wichtigste Veränderungen seit dem letzten Bericht|ENTFALLEN AUS DER DELTA-LISTE)",
+                line,
+            ):
+                # Both predecessor-delta sections are historical evidence. Keep
+                # their complete bullet blocks verbatim until the next current
+                # evidence heading; never rewrite them from today's RS matrix.
+                in_historical_delta = True
+                output_lines.append(raw_line)
+                continue
+            if in_historical_delta and re.search(
+                r"(?i)^\s*(?:\*\*|__)?(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b",
+                line,
+            ):
+                in_historical_delta = False
+            if in_historical_delta or re.search(r"(?i)^\s*ENTFALLEN AUS DER DELTA-LISTE", line):
+                output_lines.append(raw_line)
+                continue
+            if not re.search(r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b", line):
+                output_lines.append(raw_line)
+                continue
+            # The section-2 matrix rows are the authority, not derived claims.
+            if number == 2 and re.search(r"(?i)\b1M(?:-RS)?\b", line):
+                output_lines.append(raw_line)
+                continue
+            ticker_pattern = re.compile(
+                r"(?i)(?<![A-Z0-9])(" + "|".join(tickers) + r")(?![A-Z0-9])"
+            )
+            ticker_matches = list(ticker_pattern.finditer(line))
+            marker_matches = list(re.finditer(
+                r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b",
+                line,
+            ))
+            if not ticker_matches or not marker_matches:
+                output_lines.append(raw_line)
+                continue
+
+            # Handle both single-ETF and compact multi-ETF summary lines. Each
+            # 3M marker is paired with its nearest ETF ticker, then only that
+            # marker's numeric value is replaced from the canonical matrix.
+            value_replacements = []
+            parse_failed = False
+            for marker_match in marker_matches:
+                tail_start = marker_match.end()
+                tail = line[tail_start:tail_start + 180]
+                value_match = re.match(
+                    r"(?i)\s*(?:[:=]\s*)?\(?\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%?",
+                    tail,
+                )
+                value_start = value_end = None
+                if value_match is not None:
+                    value_start = tail_start + value_match.start("value")
+                    value_end = tail_start + value_match.end("value")
+                else:
+                    value_match = re.search(
+                        r"(?i)\bbei\s*\(?\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%?",
+                        tail,
+                    )
+                    if value_match is not None:
+                        value_start = tail_start + value_match.start("value")
+                        value_end = tail_start + value_match.end("value")
+                if value_match is None:
+                    prefix_start = max(0, marker_match.start() - 180)
+                    prefix = line[prefix_start:marker_match.start()]
+                    value_match = re.search(
+                        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%?\s*\)?\s*$",
+                        prefix,
+                    )
+                    if value_match is not None:
+                        value_start = prefix_start + value_match.start("value")
+                        value_end = prefix_start + value_match.end("value")
+
+                if value_start is None or value_end is None:
+                    parse_failed = True
+                    break
+                nearest_ticker = min(
+                    ticker_matches,
+                    key=lambda match: abs(
+                        (match.start() + match.end()) / 2 - (value_start + value_end) / 2
+                    ),
+                )
+                if abs(nearest_ticker.start() - value_start) > 180:
+                    parse_failed = True
+                    break
+                ticker = nearest_ticker.group(1).upper()
+                if value_start is None or value_end is None or ticker not in matrix_values:
+                    parse_failed = True
+                    break
+                value_replacements.append((value_start, value_end, matrix_values[ticker]))
+
+            if parse_failed or not value_replacements:
+                output_lines.append(raw_line)
+                continue
+            updated = line
+            for value_start, value_end, canonical_value in sorted(value_replacements, reverse=True):
+                updated = updated[:value_start] + canonical_value + updated[value_end:]
+            rs_date = re.search(r"(?i)Sektor-RS-Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}", updated)
+            if rs_date:
+                updated = re.sub(
+                    r"(?i)(Sektor-RS-Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                    lambda m: m.group(1) + matrix_date,
+                    updated,
+                    count=1,
+                )
+            else:
+                updated += ("; " if updated.rstrip().endswith((".", ";")) is False else " ") + (
+                    f"Sektor-RS-Datenstichtag: {matrix_date}"
+                )
+            output_lines.append(updated + ending)
+        new_body = "".join(output_lines)
+        replacements.append((heading.end(), end, new_body))
+    for start, end, new_body in reversed(replacements):
+        text = text[:start] + new_body + text[end:]
+    return text
+
+
 def render_five_part_report(
     legacy_report: str, *, annex: Mapping[str, Any], input_files: Mapping[str, Any],
     report_date: dt.date | None = None,
@@ -1114,6 +1308,7 @@ def render_five_part_report(
     # abbreviation RS. Restore only the known exact corruption forms before
     # the public contract and downstream gates inspect the final artifact.
     final = normalize_public_report_tokens(final)
+    final = synchronize_public_sector_rs_claims(final)
     errors.extend(validate_five_part_structure(final))
     final_lines = set(final.splitlines())
     expected_open_lines = [line for line in open_positions_block.splitlines() if line.startswith("OFFEN #")]

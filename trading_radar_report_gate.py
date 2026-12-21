@@ -4594,113 +4594,226 @@ def _validate_five_part_macro_gate_coherence(text: str, *, require_macro: bool =
     return errors
 
 def _validate_five_part_sector_rs_consistency(text: str) -> list[str]:
-    """Bind every current sector 3M-RS claim to the same-run section-2 matrix.
+    """Bind all current 3M sector-RS claims in all five public sections to section 2.
 
-    Historical predecessor-delta rows are excluded. All eleven sector ETFs are
-    checked across the five public sections; 1M observations are never parsed as
-    3M observations, and explicitly different observation dates are not mixed.
+    The section-2 matrix is the only authority. Both ticker/value orderings are
+    recognized. Candidate-data dates are never used as sector-RS dates; missing
+    inline RS dates inherit the matrix cutoff, while explicit RS dates must agree.
+    Historical predecessor-delta statements are excluded from current checks.
     """
     from trading_radar_five_part import extract_public_sections
 
     sections = extract_public_sections(str(text or ""))
-    executive = sections.get("gesamtmarkt_marktregime", "")
+    keys = (
+        "gesamtmarkt_marktregime",
+        "relative_staerke_kapitalrotation",
+        "thesen_szenarien_vorschau",
+        "technische_kandidaten_trading",
+        "portfolio_auswirkung",
+    )
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
     matrix_section = sections.get("relative_staerke_kapitalrotation", "")
-    thesis = sections.get("thesen_szenarien_vorschau", "")
-    technical = sections.get("technische_kandidaten_trading", "")
-    portfolio = sections.get("portfolio_auswirkung", "")
-    if not matrix_section:
-        return []
-
-    # Exclude historical before/after delta statements from current executive
-    # observations, while retaining every other current market assertion.
-    executive_current = re.sub(
-        r"(?ims)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*.*?"
-        r"(?=^[ \t]*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b|\Z)",
-        "", executive,
+    has_matrix = bool(
+        re.search(r"(?im)^\s*Sektoren\s*\(.*\bSPY\b.*relative\s+Verhältnis-RS\)\s*:", matrix_section)
+        and re.search(
+            r"(?im)^[ \t]*[-*•].*\b1M(?:-RS)?\b.*\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b",
+            matrix_section,
+        )
     )
-    executive_current = re.sub(
-        r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*\r?\n"
-        r"(?:[ \t]*[-*•][^\r\n]*(?:\r?\n|$))*", "", executive_current,
+    has_any_current_rs_claim = any(
+        re.search(r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b", sections.get(key, ""))
+        and any(
+            re.search(rf"(?i)(?<![A-Z0-9]){ticker}(?![A-Z0-9])", line)
+            for line in sections.get(key, "").splitlines()
+            for ticker in tickers
+        )
+        for key in keys
     )
+    if not has_matrix:
+        return (
+            ["M-11-SEKTOR-RS: Abschnitt 2 mit kanonischer Sektor-RS-Matrix fehlt."]
+            if has_any_current_rs_claim else []
+        )
 
-    matrix_date_match = re.search(
-        r"(?i)(?:gemeinsamer(?: abgeschlossener)?\s+)?Datenstichtag\s*:?\s*(20\d{2}-\d{2}-\d{2})",
+    date_match = re.search(
+        r"(?im)^[ \t]*(?:Gemeinsamer(?: abgeschlossener)?[ \t]+)?Datenstichtag[ \t]*:[ \t]*"
+        r"(20\d{2}-\d{2}-\d{2})(?=T|[ \t]|$)",
         matrix_section,
     )
-    matrix_date = matrix_date_match.group(1) if matrix_date_match else None
+    matrix_date = date_match.group(1) if date_match else None
 
-    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    marker = re.compile(r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b")
 
-    def observations(section: str, ticker: str, default_date: str | None = None):
-        found = []
+    def line_observations(section: str, ticker: str, *, is_candidate_section: bool = False):
+        observations = []
         for line in section.splitlines():
-            # Bind to the exact ticker and exact 3M token on this line. Do not
-            # let the next ETF or a 1M value supply the observation.
-            ticker_matches = list(re.finditer(rf"(?<![A-Z0-9]){re.escape(ticker)}(?![A-Z0-9])", line, re.I))
-            for index, ticker_match in enumerate(ticker_matches):
-                end = ticker_matches[index + 1].start() if index + 1 < len(ticker_matches) else len(line)
-                segment = line[ticker_match.end():end]
-                value_match = re.search(
-                    r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))?\s*(?:bei|:|=)?\s*"
-                    r"\(?\s*([+-]?\d+(?:[.,]\d+)?)\s*%?",
-                    segment,
+            if not marker.search(line):
+                continue
+            indicator = re.search(r"(?i)\bIndikatoren\s*:", line)
+            if indicator:
+                searchable = line[indicator.end():]
+            elif re.search(
+                r"(?i)\b(?:Eintrittsbedingung|Bestätigungstrigger|Invalidierungstrigger)\s*:",
+                line,
+            ):
+                continue
+            else:
+                searchable = line
+
+            # Pair each 3M-RS marker with the nearest sector ticker. This is
+            # essential for compact multi-ETF summary lines where several
+            # tickers and values occur on one line.
+            ticker_pattern = re.compile(
+                r"(?i)(?<![A-Z0-9])(" + "|".join(tickers) + r")(?![A-Z0-9])"
+            )
+            ticker_matches = list(ticker_pattern.finditer(searchable))
+            if not ticker_matches:
+                continue
+
+            for marker_match in marker.finditer(searchable):
+                # Parse only the value belonging to this marker. A value may
+                # follow the marker (including descriptive "bei" wording) or
+                # precede it ("+1.90% 3M-RS").
+                tail_start = marker_match.end()
+                tail = searchable[tail_start:tail_start + 180]
+                value_match = re.match(
+                    r"(?i)\s*(?:[:=]\s*)?\(?\s*([+-]?\d+(?:[.,]\d+)?)\s*%?",
+                    tail,
                 )
-                if not value_match:
-                    # Rotation summaries use the inverse order: TICKER (value 3M-RS).
+                value_position = None
+                if value_match is not None:
+                    value_position = tail_start + value_match.start(1)
+                else:
                     value_match = re.search(
-                        r"(?i)\(\s*([+-]?\d+(?:[.,]\d+)?)\s*%\s*3M(?:[- ](?:RS|Relative[- ]Stärke))?\s*\)",
-                        segment,
+                        r"(?i)\bbei\s*\(?\s*([+-]?\d+(?:[.,]\d+)?)\s*%?",
+                        tail,
                     )
-                if not value_match:
+                    if value_match is not None:
+                        value_position = tail_start + value_match.start(1)
+                if value_match is None:
+                    prefix_start = max(0, marker_match.start() - 180)
+                    prefix = searchable[prefix_start:marker_match.start()]
+                    value_match = re.search(
+                        r"([+-]?\d+(?:[.,]\d+)?)\s*%?\s*\)?\s*$",
+                        prefix,
+                    )
+                    if value_match is not None:
+                        value_position = prefix_start + value_match.start(1)
+                if value_match is None or value_position is None:
                     continue
-                date_match = re.search(
-                    r"(?i)(?:Datenstichtag|Datenstand)\s*:?\s*(20\d{2}-\d{2}-\d{2})",
+
+                # Associate by the numeric value's position, not by the 3M
+                # marker: in compact summaries the marker may sit closer to
+                # the next ticker even though its value belongs to the prior.
+                nearest_ticker = min(
+                    ticker_matches,
+                    key=lambda match: abs(
+                        (match.start() + match.end()) / 2 - value_position
+                    ),
+                )
+                if abs(nearest_ticker.start() - value_position) > 180:
+                    continue
+                try:
+                    value = float(value_match.group(1).replace(",", "."))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+
+                rs_date_match = re.search(
+                    r"(?i)\bSektor-RS-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
                     line,
                 )
-                observed_date = date_match.group(1) if date_match else default_date
-                try:
-                    found.append((float(value_match.group(1).replace(",", ".")), observed_date))
-                except ValueError:
-                    continue
-        return found
+                if rs_date_match:
+                    observed_date = rs_date_match.group(1)
+                elif not is_candidate_section:
+                    generic_date = re.search(
+                        r"(?i)\b(?:Datenstichtag|Datenstand)\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                        line,
+                    )
+                    observed_date = generic_date.group(1) if generic_date else matrix_date
+                else:
+                    observed_date = matrix_date
+                if nearest_ticker.group(1).upper() == ticker:
+                    observations.append((value, observed_date))
+        return observations
 
-    errors = []
-    comparison_sections = (
-        ("Executive-Abschnitt", executive_current),
-        ("Thesenabschnitt", thesis),
-        ("Technische-Kandidaten-Abschnitt", technical),
-        ("Portfolio-Abschnitt", portfolio),
+    errors: list[str] = []
+    if not matrix_date:
+        errors.append("M-11-SEKTOR-RS: kanonischer Matrix-Datenstichtag fehlt oder ist nicht ISO-datiert.")
+
+    # The authority consists only of explicit ETF matrix rows carrying both
+    # 1M-RS and 3M-RS. Narrative claims elsewhere in section 2 are checked
+    # against this authority, never allowed to redefine it.
+    matrix_rows = "\n".join(
+        line for line in matrix_section.splitlines()
+        if re.match(r"^[ \t]*[-*•]", line)
+        and re.search(r"(?i)\b1M(?:-RS)?\b", line)
+        and re.search(r"(?i)\b3M(?:-RS|[- ]Relative[- ]Stärke)?\b", line)
+        and any(
+            re.search(rf"(?i)(?<![A-Z0-9]){ticker}(?![A-Z0-9])", line)
+            for ticker in tickers
+        )
     )
+    matrix_values: dict[str, float] = {}
     for ticker in tickers:
-        matrix_values = observations(matrix_section, ticker, matrix_date)
-        if not matrix_values:
+        found = line_observations(matrix_rows, ticker)
+        if not found:
+            errors.append(f"M-11-SEKTOR-RS: kanonische Matrix enthält keinen 3M-RS-Wert für {ticker}.")
             continue
-        matrix_dates = {date for _value, date in matrix_values}
-        if len(matrix_dates) > 1:
-            errors.append(f"M-11-SEKTOR-RS: Matrix enthält für {ticker} mehrere Datenstichtage.")
-            continue
-        values = {value for value, _date in matrix_values}
-        if len(values) > 1:
+        values = {value for value, _date in found}
+        if len(values) != 1:
             errors.append(f"M-11-SEKTOR-RS: Matrix enthält für {ticker} mehrere widersprüchliche 3M-RS-Werte.")
             continue
-        authoritative = next(iter(values))
-        authoritative_date = next(iter(matrix_dates))
-        for section_name, section in comparison_sections:
-            for value, observed_date in observations(section, ticker):
-                if authoritative_date and observed_date is None:
+        dates = {date for _value, date in found}
+        if len(dates) > 1:
+            errors.append(f"M-11-SEKTOR-RS: Matrix enthält für {ticker} mehrere Datenstichtage.")
+            continue
+        matrix_values[ticker] = next(iter(values))
+
+    # All five sections participate. The executive predecessor delta is the
+    # sole exception because it explicitly describes historical change.
+    section_labels = {
+        "gesamtmarkt_marktregime": "Executive-Abschnitt",
+        "relative_staerke_kapitalrotation": "Matrix-/Relative-Stärke-Abschnitt",
+        "thesen_szenarien_vorschau": "Thesenabschnitt",
+        "technische_kandidaten_trading": "Technische-Kandidaten-Abschnitt",
+        "portfolio_auswirkung": "Portfolio-Abschnitt",
+    }
+    comparison_sections = []
+    for key in keys:
+        body = sections.get(key, "")
+        if key == "gesamtmarkt_marktregime":
+            body = re.sub(
+                r"(?ims)^[ \t]*(?:2\s*[–-]\s*4\s+)?Wichtigste Veränderungen seit dem letzten Bericht\s*:\s*.*?"
+                r"(?=^[ \t]*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b|\Z)",
+                "", body,
+            )
+            body = re.sub(
+                r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*\r?\n"
+                r"(?:[ \t]*[-*•][^\r\n]*(?:\r?\n|$))*", "", body,
+            )
+        comparison_sections.append((section_labels[key], key, body))
+
+    for ticker in tickers:
+        if ticker not in matrix_values:
+            continue
+        authoritative = matrix_values[ticker]
+        for section_name, key, body in comparison_sections:
+            observations = line_observations(
+                body, ticker, is_candidate_section=(key == "technische_kandidaten_trading")
+            )
+            for value, observed_date in observations:
+                if matrix_date and observed_date and observed_date != matrix_date:
                     errors.append(
-                        f"M-11-SEKTOR-RS: {section_name} nennt {ticker} ohne Datenstichtag; "
-                        f"Matrixstichtag ist {authoritative_date}."
+                        f"M-11-SEKTOR-RS: {section_name} nennt {ticker} mit Sektor-RS-Datenstichtag "
+                        f"{observed_date}, Matrixstichtag ist {matrix_date}."
                     )
-                elif authoritative_date and observed_date != authoritative_date:
-                    continue
                 elif abs(value - authoritative) > 1e-9:
                     errors.append(
-                        f"M-11-SEKTOR-RS: {section_name} widerspricht dem "
-                        f"Matrixwert für {ticker} ({authoritative:+.2f} %; "
-                        f"Stichtag {authoritative_date or 'nicht ausgewiesen'})."
+                        f"M-11-SEKTOR-RS: {section_name} widerspricht dem Matrixwert für {ticker} "
+                        f"({authoritative:+.2f} %; Stichtag {matrix_date or 'nicht ausgewiesen'})."
                     )
     return list(dict.fromkeys(errors))
+
 
 
 def validate_five_part_report(text: str, *, annex=None, require_macro: bool = False, require_final_marker: bool = False) -> list[str]:
