@@ -2902,3 +2902,264 @@ Keine.
 """
     findings = gate.validate_executive_market_metric_consistency(report)
     assert any("XLRE" in item and "Thesenabschnitt" in item for item in findings), findings
+
+
+def test_five_part_gate_recognizes_reverse_order_sector_rs_claims():
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+        thesis_line="Gegenbeleg: 3M-Relative-Stärke im Energie-ETF (XLE) bei +1.90%.",
+    )
+    findings = gate._validate_five_part_sector_rs_consistency(report)
+    assert any("XLE" in item and "Thesenabschnitt" in item for item in findings), findings
+
+
+def test_five_part_gate_separates_candidate_date_from_sector_rs_date():
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+        technical_line=(
+            "Kandidat XLE: 3M-RS -2.50%; Kandidaten-Datenstichtag: 2026-12-17."
+        ),
+    )
+    assert gate._validate_five_part_sector_rs_consistency(report) == []
+
+    wrong_rs_date = report.replace(
+        "Kandidaten-Datenstichtag: 2026-12-17.",
+        "Kandidaten-Datenstichtag: 2026-12-17; Sektor-RS-Datenstichtag: 2026-12-17.",
+    )
+    findings = gate._validate_five_part_sector_rs_consistency(wrong_rs_date)
+    assert any("Sektor-RS-Datenstichtag 2026-12-17" in item for item in findings), findings
+
+
+def test_five_part_gate_checks_all_eleven_tickers_across_all_five_sections():
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    claims = "\n".join(
+        f"Sektor-ETF ({ticker}) 3M-RS +9.99%."
+        for ticker in tickers
+    )
+    report = _five_part_sector_rs_report(
+        thesis_line=claims,
+        technical_line=claims,
+        portfolio_line=claims,
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n" + claims,
+        1,
+    )
+    report = report.replace(
+        "2. Relative Stärke und Kapitalrotation\n",
+        "2. Relative Stärke und Kapitalrotation\n" + claims + "\n",
+        1,
+    )
+    findings = gate._validate_five_part_sector_rs_consistency(report)
+    for section_name in (
+        "Executive-Abschnitt",
+        "Matrix-/Relative-Stärke-Abschnitt",
+        "Thesenabschnitt",
+        "Technische-Kandidaten-Abschnitt",
+        "Portfolio-Abschnitt",
+    ):
+        for ticker in tickers:
+            assert any(ticker in item and section_name in item for item in findings), (
+                section_name, ticker, findings
+            )
+
+
+
+def test_five_part_gate_excludes_historical_delta_but_checks_current_claims():
+    report = _five_part_sector_rs_report(matrix_xle="-2.50").replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "- Historischer Vergleich: XLE 3M-RS +1.90%.\n"
+        "Stärkste Belege:\n"
+        "- Aktuelle Marktbeobachtung: XLE 3M-RS -2.50%.",
+        1,
+    )
+    assert gate._validate_five_part_sector_rs_consistency(report) == []
+
+
+def test_public_renderer_synchronizes_current_rs_but_preserves_candidate_date_and_historical_delta():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+        thesis_line="Gegenbeleg: 3M-Relative-Stärke im Energie-ETF (XLE) bei +1.90%.",
+        technical_line=(
+            "Kandidat XLE: +1.90% 3M-RS; Kandidaten-Datenstichtag: 2026-12-17."
+        ),
+    ).replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "- Historischer Vergleich: XLE 3M-RS +1.90%.\n"
+        "Stärkste Belege:\n"
+        "- Aktuelle Beobachtung: XLE 3M-RS +1.90%.",
+        1,
+    )
+    report = report.replace(
+        "Relative-Stärke-Matrix (Adj Close)",
+        "Rotationsthese: 3M-Relative-Stärke im Energie-ETF (XLE) bei +1.90%.\n"
+        "Relative-Stärke-Matrix (Adj Close)",
+        1,
+    )
+    synchronized = synchronize_public_sector_rs_claims(report)
+    assert "Rotationsthese: 3M-Relative-Stärke im Energie-ETF (XLE) bei -2.50%" in synchronized
+    assert "3M-Relative-Stärke im Energie-ETF (XLE) bei -2.50%" in synchronized
+    assert "Kandidat XLE: -2.50% 3M-RS; Kandidaten-Datenstichtag: 2026-12-17." in synchronized
+    assert "Sektor-RS-Datenstichtag: 2026-12-18" in synchronized
+    assert "- Historischer Vergleich: XLE 3M-RS +1.90%." in synchronized
+    assert "- Aktuelle Beobachtung: XLE 3M-RS -2.50%." in synchronized
+    assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
+
+
+def test_public_renderer_binds_all_eleven_etfs_in_each_public_section_to_matrix():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    claims = []
+    for index, ticker in enumerate(tickers):
+        label = "Energie-ETF" if ticker == "XLE" else "Sektor-ETF"
+        if index % 2:
+            claims.append(f"3M-Relative-Stärke im {label} ({ticker}) bei +9.99%.")
+        else:
+            claims.append(f"{label} ({ticker}) 3M-RS +9.99%.")
+    body = "\n".join(claims)
+    report = _five_part_sector_rs_report(
+        thesis_line=body,
+        technical_line=body + "\nKandidaten-Datenstichtag: 2026-12-17.",
+        portfolio_line=body,
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n" + body,
+        1,
+    )
+    report = report.replace(
+        "Relative-Stärke-Matrix (Adj Close)",
+        body + "\nRelative-Stärke-Matrix (Adj Close)",
+        1,
+    )
+    synchronized = synchronize_public_sector_rs_claims(report)
+    for ticker, expected in {
+        "XLB": "+0.20", "XLC": "+0.20", "XLE": "-2.50", "XLF": "+0.20",
+        "XLI": "+0.20", "XLK": "+0.20", "XLP": "+0.20", "XLRE": "+0.20",
+        "XLU": "+0.20", "XLV": "+0.20", "XLY": "+0.20",
+    }.items():
+        assert f"({ticker}) 3M-RS {expected}%" in synchronized or (
+            f"({ticker}) bei {expected}%" in synchronized
+        ), (ticker, expected)
+    assert "Kandidaten-Datenstichtag: 2026-12-17." in synchronized
+    assert synchronized.count("Sektor-RS-Datenstichtag: 2026-12-18") >= 33
+    assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
+
+
+def test_public_renderer_preserves_entfallen_delta_block_verbatim():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    report = _five_part_sector_rs_report(
+        matrix_xle="-2.50",
+    ).replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n"
+        "ENTFALLEN AUS DER DELTA-LISTE:\n"
+        "- Historischer Vergleich: XLE 3M-RS +1.90%.\n"
+        "Stärkste Belege:\n"
+        "- Aktuelle Beobachtung: XLE 3M-RS +1.90%.",
+        1,
+    )
+    synchronized = synchronize_public_sector_rs_claims(report)
+    assert "- Historischer Vergleich: XLE 3M-RS +1.90%." in synchronized
+    assert "- Historischer Vergleich: XLE 3M-RS +1.90%; Sektor-RS-Datenstichtag:" not in synchronized
+    assert "- Aktuelle Beobachtung: XLE 3M-RS -2.50%." in synchronized
+    assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
+
+
+
+def test_five_part_gate_recognizes_production_sector_matrix_heading_and_timestamp_cutoff():
+    report = _five_part_sector_rs_report(matrix_xle="-2.50").replace(
+        "Gemeinsamer Datenstichtag: 2026-12-18",
+        "Gemeinsamer Datenstichtag: 2026-12-18T00:00:00+00:00 "
+        "(gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS))",
+        1,
+    ).replace(
+        "Sektoren (SPY-relative Verhältnis-RS):",
+        "Sektoren (USA (SPY)-relative Verhältnis-RS):",
+        1,
+    )
+    assert gate._validate_five_part_sector_rs_consistency(report) == []
+
+
+def test_public_renderer_synchronizes_using_production_matrix_heading_and_timestamp_cutoff():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    report = _five_part_sector_rs_report(
+        matrix_xle="+1.90",
+        thesis_line="Gegenbeleg: 3M-Relative-Stärke im Energie-ETF (XLE) bei -2.50%.",
+    ).replace(
+        "Gemeinsamer Datenstichtag: 2026-12-18",
+        "Gemeinsamer Datenstichtag: 2026-12-18T00:00:00+00:00 "
+        "(gemeinsamer abgeschlossener Datenstichtag 2026-12-18 (XNYS))",
+        1,
+    ).replace(
+        "Sektoren (SPY-relative Verhältnis-RS):",
+        "Sektoren (USA (SPY)-relative Verhältnis-RS):",
+        1,
+    )
+    synchronized = synchronize_public_sector_rs_claims(report)
+    assert "3M-Relative-Stärke im Energie-ETF (XLE) bei +1.90%" in synchronized
+    assert "Sektor-RS-Datenstichtag: 2026-12-18" in synchronized
+    assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
+
+
+
+def test_five_part_gate_pairs_each_3m_value_with_nearest_ticker_on_multi_etf_lines():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    report = _five_part_sector_rs_report(matrix_xle="-2.50")
+    report = report.replace(
+        "- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +15.34%",
+    ).replace(
+        "- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +12.02%",
+    ).replace(
+        "- Gesundheit-ETF (XLV) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Gesundheit-ETF (XLV) 1M-RS +0.10%; 3M-RS +11.66%",
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\\n"
+        "Sektor-RS-Spitzenreiter: XLP (+15.34% 3M-RS), "
+        "XLU (+12.02% 3M-RS), XLV (+11.66% 3M-RS).",
+        1,
+    )
+    assert gate._validate_five_part_sector_rs_consistency(report) == []
+
+    tampered = report.replace("XLU (+12.02% 3M-RS)", "XLU (+9.99% 3M-RS)", 1)
+    findings = gate._validate_five_part_sector_rs_consistency(tampered)
+    assert any("XLU" in item and "Executive-Abschnitt" in item for item in findings), findings
+
+
+
+def test_public_renderer_synchronizes_multiple_etfs_on_one_line_individually():
+    from trading_radar_five_part import synchronize_public_sector_rs_claims
+
+    report = _five_part_sector_rs_report(matrix_xle="-2.50").replace(
+        "- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Basiskonsum-ETF (XLP) 1M-RS +0.10%; 3M-RS +15.34%",
+    ).replace(
+        "- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +0.20%",
+        "- Versorger-ETF (XLU) 1M-RS +0.10%; 3M-RS +12.02%",
+    )
+    report = report.replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral.\n"
+        "Sektor-RS-Spitzenreiter: XLP (+9.99% 3M-RS), "
+        "XLU (+8.88% 3M-RS). Datenstichtag: 2026-12-16",
+        1,
+    )
+    synchronized = synchronize_public_sector_rs_claims(report)
+    assert "XLP (+15.34% 3M-RS), XLU (+12.02% 3M-RS)" in synchronized
+    assert "Sektor-RS-Datenstichtag: 2026-12-18" in synchronized
+    assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
