@@ -27,6 +27,7 @@ on:
       - tests/test_trading_radar_five_part.py
       - tests/test_trading_radar_m01_m09_fixes.py
       - tests/test_trading_radar_run1438_post_render_integration.py
+      - tests/test_trading_radar_finality_corrections.py
 
 permissions:
   contents: read
@@ -58,6 +59,9 @@ jobs:
           tests/test_trading_radar_thesen.py
           tests/test_trading_radar_market_summary_sync.py
           tests/test_trading_radar_run1438_post_render_integration.py
+
+      - name: Post-Renderer-Vorberichtvergleich (Pflicht)
+        run: pytest -q -W error tests/test_trading_radar_finality_corrections.py
 
       - name: Report-Gate Regression 1/8 (Pflicht)
         run: python run_trading_radar_report_gate_regression_shard.py 0
