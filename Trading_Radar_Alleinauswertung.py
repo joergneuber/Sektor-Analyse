@@ -2757,7 +2757,35 @@ def _trading_radar_vorbericht_text_gueltig(text):
     Die Executive-Überschrift und das Delta-Feld müssen vorhanden sein.
     """
     inhalt = str(text or "").lstrip("\ufeff\r\n \t")
-    if not inhalt or not re.search(r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$", inhalt):
+    if not inhalt:
+        return False
+    # The current public report contract has five canonical sections. Accept
+    # it as a predecessor as well as the retained eight-section legacy format;
+    # otherwise the first public five-part report can never be compared on the
+    # following run, and the final post-render audit cannot read its own output.
+    public_matches = _trading_radar_public_section_matches(inhalt)
+    if public_matches:
+        expected_titles = {
+            "gesamtmarkt und marktregime",
+            "relative stärke und kapitalrotation",
+            "thesen, szenarien und vorschau",
+            "technische kandidaten und trading",
+            "portfolio-auswirkung",
+        }
+        if (
+            len(public_matches) != 5
+            or {match.group("title").strip().casefold() for match in public_matches} != expected_titles
+        ):
+            return False
+        first_end = public_matches[1].start()
+        executive = inhalt[public_matches[0].end():first_end]
+        return bool(re.search(
+            r"(?i)(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+            r"Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__|\*)?\s*:", executive,
+        ))
+
+    if not re.search(r"(?im)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\s*$", inhalt):
         return False
     if not re.search(r"(?i)EXECUTIVE\s+ENTSCHEIDUNG", inhalt):
         return False
@@ -2915,14 +2943,20 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
     text = str(report_text or "")
     if not _trading_radar_vorbericht_text_gueltig(text):
         return None
-    section = re.search(
-        r"(?is)EXECUTIVE\s+ENTSCHEIDUNG(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
-        text,
-        re.MULTILINE,
-    )
-    if not section:
-        return None
-    body = section.group(1)
+    public_matches = _trading_radar_public_section_matches(text)
+    if public_matches:
+        if len(public_matches) != 5:
+            return None
+        body = text[public_matches[0].end():public_matches[1].start()]
+    else:
+        section = re.search(
+            r"(?is)EXECUTIVE\s+ENTSCHEIDUNG(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
+            text,
+            re.MULTILINE,
+        )
+        if not section:
+            return None
+        body = section.group(1)
     heading = re.search(
         r"(?i)(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
         r"Wichtigste Veränderungen seit dem letzten Bericht"
@@ -2951,6 +2985,66 @@ def _extrahiere_trading_radar_delta_aussagen(report_text):
         elif statements:
             break
     return statements
+
+
+
+def _trading_radar_post_render_vorbericht_status_pruefen(bericht, audit_status):
+    """Require the visible predecessor status to match the audit of persisted bytes."""
+    text = str(bericht or "")
+    public_matches = _trading_radar_public_section_matches(text)
+    if public_matches:
+        start = public_matches[0].end()
+        end = public_matches[1].start()
+        body = text[start:end]
+    else:
+        section = re.search(
+            r"(?is)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
+            text, re.MULTILINE,
+        )
+        if not section:
+            return text, ["Vorberichtvergleich: finaler Berichtabschnitt konnte nicht eindeutig abgegrenzt werden."]
+        start, end = section.start(1), section.end(1)
+        body = text[start:end]
+
+    all_status_lines = re.findall(
+        r"(?im)^\s*Vorberichtvergleich\s*:[^\r\n]*$", body
+    )
+    statuses = re.findall(
+        r"(?im)^\s*Vorberichtvergleich\s*:\s*(VERIFIZIERT|NICHT VERIFIZIERBAR)\s*$",
+        body,
+    )
+    expected = str(audit_status or "NICHT_VERIFIZIERBAR").strip().upper()
+    expected_display = "VERIFIZIERT" if expected == "VERIFIZIERT" else "NICHT VERIFIZIERBAR"
+    if len(all_status_lines) == 1 and len(statuses) == 1 and statuses[0].upper() == expected_display:
+        return text, []
+
+    finding = (
+        "Vorberichtvergleich: finaler Post-Render-Audit und ausgewiesener Berichtstatus "
+        "stimmen nicht überein oder sind nicht eindeutig."
+    )
+    rewritten, count = re.subn(
+        r"(?im)^\s*Vorberichtvergleich\s*:[^\r\n]*$",
+        "Vorberichtvergleich: NICHT VERIFIZIERBAR",
+        body,
+    )
+    if count == 0:
+        heading = re.search(
+            r"(?im)^[ \t]*(?:2\s*[–-]\s*4\s+)?(?:\*\*|__|\*)?"
+            r"Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__|\*)?[ \t]*:[ \t]*$",
+            body,
+        )
+        if heading:
+            rewritten = body[:heading.end()] + "\nVorberichtvergleich: NICHT VERIFIZIERBAR" + body[heading.end():]
+        else:
+            rewritten = body
+    text = text[:start] + rewritten + text[end:]
+    text = re.sub(
+        r"(?m)^TRADING_RADAR_FACHLICH_FINAL=FINAL\s*$",
+        "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
+        text,
+    )
+    return text, [finding]
 
 
 def _normalisiere_trading_radar_delta_aussage(value):
@@ -28318,7 +28412,16 @@ def speichere_ergebnis(text, eingabedateien=None):
             if vorbericht_pfad and os.path.isfile(vorbericht_pfad) else None
         )
         delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
-        if delta_audit["status"] == "VERIFIZIERT":
+        audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
+        text, post_render_status_findings = _trading_radar_post_render_vorbericht_status_pruefen(
+            text, audit_status
+        )
+        if post_render_status_findings:
+            validation_errors.extend(post_render_status_findings)
+            with open(radar_output, "w", encoding="utf-8") as report_handle:
+                report_handle.write(text.rstrip() + "\n")
+            print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
+        elif audit_status == "VERIFIZIERT":
             print(
                 "TRADING_RADAR_VORBERICHTSVERGLEICH=VERIFIZIERT | "
                 f"neu={len(delta_audit['neu'])} | geaendert={len(delta_audit['geaendert'])} | "
