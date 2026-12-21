@@ -644,3 +644,28 @@ def test_run1436_historical_report_replay_is_idempotent():
     once = normalize_public_report_tokens(synchronize(original))
     twice = normalize_public_report_tokens(synchronize(once))
     assert twice == once
+
+
+def test_tips_validator_ignores_only_embedded_explicit_predecessor_value():
+    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
+    macro = (
+        "Realzins 10Y TIPS: 2.81 % | Datenstand=2026-12-16 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations?series_id=DFII10"
+    )
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Datenstand UTC: 2026-12-20\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [UNVERÄNDERT] Realzins 10Y TIPS 2.80 %.\n"
+        "Stärkste Belege: Realzins 10Y TIPS bei 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16).\n"
+        "Dollar/Liquidität: Der historische Vergleich (Vorher: \"Realzins 10Y TIPS bei 2.80 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-10)\" → Nachher: \"Realzins 10Y TIPS bei 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)\").\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+    )
+    assert validate_tips(report, macro) == []
+
+    wrong_current = report.replace("bei 2.81 % (Quelle: FRED DFII10", "bei 2.75 % (Quelle: FRED DFII10", 1)
+    findings = validate_tips(wrong_current, macro)
+    assert any("weicht von der aktuellen FRED-DFII10-Beobachtung ab" in item for item in findings), findings

@@ -481,3 +481,63 @@ def test_final_five_part_us10y_summary_is_not_silently_kept_when_snapshot_is_una
     assert "Datenstichtag: 2026-12-18" in updated
     assert "US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98%" in updated
     assert any("US10Y" in item for item in findings), findings
+
+
+def test_run1439_nested_dxy_and_nominal_us10y_claims_are_all_rebound_to_snapshot():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [UNVERÄNDERT] Realzins 10Y TIPS 2.80 %.\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "Stärkste Belege: stabiler USD-Proxy (DXY (DX-Y.NYB)) bei 106.62 "
+        "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-16).\n"
+        "Gesamtmarkt und Marktregime: Nominalrenditen der US-10J-Staatsanleihen "
+        "(US 10Y Treasury Yield (^TNX)) liegen bei 4.89% "
+        "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-18).\n"
+        "Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98% "
+        "(Quelle: Yahoo Finance (^TNX), Datenstichtag: 2026-12-18).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.29 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-18\n"
+        "- US-10J-Rendite (^TNX): 4.98% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-18\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+
+    assert findings == [], findings
+    assert "stabiler USD-Proxy (DXY (DX-Y.NYB)) bei 106.29" in updated
+    assert "Nominalrenditen der US-10J-Staatsanleihen (US 10Y Treasury Yield (^TNX)) liegen bei 4.98%" in updated
+    assert "Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98%" in updated
+    assert "bei 106.62" not in updated
+    assert "liegen bei 4.89%" not in updated
+    assert "Vorher: 106.62" not in updated
+    assert "Vorher: 4.89%" not in updated
+
+
+
+def test_final_five_part_market_breadth_percentage_is_recomputed_from_snapshot_ratio():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [UNVERÄNDERT] Marktbreite 2/11.\n"
+        "Stärkste Belege: ISM PMI.\n"
+        "Wichtigste Gegenbelege: Eingeschränkte Marktbreite mit lediglich 3/11 Sektor-ETFs "
+        "über dem eigenen SMA50 (18.2%, Kohorte 11/11, Datenstichtag: 2026-12-18).\n"
+        "Quantitative Marktbreite: 3 von 11 Sektor-ETFs über ihrem SMA50.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Marktbreite Sektor-ETFs über eigenem SMA50: 3/11 gültige ETFs (27.3%); "
+        "Coverage 11/11; SMA50: 3/11; gemeinsamer abgeschlossener Datenstichtag 2026-12-18.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "3/11 Sektor-ETFs über dem eigenen SMA50 (27.3%" in updated
+    assert "18.2%" not in updated
+    assert "1. [UNVERÄNDERT] Marktbreite 2/11." in updated

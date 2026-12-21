@@ -472,3 +472,37 @@ def test_new_dxy_delta_claim_is_compared_to_same_run_snapshot():
     )
     findings = validate_five_part_report(report)
     assert any("DXY/Dollar-Proxy" in item and "106.62" in item for item in findings), findings
+
+
+
+def test_market_breadth_percentage_after_natural_language_ratio_is_arithmetically_checked():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    ).replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral. Eingeschränkte Marktbreite mit lediglich 3 von 11 Sektor-ETFs "
+        "über dem eigenen SMA50 (18.2%, Kohorte 11/11, Datenstichtag: 2026-12-18).",
+        1,
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("Marktbreitenquote" in item and "18.2" in item for item in findings), findings
+
+
+
+def test_current_vix_narrative_with_ticker_parentheses_is_compared_to_snapshot():
+    import trading_radar_report_gate as gate
+
+    report = _additional_snapshot_report(
+        vix_date="2026-12-18", dxy_date="2026-12-18",
+        tnx_date="2026-12-18", tlt_date="2026-12-18", xnys_date="2026-12-18",
+    ).replace(
+        "Marktregime: neutral.",
+        "Marktregime: neutral. Cboe Volatility Index (^VIX) notiert bei 23.77 Punkten "
+        "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-18).",
+        1,
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert any("VIX in gesamtmarkt_marktregime (23.77) widerspricht Snapshot (17.5000)" in item for item in findings), findings

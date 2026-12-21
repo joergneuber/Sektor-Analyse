@@ -2775,3 +2775,27 @@ def test_five_part_gate_preserves_explicitly_dated_historical_portfolio_dxy():
     )
     findings = gate._validate_five_part_additional_snapshot_metrics(report)
     assert findings == [], findings
+
+
+def test_m08_treats_spaced_betroffene_these_field_as_event_continuation():
+    report = report_fixture().replace(
+        "Uhrzeit: 14:30 | Zeitzone: ET | Kennzahl: CPI | Berichtszeitraum: Q3 2026 | letzter Wert: 2.8 | Konsens: 2.9.",
+        "- Ereignis: FOMC-Zinsentscheid\n"
+        "Event-ID: FOMC_DECISION\n"
+        "- Uhrzeit: NICHT VERFÜGBAR (im vorläufigen Jahreskalender nicht ausgewiesen)\n"
+        "- Zeitzone: America/New_York\n"
+        "- Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate\n"
+        "- Zeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)\n"
+        "- Letzter Wert: NICHT VERFÜGBAR\n"
+        "- Konsens: NICHT VERFÜGBAR\n"
+        "- Quelle: Federal Reserve preliminary annual meeting calendar\n"
+        "- Datum: 2027-01-27\n"
+        "- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar\n"
+        "- Szenarien: Unter Konsens: defensiv; Über Konsens: restriktiv.\n"
+        "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)\n"
+        "- Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)\n"
+        "- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt; Quelle fehlt).",
+        1,
+    )
+    errors = gate.validate_report(report)
+    assert not any(error.startswith("M-08:") for error in errors), errors

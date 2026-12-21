@@ -4535,3 +4535,51 @@ def test_macro_phase_gate_binds_generic_realzins_to_fred_dfii10_provenance():
     )
     findings = validate_macro_phase_block(malformed)
     assert any("numerischer TIPS-Beleg in 'Stützende Evidenz'" in item for item in findings), findings
+
+
+def test_run1439_fomc_continuation_fields_do_not_become_phantom_events():
+    from trading_radar_market_first import normalize_event_section
+
+    report = """3. Ereignisradar
+- Ereignis: FOMC-Zinsentscheid
+Event-ID: FOMC_DECISION
+- Ereignis-Uhrzeit: FOMC Zinsentscheid
+- Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+- Zeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)
+- Letzter Wert: NICHT VERFÜGBAR
+- Konsens: NICHT VERFÜGBAR
+- Quelle: Federal Reserve preliminary annual meeting calendar (https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm)
+- Datum: 2027-01-27
+- Quellenprüfung: DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT; UHRZEIT_NICHT_VERIFIZIERT
+- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar
+- Szenarien: Unter Konsens: defensiv; Über Konsens: restriktiv.
+- Reaktionskanäle: US-Treasury-Yields, DXY, Sektorrotation.
+Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Kennzahl: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Berichtszeitraum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar
+- Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt; Quelle fehlt)
+
+4. Assetklassenvergleich
+Relative-Stärke-Matrix.
+"""
+
+    def offline_fed(*args, **kwargs):
+        raise TimeoutError("offline test fixture")
+
+    normalized, findings = normalize_event_section(
+        report, fomc_requester=offline_fed,
+        today=__import__("datetime").date(2026, 12, 20),
+    )
+    assert not any(item == "Ereignis ohne Datum" for item in findings), findings
+    assert not any(item == "Ereignis ohne verifizierte Quelle" for item in findings), findings
+    assert any("FOMC-Ereignis nicht live gegen den offiziellen Fed-Kalender verifiziert" in item for item in findings), findings
+    assert normalized.count("Event-ID: FOMC_DECISION") == 1
+    assert "Betroffene These / Assetklasse / offene Positionen" in normalized
+    assert "Datum: 2027-01-27" in normalized
