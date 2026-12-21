@@ -439,3 +439,73 @@ def test_secondary_equal_numeric_zero_values_match():
     }]
     comparison = five._compare_secondary_positions(primary, secondary)
     assert comparison["field_differences"] == []
+
+
+def test_public_sector_rs_sync_removes_superseded_legacy_matrix_only_when_live_matrix_exists():
+    from trading_radar_report_gate import _validate_five_part_sector_rs_consistency
+
+    tickers = (
+        ("XLB", "+4.39"), ("XLC", "+5.29"), ("XLE", "+1.90"),
+        ("XLF", "+4.12"), ("XLI", "+3.50"), ("XLK", "-8.47"),
+        ("XLP", "+15.34"), ("XLRE", "+10.25"), ("XLU", "+12.02"),
+        ("XLV", "+11.66"), ("XLY", "+11.13"),
+    )
+    old_rows = "\n".join(
+        f"- {ticker} 1M-RS +0.10%; 3M-RS +0.20%" for ticker, _ in tickers
+    )
+    live_rows = "\n".join(
+        f"- {ticker} 1M-RS +0.30%; 3M-RS {value}%" for ticker, value in tickers
+    )
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "- Historischer Vorher-Wert bleibt unverändert: XLE -2.50%.\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+        "Aktuelle Rotation wird anhand der folgenden Matrix bewertet.\n"
+        "### Relative-Stärke-Matrix (Gemeinsamer Datenstichtag: 2026-12-16, Quelle: Yahoo Finance)\n"
+        + old_rows + "\n"
+        "- US-Anleihen (TLT) 1M +3.26%; 3M +1.06%\n---\n"
+        "Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; "
+        "1M=21 vorherige gemeinsame Sitzungen, 3M=63):\n"
+        "Gemeinsamer Datenstichtag: 2026-12-18T00:00:00+00:00 (XNYS)\n"
+        "Sektoren (SPY-relative Verhältnis-RS):\n" + live_rows + "\n"
+        "Anlageklassen (absolute Adj-Close-Performance):\n"
+        "- US-Anleihen (TLT) 1M +0.96%; 3M -0.17%\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen geprüft.\n"
+        "4. Technische Kandidaten und Trading\nKeine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\nPortfolio geprüft.\n"
+    )
+    updated = five.synchronize_public_sector_rs_claims(report)
+    section2 = five.extract_public_sections(updated)["relative_staerke_kapitalrotation"]
+
+    assert "2026-12-16" not in section2
+    assert "3M-RS +0.20%" not in section2
+    assert "1M +3.26%; 3M +1.06%" not in section2
+    assert "1M +0.96%; 3M -0.17%" in section2
+    assert "Gemeinsamer Datenstichtag: 2026-12-18T00:00:00+00:00" in section2
+    assert _validate_five_part_sector_rs_consistency(updated) == []
+    assert "Historischer Vorher-Wert bleibt unverändert: XLE -2.50%." in updated
+
+
+def test_numbered_open_position_rows_are_rendered_as_list_items_not_public_headings():
+    source = (
+        "Vollständige Prüfung aller 19 autoritativen offenen Positionen:\n"
+        "1. **Position Eins**:\n    - Details eins\n"
+        "6. **Position Sechs**:\n    - Details sechs\n"
+        "19. **Position Neunzehn**:\n    - Details neunzehn\n"
+        "### Risikocluster & Portfolio-Konzentration:\n"
+        "6. Ein echter nummerierter Inhalt außerhalb der Positionsliste.\n"
+    )
+    updated = five._normalize_numbered_open_position_entries(source)
+
+    assert "- **Position Eins**:" in updated
+    assert "- **Position Sechs**:" in updated
+    assert "- **Position Neunzehn**:" in updated
+    assert "6. **Position Sechs**:" not in updated
+    assert "6. Ein echter nummerierter Inhalt außerhalb der Positionsliste." in updated
+    position_block = updated.split("### Risikocluster", 1)[0]
+    assert five._additional_public_heading_lines(
+        "1. Gesamtmarkt und Marktregime\n2. Relative Stärke und Kapitalrotation\n"
+        "3. Thesen, Szenarien und Vorschau\n4. Technische Kandidaten und Trading\n"
+        "5. Portfolio-Auswirkung\n" + position_block
+    ) == []

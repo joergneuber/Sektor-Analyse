@@ -669,3 +669,41 @@ def test_tips_validator_ignores_only_embedded_explicit_predecessor_value():
     wrong_current = report.replace("bei 2.81 % (Quelle: FRED DFII10", "bei 2.75 % (Quelle: FRED DFII10", 1)
     findings = validate_tips(wrong_current, macro)
     assert any("weicht von der aktuellen FRED-DFII10-Beobachtung ab" in item for item in findings), findings
+
+
+def test_current_breadth_claim_is_synchronized_without_rewriting_inline_historical_reference():
+    report = _report().replace(
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs "
+        "(Datenstand 2026-12-08).",
+        "Indizes/Marktbreite: Eingeschränkte Marktbreite (nur 2 von 11 Sektor-ETFs "
+        "über SMA50) (Referenz: 8/11 Sektor-ETFs bzw. 72.7% vor 10 Sitzungen).",
+    )
+    updated = synchronize(report)
+    current_line = next(
+        line for line in updated.splitlines()
+        if line.startswith("Indizes/Marktbreite:")
+    )
+
+    assert "nur 9 von 11 Sektor-ETFs" in current_line
+    assert "(Referenz: 8/11 Sektor-ETFs" in current_line
+    assert "72.7%" in current_line
+
+
+def test_current_breadth_claim_preserves_comma_separated_historical_reference():
+    report = _report().replace(
+        "Indizes/Marktbreite: S&P 500 Index (^GSPC) bei 7257.08 Punkten; "
+        "ISM Manufacturing PMI bei 55.4; Marktbreite-Proxy SMA50 bei 8/11 Sektor-ETFs "
+        "(Datenstand 2026-12-08).",
+        "Indizes/Marktbreite: Eingeschränkte Marktbreite (nur 2 von 11 Sektor-ETFs "
+        "über SMA50), Referenz: 8/11 Sektor-ETFs bzw. 72.7% vor 10 Sitzungen.",
+    )
+    updated = synchronize(report)
+    current_line = next(
+        line for line in updated.splitlines()
+        if line.startswith("Indizes/Marktbreite:")
+    )
+
+    assert "nur 9 von 11 Sektor-ETFs" in current_line
+    assert "Referenz: 8/11 Sektor-ETFs" in current_line
+    assert "72.7%" in current_line
