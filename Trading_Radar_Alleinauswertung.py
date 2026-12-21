@@ -46,6 +46,7 @@ import glob
 import re
 import csv
 import difflib
+from decimal import Decimal, ROUND_HALF_UP
 from trade_story_universum import write_trade_story_universe
 import time
 import hashlib
@@ -22240,6 +22241,26 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     snapshot_match = snapshot_matches[0]
     snapshot = snapshot_match.group(1)
 
+    snapshot_breadth_matches = list(re.finditer(
+        r"(?i)\bSMA50\s*:\s*(?P<numerator>\d+)\s*/\s*(?P<denominator>\d+)\b",
+        snapshot,
+    ))
+    snapshot_breadth = None
+    snapshot_breadth_date = None
+    breadth_pairs = {
+        (int(match.group("numerator")), int(match.group("denominator")))
+        for match in snapshot_breadth_matches
+    }
+    if snapshot_breadth_matches and len(breadth_pairs) == 1:
+        breadth_numerator, breadth_denominator = next(iter(breadth_pairs))
+        if breadth_denominator > 0 and breadth_numerator <= breadth_denominator:
+            snapshot_breadth = (breadth_numerator, breadth_denominator)
+            breadth_date_match = re.search(
+                r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
+                snapshot,
+            )
+            snapshot_breadth_date = breadth_date_match.group(1) if breadth_date_match else None
+
     snapshot_rows = {
         "VIX": list(re.finditer(
             r"(?im)^[ \t]*-[ \t]*Volatilität[ \t]+VIX[ \t]*:[ \t]*"
@@ -22283,18 +22304,35 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     protected = body_without_snapshot[history_start.start():split_at]
     after = body_without_snapshot[split_at:]
 
+    def is_explicit_predecessor_value(fragment, match):
+        """Keep nested Vorher values historical even when a renderer flattens a delta into prose."""
+        line_start = fragment.rfind("\n", 0, match.start()) + 1
+        line_end = fragment.find("\n", match.start())
+        if line_end < 0:
+            line_end = len(fragment)
+        line = fragment[line_start:line_end]
+        relative_start = match.start() - line_start
+        predecessor = re.search(r"(?i)\bVorher\s*:", line[:relative_start])
+        successor = re.search(r"(?i)→\s*Nachher\s*:", line[relative_start:])
+        return bool(predecessor and successor)
+
     patterns = {
         "VIX": re.compile(
             r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
-            r"(?:bei\s*|mit\s*|[:=]\s*))"
+            r"(?:notiert\s+bei\s*|bei\s*|mit\s*|[:=]\s*))"
             r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+Punkten)?"
         ),
         "DXY": re.compile(
-            r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*(?:bei\s*|:\s*|=\s*))"
+            r"(?i)((?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|"
+            r"(?:stabiler\s+)?USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|"
+            r"\bDXY(?:\s*\(\s*DX-Y\.NYB\s*\))?|DX-Y\.NYB)"
+            r"\s*\)*\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei\s*|:\s*|=\s*))"
             r"([+-]?\d+(?:[.,]\d+)?)"
         ),
         "US10Y": re.compile(
-            r"(?i)(US-10J-Rendite[^\r\n]{0,100}?[:=]\s*)"
+            r"(?i)((?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|"
+            r"US\s*10Y\s*Treasury\s*Yield|US10Y(?:_NOMINAL)?)[^\r\n]{0,120}?"
+            r"(?:liegen|liegt|steht|notiert)?\s*(?:bei\s*|:\s*|=\s*))"
             r"([+-]?\d+(?:[.,]\d+)?)\s*%"
         ),
     }
@@ -22303,14 +22341,29 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     for kind, pattern in patterns.items():
         matches = []
         for fragment_name, fragment in (("before", before), ("after", after)):
-            matches.extend((fragment_name, match) for match in pattern.finditer(fragment))
-        if len(matches) > 1:
-            findings.append(
-                f"Finale Live-Markt-Synchronisierung: aktuelle {kind}-Zusammenfassung ist nicht eindeutig "
-                f"(Anzahl={len(matches)})."
+            matches.extend(
+                (fragment_name, match)
+                for match in pattern.finditer(fragment)
+                if not is_explicit_predecessor_value(fragment, match)
             )
-            continue
         if not matches:
+            # Do not silently skip a labelled numeric claim that the current
+            # parser cannot bind. The predecessor delta and snapshot are
+            # already excluded from these fragments.
+            label_probe = {
+                "VIX": r"(?i)\^VIX|Cboe Volatility Index",
+                "DXY": r"(?i)\bDXY\b|DX-Y\.NYB|USD-Proxy",
+                "US10Y": r"(?i)US-10J-Rendite|Nominalrenditen? der US-10J-Staatsanleihen|US\s*10Y\s*Treasury\s*Yield|US10Y",
+            }[kind]
+            numeric_probe = re.compile(r"[+-]?\d+(?:[.,]\d+)?\s*%?")
+            if any(
+                re.search(label_probe, line) and numeric_probe.search(line)
+                for fragment in (before, after) for line in fragment.splitlines()
+            ):
+                findings.append(
+                    f"Finale Live-Markt-Synchronisierung: aktuelle {kind}-Zusammenfassung "
+                    "ist nicht eindeutig parsebar; keine Umschreibung erfolgt."
+                )
             continue
         if len(snapshot_rows[kind]) != 1:
             findings.append(
@@ -22318,22 +22371,22 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 "eindeutige numerische, datierte Snapshot-Beobachtung."
             )
             continue
-        fragment_name, match = matches[0]
-        relative_start = (
-            match.start() if fragment_name == "before"
-            else len(before) + len(protected) + match.start()
-        )
-        if relative_start >= snapshot_match.start():
-            absolute_start = relative_start + (snapshot_match.end() - snapshot_match.start())
-        else:
-            absolute_start = relative_start
-        claim_records.append((
-            absolute_start + match.start(2) - match.start(),
-            absolute_start + (match.end("unit") if kind == "VIX" and match.group("unit") else match.end(2)) - match.start(),
-            snapshot_rows[kind][0].group("value") + (match.group("unit") or "" if kind == "VIX" else ""),
-            snapshot_rows[kind][0].group("date"),
-            kind,
-        ))
+        for fragment_name, match in matches:
+            relative_start = (
+                match.start() if fragment_name == "before"
+                else len(before) + len(protected) + match.start()
+            )
+            if relative_start >= snapshot_match.start():
+                absolute_start = relative_start + (snapshot_match.end() - snapshot_match.start())
+            else:
+                absolute_start = relative_start
+            claim_records.append((
+                absolute_start + match.start(2) - match.start(),
+                absolute_start + (match.end("unit") if kind == "VIX" and match.group("unit") else match.end(2)) - match.start(),
+                snapshot_rows[kind][0].group("value") + (match.group("unit") or "" if kind == "VIX" else ""),
+                snapshot_rows[kind][0].group("date"),
+                kind,
+            ))
 
     updated_body = body
     # Replace from right to left so earlier absolute offsets remain stable.
@@ -22379,13 +22432,98 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
             line = line[:suffix_start - line_start] + suffix
         else:
-            date_match = re.search(r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}", line)
-            if date_match:
-                line = line[:date_match.start(1)] + date_match.group(1) + cutoff + line[date_match.end():]
+            source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
+            suffix_start = value_start + len(value) - line_start
+            suffix = line[suffix_start:]
+            annotation_start = re.search(r"(?i)\(\s*Quelle\s*:", suffix)
+            if annotation_start:
+                open_pos = annotation_start.start()
+                depth = 0
+                close_pos = None
+                for pos in range(open_pos, len(suffix)):
+                    if suffix[pos] == "(":
+                        depth += 1
+                    elif suffix[pos] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            close_pos = pos + 1
+                            break
+                if close_pos is None:
+                    findings.append(
+                        f"Finale Live-Markt-Synchronisierung: {kind}-Quellenannotation ist nicht geschlossen."
+                    )
+                else:
+                    suffix = (
+                        suffix[:open_pos]
+                        + f"(Quelle: {source}, Datenstichtag: {cutoff})"
+                        + suffix[close_pos:]
+                    )
             else:
-                source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
-                line += f" (Quelle: {source}, Datenstichtag: {cutoff})"
+                suffix += f" (Quelle: {source}, Datenstichtag: {cutoff})"
+            line = line[:suffix_start] + suffix
         updated_body = updated_body[:line_start] + line + updated_body[line_end:]
+
+    # Bind every current section-1 breadth claim to the exact SMA50 cohort.
+    # The predecessor delta and embedded snapshot remain untouched. Recompute
+    # percentages from the numerator/denominator; never trust model arithmetic.
+    if snapshot_breadth is not None:
+        current_num, current_den = snapshot_breadth
+        current_pct = (
+            Decimal(current_num) * Decimal(100) / Decimal(current_den)
+        ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        rewritten_lines = []
+        in_snapshot = False
+        in_delta = False
+        for original_line in updated_body.splitlines(keepends=True):
+            line_body = original_line.rstrip("\r\n")
+            line_ending = original_line[len(line_body):]
+            if re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START", line_body):
+                in_snapshot = True
+                rewritten_lines.append(original_line)
+                continue
+            if re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", line_body):
+                in_snapshot = False
+                rewritten_lines.append(original_line)
+                continue
+            if re.match(r"(?i)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht", line_body):
+                in_delta = True
+            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", line_body):
+                in_delta = False
+            if (
+                not in_snapshot and not in_delta
+                and re.search(r"(?i)Marktbreite", line_body)
+                and re.search(r"(?i)Sektor-ETFs|\bETFs\b", line_body)
+                and not re.search(r"(?i)\b(?:5S|10S)\b|Referenz", line_body)
+            ):
+                ratio = next((
+                    match for match in re.finditer(
+                        r"(?i)(?P<ratio>\d+\s*/\s*\d+|\d+\s+von\s+\d+)",
+                        line_body,
+                    )
+                    if not is_explicit_predecessor_value(line_body, match)
+                ), None)
+                if ratio:
+                    canonical_ratio = (
+                        f"{current_num}/{current_den}"
+                        if "/" in ratio.group("ratio")
+                        else f"{current_num} von {current_den}"
+                    )
+                    line_body = line_body[:ratio.start("ratio")] + canonical_ratio + line_body[ratio.end("ratio"):]
+                    suffix = line_body[ratio.start("ratio") + len(canonical_ratio):]
+                    percentage = re.search(r"(?i)(\(\s*)[+-]?\d+(?:[.,]\d+)?\s*%", suffix)
+                    if percentage:
+                        pct_start = ratio.start("ratio") + len(canonical_ratio) + percentage.end(1)
+                        pct_end = ratio.start("ratio") + len(canonical_ratio) + percentage.end()
+                        line_body = line_body[:pct_start] + f"{current_pct:.1f}%" + line_body[pct_end:]
+                    if snapshot_breadth_date:
+                        line_body = re.sub(
+                            r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                            lambda match: match.group(1) + snapshot_breadth_date,
+                            line_body,
+                            count=1,
+                        )
+            rewritten_lines.append(line_body + line_ending)
+        updated_body = "".join(rewritten_lines)
 
     result = text[:body_start] + updated_body + text[body_end:]
 
@@ -24914,6 +25052,28 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
         r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     )
     claims = list(tips_claim.finditer(current_text))
+
+    def is_explicit_predecessor_value(match):
+        """Exclude only a claim inside an explicit Vorher -> Nachher comparison.
+
+        Some renderer outputs flatten a copied delta block into a later prose
+        line. The top-level delta exclusion cannot see that nested fragment;
+        its explicit Vorher marker is still sufficient to classify that one
+        value as historical. The Nachher/current claim remains fully checked.
+        """
+        line_start = current_text.rfind("\n", 0, match.start()) + 1
+        line_end = current_text.find("\n", match.start())
+        if line_end < 0:
+            line_end = len(current_text)
+        line = current_text[line_start:line_end]
+        relative_start = match.start() - line_start
+        before = line[:relative_start]
+        after = line[relative_start:]
+        predecessor = re.search(r"(?i)\bVorher\s*:\s*[\"„]?", before)
+        successor = re.search(r"(?i)→\s*Nachher\s*:", after)
+        return bool(predecessor and successor)
+
+    claims = [match for match in claims if not is_explicit_predecessor_value(match)]
 
     cutoff_match = re.search(
         r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", report_text

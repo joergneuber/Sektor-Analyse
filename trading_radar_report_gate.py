@@ -2513,7 +2513,7 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             r"Bestätigung\s*/\s*Invalidierung|Bestaetigung\s*/\s*Invalidierung|"
             r"Bestätigung\s*/\s*Widerlegung|Bestaetigung\s*/\s*Widerlegung|"
             r"Was die These bestätigen/widerlegen würde|Wert-Provenienz|Ereigniswerte-Provenienz|Unverifizierter Vorwert|Unverifizierte Markterwartung|Quellenprüfung|Quellenpruefung|"
-            r"Betroffene These\s*/\s*Assetklasse\s*/\s*konkrete offene Positionen|"
+            r"Betroffene These\s*/\s*Assetklasse\s*/\s*(?:konkrete\s+)?offene Positionen|"
             r"Betroffene Thesen/Assetklassen/Positionen|"
             r"Szenarien(?:\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\s+Konsens)?)(?:\*\*)?\s*[:=](?:\*\*)?"
         )
@@ -4152,7 +4152,8 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
                 )
         if expected_dxy is not None and re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line):
             match = re.search(
-                r"(?i)(?:\bDXY\b(?:\s*\([^)]*\))?|DX-Y\.NYB)\s*(?::|bei)?\s*"
+                r"(?i)(?:\bDXY\b(?:\s*\([^)]*\))?\s*\)*\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)?\s*|"
+                r"DX-Y\.NYB\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)?\s*)"
                 r"([0-9]+(?:[.,][0-9]+)?)", line
             )
             if match and abs(float(match.group(1).replace(",", ".")) - expected_dxy) > 0.005:
@@ -4347,8 +4348,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
     patterns = (
         ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^VIX", "VIX", r"(?i)(?:\bVIX\b|\^VIX)\s*(?:\([^)]*\))?\s*(?:[:=]|bei|notiert\s+bei)?\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^TNX", "US-10J-Rendite", r"(?i)(?:US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,80}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
+        ("^VIX", "VIX", r"(?i)(?:Cboe\s+Volatility\s+Index\s*)?(?:\(\s*\^?VIX\s*\)|\^?VIX)\s*(?:notiert\s+bei|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^TNX", "US-10J-Rendite", r"(?i)(?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,120}?(?:liegen|liegt|steht|notiert)?\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
     )
 
@@ -4388,7 +4389,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                     )
         if re.search(r"(?i)SMA50|Marktbreite", current):
             breadth_claims = list(re.finditer(
-                r"(?i)(?:SMA50\s*[:=]?\s*|Marktbreite[^\r\n]{0,80}?)(\d+)\s*/\s*(\d+)",
+                r"(?i)(?:SMA50\s*[:=]?\s*|Marktbreite[^\r\n]{0,80}?)(\d+)\s*(?:/\s*|\s+von\s+)(\d+)",
                 current,
             ))
             if breadth_claims and "SMA50" not in expected:
@@ -4415,6 +4416,14 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                         r"\(\s*(?P<value>[0-9]+(?:[.,][0-9]+)?)\s*%\s*\)",
                         suffix,
                     )
+                    if not percent and re.search(r"(?i)Sektor-ETFs", suffix):
+                        # Natural-language market breadth often places an
+                        # explanatory phrase between the ratio and percentage:
+                        # "3 von 11 Sektor-ETFs über SMA50 (18.2%, ...)".
+                        percent = re.search(
+                            r"(?i)\(\s*(?P<value>[0-9]+(?:[.,][0-9]+)?)\s*%",
+                            suffix[:140],
+                        )
                     if percent:
                         ratio_pct = (
                             (Decimal(actual[0]) * Decimal(100) / Decimal(actual[1])).quantize(
@@ -4435,7 +4444,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                             )
         if dollar_value is not None and re.search(r"(?i)DXY|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", current):
             if dollar_identity and "DX-Y.NYB" in dollar_identity:
-                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?|DX-Y\.NYB)\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?\s*\)*|DX-Y\.NYB)\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
                 if (
                     re.search(r"(?i)DXY|DX-Y\.NYB", current)
                     and re.search(r"(?i)DX=F|\bUUP\b", current)
