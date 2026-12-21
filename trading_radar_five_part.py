@@ -1027,14 +1027,67 @@ def normalize_public_report_tokens(report: str) -> str:
     return text
 
 
+def _remove_legacy_sector_rs_matrix_from_public_section(report: str) -> str:
+    """Remove the superseded model-authored RS table when the live Adj-Close matrix exists.
+
+    The legacy Gemini table is not historical predecessor-delta evidence. Keeping it
+    beside the run-bound Adj-Close matrix makes both tables look current and creates
+    contradictory values for every sector. Preserve all prose before it and the
+    deterministic live matrix from its exact heading onward.
+    """
+    text = str(report or "")
+    headings = public_section_matches(text)
+    if len(headings) != 5:
+        return text
+    section_start = headings[1].end()
+    section_end = headings[2].start()
+    body = text[section_start:section_end]
+    canonical = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?Relative-Stärke-Matrix\s*\(\s*Adj\s+Close\s*;",
+        body,
+    )
+    if canonical is None:
+        return text
+    legacy = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?Relative-Stärke-Matrix\s*\((?!\s*Adj\s+Close\s*;)",
+        body[:canonical.start()],
+    )
+    if legacy is None:
+        return text
+    cleaned_body = body[:legacy.start()] + body[canonical.start():]
+    return text[:section_start] + cleaned_body + text[section_end:]
+
+
+def _normalize_numbered_open_position_entries(section: str) -> str:
+    """Render model-authored position rows as list items, not public report headings."""
+    text = str(section or "")
+    start = re.search(
+        r"(?im)^[ \t]*Vollständige Prüfung aller \d+ autoritativen offenen Positionen[^\r\n]*\r?$",
+        text,
+    )
+    if start is None:
+        return text
+    tail = text[start.end():]
+    boundary = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?Risikocluster\b", tail)
+    end = start.end() + boundary.start() if boundary else len(text)
+    block = text[start.end():end]
+    block = re.sub(
+        r"(?m)^([ \t]{0,3})\d{1,2}\.[ \t]+(?=\*\*.+\*\*:[ \t]*$)",
+        r"\1- ",
+        block,
+    )
+    return text[:start.end()] + block + text[end:]
+
+
 def synchronize_public_sector_rs_claims(report: str) -> str:
     """Bind current public 3M sector-RS claims to the section-2 canonical matrix.
 
     Candidate-specific dates remain untouched. Every synchronized RS claim gets
     its own explicit Sektor-RS-Datenstichtag field. Historical predecessor-delta
-    statements are deliberately preserved verbatim.
+    statements are deliberately preserved verbatim. A superseded model-authored
+    matrix is removed only when the exact run-bound Adj-Close matrix is present.
     """
-    text = str(report or "")
+    text = _remove_legacy_sector_rs_matrix_from_public_section(str(report or ""))
     sections = extract_public_sections(text)
     matrix_section = sections.get("relative_staerke_kapitalrotation", "")
     if not matrix_section:
@@ -1242,7 +1295,7 @@ def render_five_part_report(
     if thesis_block and thesis_block not in section3:
         section3 += "\n\n" + thesis_block
     section4 = sections[5].strip()
-    section5 = sections[6].strip()
+    section5 = _normalize_numbered_open_position_entries(sections[6].strip())
     if sections[7].strip():
         section5 += "\n\nBenchmark- und Performancevergleich (aus dem bisherigen MSCI-Vergleich):\n" + sections[7].strip()
 

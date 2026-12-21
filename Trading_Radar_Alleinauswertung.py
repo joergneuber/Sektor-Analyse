@@ -23194,56 +23194,71 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                 and not in_snapshot
                 and re.search(r"(?i)Marktbreite", content)
                 and re.search(r"(?i)Sektor-ETFs|\bETFs\b", content)
-                and not re.search(r"(?i)\b(?:5S|10S)\b|Referenz", content)
+                and not re.search(r"(?i)\b(?:5S|10S)\b", content)
             ):
-                content = re.sub(
+                # A current breadth claim may share a line with a historical
+                # reference (e.g. "2/11 now; Referenz: 9/11"). Split at that
+                # explicit historical boundary so only the current claim is
+                # rebound; the reference ratio and its percentage stay intact.
+                historical_boundary = re.search(
+                    r"(?i)(?:[;|,]|\()\s*(?:Referenz|Vorher|historisch(?:er)?\s+Vergleich)\b",
+                    content,
+                )
+                if historical_boundary:
+                    current_part = content[:historical_boundary.start()]
+                    historical_part = content[historical_boundary.start():]
+                else:
+                    current_part, historical_part = content, ""
+                current_part = re.sub(
                     r"(?i)\b\d+\s*/\s*\d+(?=\s+(?:gültige\s+)?(?:Sektor-)?ETFs)",
                     current_ratio,
-                    content,
+                    current_part,
                 )
-                content = re.sub(
+                current_part = re.sub(
                     r"(?i)\b\d+\s+von\s+\d+(?=\s+(?:gültige\s+)?(?:Sektor-)?ETFs)",
                     f"{breadth_match.group('above')} von {breadth_valid_denominator}",
-                    content,
+                    current_part,
                 )
                 if current_pct is not None:
-                    # Only the percentage explicitly attached to the breadth
-                    # ratio is rewritten; unrelated percentages (e.g. real yields)
-                    # on the same narrative line are immutable.
-                    content = re.sub(
+                    # Only the percentage explicitly attached to the current
+                    # breadth ratio is rewritten; historical reference values
+                    # and unrelated percentages on the same line are immutable.
+                    current_part = re.sub(
                         r"(?i)(\bbzw\.?\s*)\d+(?:[.,]\d+)?\s*%",
                         lambda match: match.group(1) + f"{current_pct:.1f}%",
-                        content,
+                        current_part,
                         count=1,
                     )
-                    content = re.sub(
+                    current_part = re.sub(
                         r"(?i)\d+(?:[.,]\d+)?\s*%(?=\s*\(\s*"
                         + re.escape(current_ratio) + r"\s+ETFs)",
                         f"{current_pct:.1f}%",
-                        content,
+                        current_part,
                         count=1,
                     )
-                    # Some Gemini summaries put the percentage after the
-                    # numerator/denominator and ETF label, e.g. "3/11 gültige
-                    # ETFs (18.2%)". The former patterns covered only the
-                    # inverse order ("18.2% (3/11 ETFs)") or "bzw. 18.2%".
-                    # Bind this immediately attached percentage to the same
-                    # live cohort; do not touch unrelated percentages later
-                    # on the sentence.
-                    content = re.sub(
+                    current_part = re.sub(
                         r"(?i)(\b\d+\s*/\s*\d+\s+"
                         r"(?:(?:gültige\s+)?(?:Sektor-)?ETFs?)?\s*\(\s*)"
                         r"[+-]?\d+(?:[.,]\d+)?\s*%(\s*\))",
                         lambda match: match.group(1) + f"{current_pct:.1f}%" + match.group(2),
-                        content,
+                        current_part,
+                        count=1,
+                    )
+                    current_part = re.sub(
+                        r"(?i)(\b\d+\s+von\s+\d+\s+"
+                        r"(?:(?:gültige\s+)?(?:Sektor-)?ETFs?)?\s*\(\s*)"
+                        r"[+-]?\d+(?:[.,]\d+)?\s*%(\s*\))",
+                        lambda match: match.group(1) + f"{current_pct:.1f}%" + match.group(2),
+                        current_part,
                         count=1,
                     )
                 if breadth_cutoff:
-                    content = re.sub(
+                    current_part = re.sub(
                         r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
                         lambda match: match.group(1) + breadth_cutoff.group(1),
-                        content,
+                        current_part,
                     )
+                content = current_part + historical_part
             updated.append(content + ending)
         executive = "".join(updated)
 
