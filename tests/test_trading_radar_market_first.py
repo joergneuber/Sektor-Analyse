@@ -344,7 +344,8 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     )
     assert not findings
     assert "Index S&P 500" in result
-    assert "Marktbreite-Proxy: 11/11" in result
+    assert "Marktbreite-Proxy: 11 von 11 gültigen Sektor-ETFs über eigenem SMA50" in result
+    assert "Coverage 11/11" in result
 
 
 
