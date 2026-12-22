@@ -1543,7 +1543,7 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             return yf.download(tickers=symbols, period="6mo", interval="1d",
                                auto_adjust=False, group_by="ticker", progress=False, threads=True)
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -1649,7 +1649,7 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     else:
         _retry_risk_symbol_individually("^TNX")
 
-    for risk_symbol in ("DX-Y.NYB", "DX=F", "UUP"):
+    for risk_symbol in ("DX-Y.NYB", "UUP"):
         bulk_dollar = _series_for_fields(risk_symbol, ("Close", "Adj Close"))
         if bulk_dollar is not None and pd.Timestamp(risk_session_cutoff) in bulk_dollar.index:
             series_overrides[risk_symbol] = bulk_dollar
@@ -2253,7 +2253,6 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     # Every row must have an actual observation on that date or show a data gap.
     all_series["^VIX"] = series_for("^VIX")
     all_series["DX-Y.NYB"] = series_for("DX-Y.NYB")
-    all_series["DX=F"] = series_for("DX=F")
     all_series = {sym: ser for sym, ser in all_series.items() if ser is not None and not ser.empty}
     # The expected session is determined independently from the observed
     # ticker histories. Never let one stale core instrument move the whole
@@ -2277,13 +2276,14 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             return None
 
     # VIX and the dollar proxy must be observed on their common completed
-    # Cboe/ICE risk date, which can lag the completed XNYS session. Prefer spot
-    # DXY, then ICE USDX futures, then the UUP dollar ETF. The fallback is
-    # named explicitly; a fund price is never relabelled as the DXY index.
+    # Cboe/ICE risk date, which can lag the completed XNYS session. Prefer the
+    # Yahoo spot-DXY series; if unavailable, use UUP only as an explicitly
+    # labelled ETF proxy. The DX future is deliberately excluded: it is not
+    # the spot DXY index and must not trigger a misleading DXY data warning.
     vix = close_at_risk_cutoff("^VIX")
     dxy = None
     dxy_source_symbol = None
-    for candidate in ("DX-Y.NYB", "DX=F", "UUP"):
+    for candidate in ("DX-Y.NYB", "UUP"):
         candidate_value = close_at_risk_cutoff(candidate)
         if candidate_value is not None:
             dxy = candidate_value
@@ -2291,7 +2291,6 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             break
     dxy_descriptors = {
         "DX-Y.NYB": ("DXY (DX-Y.NYB)", "Indexpunkte"),
-        "DX=F": ("DX-Future (DX=F)", "Indexpunkte"),
         "UUP": ("UUP (US-Dollar-ETF)", "USD je Anteil"),
     }
     dxy_descriptor, dxy_unit = dxy_descriptors.get(
