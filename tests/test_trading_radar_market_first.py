@@ -2561,7 +2561,7 @@ def test_live_snapshot_uses_core_market_session_not_weekend_crypto_and_falls_bac
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -2580,7 +2580,7 @@ def test_live_snapshot_uses_core_market_session_not_weekend_crypto_and_falls_bac
             series.loc[business_dates] = [100.0 + i * 0.25 for i in range(len(business_dates))]
         if symbol == "^VIX":
             series.loc[business_dates] = [18.0 + i * 0.01 for i in range(len(business_dates))]
-        if symbol in {"DX-Y.NYB", "DX=F"}:
+        if symbol == "DX-Y.NYB":
             # Both index feeds stop on Friday; UUP is the only exact Monday proxy.
             series.loc[business_dates[-1]] = float("nan")
         if symbol == "UUP":
@@ -2896,7 +2896,7 @@ def test_live_market_snapshot_uses_common_vix_dxy_close_after_nyse_early_close()
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -3790,7 +3790,7 @@ def test_m02_replaces_stale_parenthesized_dxy_observation_with_current_live_valu
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -3992,7 +3992,7 @@ def test_m02_retries_missing_vix_from_bulk_download_as_single_ticker():
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -4038,7 +4038,7 @@ def test_m02_retries_missing_spot_dxy_from_bulk_download_as_single_ticker():
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
@@ -4135,7 +4135,7 @@ def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "DX=F", "^TNX", "TLT",
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
