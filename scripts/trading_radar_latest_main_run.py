@@ -40,6 +40,13 @@ def select_latest_main_run(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def report_matches_commit(run: dict[str, Any], expected_commit_sha: str) -> bool:
+    """Return true only when the selected production report belongs to this code commit."""
+    expected = str(expected_commit_sha or "").strip().lower()
+    actual = str(run.get("head_sha", "") or "").strip().lower()
+    return bool(expected and actual and actual == expected)
+
+
 def select_report_artifact(payload: dict[str, Any], run_id: int) -> dict[str, Any]:
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list):
@@ -116,6 +123,7 @@ def main() -> int:
         "run_status": run.get("status", "unknown"),
         "run_conclusion": run.get("conclusion") or "none",
         "run_commit": run.get("head_sha", ""),
+        "report_is_current": str(report_matches_commit(run, os.environ.get("GITHUB_SHA", ""))).lower(),
         "artifact_id": artifact.get("id", ""),
         "artifact_name": artifact.get("name", ""),
         "artifact_digest": artifact.get("digest") or "unavailable",

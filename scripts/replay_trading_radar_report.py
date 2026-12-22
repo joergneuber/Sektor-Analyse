@@ -98,6 +98,11 @@ def repair_report_text(report_text: str) -> tuple[str, list[str]]:
         # VIX/DXY/US10Y pass. The replay previously skipped this stage, leaving
         # stale breadth percentages such as 3/11 (18.2%) beside a 3/11 snapshot.
         text = production._trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
+        # The production renderer binds all current 3M sector-RS claims to the
+        # run-bound Adj-Close matrix. Historical replay must apply the same step;
+        # otherwise stale XLE values/dates survive and the later M-11 gate blocks.
+        from trading_radar_five_part import synchronize_public_sector_rs_claims
+        text = synchronize_public_sector_rs_claims(text)
         text, sync_findings = production._trading_radar_five_part_live_market_summary_synchronisieren(text)
         findings.extend(sync_findings)
         text, consistency_findings = production._trading_radar_apply_report_consistency_gate(text)
