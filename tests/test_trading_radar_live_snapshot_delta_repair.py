@@ -541,3 +541,107 @@ def test_final_five_part_market_breadth_percentage_is_recomputed_from_snapshot_r
     assert "3/11 Sektor-ETFs über dem eigenen SMA50 (27.3%" in updated
     assert "18.2%" not in updated
     assert "1. [UNVERÄNDERT] Marktbreite 2/11." in updated
+
+
+def test_dxy_delta_parser_accepts_present_and_past_reached_forms():
+    previous = _report(
+        "6900.00", "105.50",
+        "1. [UNVERÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 105.50 Punkten."
+    )
+    current = _report(
+        "7200.00", "106.20",
+        "1. [UNVERÄNDERT] Der US-Dollar-Index (DX-Y.NYB) erreicht 105.50 Indexpunkte."
+    )
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+        current, previous
+    )
+    assert "[GEÄNDERT] US-Dollar-Index (DX-Y.NYB) bei 106.20 Punkten" in repaired
+    assert "Vorher: 105.50 → Nachher: 106.20" in repaired
+
+
+def test_final_five_part_summary_sync_handles_vix_narrative_variants_and_dxy_verbs():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [NEU] Der US-Dollar-Index (DX-Y.NYB) erreicht 106.62 Indexpunkte "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n"
+        "Stärkste Belege: ISM Manufacturing PMI.\n"
+        "Haupthese: VIX bei 23.77 Punkten "
+        "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).\n"
+        "Gegenbelege: VIX-Erhöhung auf 23.77 Punkte "
+        "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).\n"
+        "Der DXY erreichte 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Volatilität VIX: 17.00 | Datenstichtag: 2026-12-21\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.16 | Datenstichtag: 2026-12-21\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "VIX bei 17.00 Punkten" in updated
+    assert "VIX-Erhöhung auf 17.00 Punkte" in updated
+    assert "Der DXY erreichte 106.16" in updated
+    # The predecessor delta remains a historical observation, not a live claim.
+    assert "[NEU] Der US-Dollar-Index (DX-Y.NYB) erreicht 106.62" in updated
+    assert "Datenstichtag: 2026-12-16" in updated
+
+
+def test_final_sync_binds_vix_and_dxy_dates_independently_on_one_sentence():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [GEÄNDERT] DXY bei 106.62 (Vorher: 105.92 → Nachher: 106.62).\n"
+        "Stärkste Belege: ISM PMI.\n"
+        "Haupthese: VIX bei 23.77, Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16; "
+        "DXY bei 106.62, Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Volatilität VIX: 17.00 | Datenstichtag: 2026-12-21\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.16 | Datenstichtag: 2026-12-21\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    summary = next(line for line in updated.splitlines() if line.startswith("Haupthese:"))
+    assert "VIX bei 17.00, Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-21" in summary
+    assert "DXY bei 106.16, Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-21" in summary
+    assert "Datenstichtag: 2026-12-16" not in summary
+
+
+def test_final_sync_updates_flattened_current_claims_but_preserves_embedded_predecessor_values():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "Stärkste Belege: ISM PMI.\n"
+        "Haupthese: VIX bei 23.77, Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16; "
+        "DXY bei 106.62, Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16; "
+        "[GEÄNDERT] VIX steht bei 23.77 Punkten (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16) "
+        "(Vorher: VIX bei 24.61 → Nachher: VIX bei 23.77); "
+        "[GEÄNDERT] DXY erreicht 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16) "
+        "(Vorher: DXY bei 105.92 → Nachher: DXY bei 106.62).\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Volatilität VIX: 17.00 | Datenstichtag: 2026-12-21\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.16 | Datenstichtag: 2026-12-21\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix.\n"
+        "3. Thesen, Szenarien und Vorschau\nThesen.\n"
+        "4. Technische Kandidaten und Trading\nKeine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\nPortfolio.\n"
+    )
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    summary = next(line for line in updated.splitlines() if line.startswith("Haupthese:"))
+    assert "VIX bei 17.00" in summary
+    assert "DXY bei 106.16" in summary
+    assert "[GEÄNDERT] VIX steht bei 17.00 Punkten" in summary
+    assert "[GEÄNDERT] DXY erreicht 106.16" in summary
+    assert "(Vorher: VIX bei 24.61 → Nachher: VIX bei 23.77)" in summary
+    assert "(Vorher: DXY bei 105.92 → Nachher: DXY bei 106.62)" in summary

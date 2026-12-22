@@ -509,3 +509,50 @@ def test_numbered_open_position_rows_are_rendered_as_list_items_not_public_headi
         "3. Thesen, Szenarien und Vorschau\n4. Technische Kandidaten und Trading\n"
         "5. Portfolio-Auswirkung\n" + position_block
     ) == []
+
+
+def test_xle_current_three_month_rs_claims_follow_canonical_matrix_but_delta_is_preserved():
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    rows = []
+    for ticker in tickers:
+        value = "+3.98" if ticker == "XLE" else "+0.00"
+        rows.append(f"- Sector ETF ({ticker}) 1M-RS +0.00%; 3M-RS {value}%.")
+    bodies = {
+        1: (
+            "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+            "- [GEÄNDERT] XLE 3M-RS -2.50% (Datenstichtag: 2026-12-16).\n"
+            "Stärkste Belege:\n"
+            "- Aktuelle XLE 3M-Relative-Stärke -2.50% (Datenstichtag: 2026-12-16)."
+        ),
+        2: "Gemeinsamer Datenstichtag: 2026-12-21\n" + "\n".join(rows),
+        3: (
+            "Thesenregister geprüft.\n"
+            "```TRADING_RADAR_THESEN_JSON\n"
+            + json.dumps({"theses": [{
+                "thesis_id": "test_xle_rs",
+                "counter_evidence": [
+                    "Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50% "
+                    "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-16)"
+                ],
+            }]})
+            + "\n```"
+        ),
+        4: "Keine Kandidaten.",
+        5: "Portfolio unverändert.",
+    }
+    report = "\n\n".join(
+        f"{i}. {five.FIVE_SECTION_NAMES[i - 1]}\n\n{bodies[i]}"
+        for i in range(1, 6)
+    )
+    synchronized = five.synchronize_public_sector_rs_claims(report)
+    section1 = five.extract_public_sections(synchronized)["gesamtmarkt_marktregime"]
+    assert "- [GEÄNDERT] XLE 3M-RS -2.50% (Datenstichtag: 2026-12-16)." in section1
+    assert "Aktuelle XLE 3M-Relative-Stärke +3.98%" in section1
+    assert "Sektor-RS-Datenstichtag: 2026-12-21" in section1
+    from trading_radar_neuauswertung import extract_thesis_json
+    payload = extract_thesis_json(synchronized)
+    assert payload["theses"][0]["counter_evidence"][0] == (
+        "Energie-ETF (XLE) 3M-Relative-Stärke bei +3.98% "
+        "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-21); "
+        "Sektor-RS-Datenstichtag: 2026-12-21"
+    )

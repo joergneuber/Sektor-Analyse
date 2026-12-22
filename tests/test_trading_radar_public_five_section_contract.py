@@ -134,19 +134,19 @@ def test_production_final_readback_validation_is_after_all_post_save_audits():
 def test_numbered_sentence_with_blank_line_is_not_misclassified_as_extra_chapter():
     report = _report().replace(
         "Marktregime: neutral.",
-        "Marktregime: neutral.\\n2. Der zehnjährige Treasury-Zins lag bei 4,2 %.\\n\\n"
+        "Marktregime: neutral.\n2. Der zehnjährige Treasury-Zins lag bei 4,2 %.\n\n"
         "Die Beobachtung gehört zur Markteinordnung.",
     )
     assert five.validate_five_part_structure(report) == []
 
 
 def test_canonical_looking_headings_inside_fenced_example_are_ignored():
-    example = "\\n".join(
+    example = "\n".join(
         f"{i}. {name}" for i, name in enumerate(five.FIVE_SECTION_NAMES, start=1)
     )
     report = _report().replace(
         "Marktregime: neutral.",
-        "Marktregime: neutral.\\n```text\\n" + example + "\\n```",
+        "Marktregime: neutral.\n```text\n" + example + "\n```",
     )
     assert five.validate_five_part_structure(report) == []
     sections = five.extract_public_sections(report)
@@ -157,7 +157,7 @@ def test_canonical_looking_headings_inside_fenced_example_are_ignored():
 def test_status_tagged_delta_item_followed_by_blank_line_is_not_a_chapter():
     report = _report().replace(
         "Marktregime: neutral.",
-        "Marktregime: neutral.\\n3. [UNVERÄNDERT] Kern-CPI 340.7320\\n\\n"
+        "Marktregime: neutral.\n3. [UNVERÄNDERT] Kern-CPI 340.7320\n\n"
         "Stärkste Belege bleiben unverändert.",
     )
     assert five.validate_five_part_structure(report) == []
@@ -302,3 +302,65 @@ def test_longer_nested_fence_with_info_string_does_not_close_outer_code_block():
         "6. Fake additional section\n````\n`````",
     )
     assert five.validate_five_part_structure(report) == []
+
+
+
+
+def test_inline_json_fence_after_prose_does_not_mask_following_public_sections():
+    report = _report().replace(
+        "Relative-Stärke-Matrix: Sektor A stärker als SPY.",
+        'Relative-Stärke-Matrix: Sektor A stärker als SPY. Beispiel-```json\n'
+        '{"example": true}\n```',
+    )
+    ranges = five._fenced_code_ranges(report)
+    assert len(ranges) == 2  # malformed inline JSON plus the canonical thesis fence
+    assert ranges[0][1] < len(report)
+    assert len(five.public_section_matches(report)) == 5
+    assert tuple(five.extract_public_sections(report)) == five.PUBLIC_SECTION_KEYS
+    assert five.validate_five_part_structure(report) == []
+
+
+def test_inline_unclosed_json_fence_fails_closed_to_end_of_report():
+    report = _report().replace("```", "")
+    report = report.replace(
+        "Relative-Stärke-Matrix: Sektor A stärker als SPY.",
+        'Relative-Stärke-Matrix: Sektor A stärker als SPY. Beispiel-```json\n'
+        '{"example": true}',
+    )
+    ranges = five._fenced_code_ranges(report)
+    assert len(ranges) == 1
+    assert ranges[0][1] == len(report)
+    assert len(five.public_section_matches(report)) < 5
+    assert any("exakt fünf Hauptabschnitte" in error
+               for error in five.validate_five_part_structure(report))
+
+
+def test_inline_fence_recovery_supports_crlf_and_tilde_fences():
+    report = _report().replace(
+        "Relative-Stärke-Matrix: Sektor A stärker als SPY.",
+        'Relative-Stärke-Matrix: Sektor A stärker als SPY. Beispiel-~~~json\n'
+        '{"example": true}\n~~~',
+    ).replace("\n", "\r\n")
+    ranges = five._fenced_code_ranges(report)
+    assert len(ranges) == 2
+    assert ranges[0][1] < len(report)
+    assert len(five.public_section_matches(report)) == 5
+    assert five.validate_five_part_structure(report) == []
+
+
+def test_contract_accepts_one_inline_generic_json_thesis_block_after_prose():
+    report = _report().replace(
+        '```TRADING_RADAR_THESEN_JSON\n{"data_cutoff":"2026-12-18T05:00:00Z","theses":[]}\n```',
+        'Thesenregister geprüft-```json\n{"data_cutoff":"2026-12-18T05:00:00Z","theses":[]}\n```',
+    )
+    assert len(five.public_section_matches(report)) == 5
+    assert five.validate_five_part_structure(report) == []
+
+
+def test_contract_does_not_accept_arbitrary_json_as_thesis_block():
+    report = _report().replace(
+        '```TRADING_RADAR_THESEN_JSON\n{"data_cutoff":"2026-12-18T05:00:00Z","theses":[]}\n```',
+        '```json\n{"example": true}\n```',
+    )
+    assert any("genau einen strukturierten" in error
+               for error in five.validate_five_part_structure(report))

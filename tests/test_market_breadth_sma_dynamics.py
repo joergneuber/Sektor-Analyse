@@ -42,10 +42,10 @@ def test_market_breadth_a_plus_c_reports_sma50_coverage_and_xnys_cohorts():
         as_of_time=_clock_for(data),
     )
     assert findings == []
-    assert "Marktbreite Sektor-ETFs über eigenem SMA50: 11/11 gültige ETFs" in result
+    assert "Marktbreite Sektor-ETFs über eigenem SMA50: 11 von 11 gültigen ETFs über SMA50" in result
     assert "Coverage 11/11" in result
-    assert "5S aktuell 11/11" in result and "Δ +0/11" in result and "10S aktuell 11/11" in result
-    assert "XNYS 2026-" in result
+    assert "5S aktuell 11 von 11 gültigen Kohorten-ETFs" in result and "Δ +0/11" in result and "10S aktuell 11 von 11 gültigen Kohorten-ETFs" in result
+    assert "XNYS-Referenzstichtag 2026-" in result
     assert "S&P-500-Trendstruktur" in result
     assert "S&P-500-/SMA50-Marktbreitenvergleich (deskriptiv, kein Signal;" in result
 
@@ -99,7 +99,7 @@ def test_current_breadth_uses_individual_valid_etfs_and_reports_coverage():
     )
     assert not findings
     assert "Coverage 10/11" in result
-    assert "10/10 gültige ETFs" in result
+    assert "10 von 10 gültigen ETFs über SMA50" in result
     assert "gemeinsamer abgeschlossener Datenstichtag" in result
 
 
@@ -136,8 +136,8 @@ def test_breadth_deltas_use_identical_valid_cohort_at_each_xnys_endpoint():
     )
     assert not findings
     breadth = next(line for line in result.splitlines() if "Marktbreite Sektor-ETFs über eigenem SMA50" in line)
-    assert "5S aktuell 10/10" in breadth and "Δ +0/10" in breadth
-    assert "10S aktuell 11/11" in breadth and "Δ +0/11" in breadth
+    assert "5S aktuell 10 von 10 gültigen Kohorten-ETFs" in breadth and "Δ +0/10" in breadth
+    assert "10S aktuell 11 von 11 gültigen Kohorten-ETFs" in breadth and "Δ +0/11" in breadth
 
 
 def test_empty_historical_cohort_is_unknown_and_reports_zero_of_eleven():
@@ -196,8 +196,8 @@ def test_single_etf_historical_cohort_is_valid_without_minimum_size():
     )
     assert findings == []
     breadth = next(line for line in result.splitlines() if "Marktbreite Sektor-ETFs über eigenem SMA50" in line)
-    assert "5S aktuell 0/1" in breadth and "Kohorte 1/11" in breadth
-    assert "10S aktuell 0/1" in breadth and "Kohorte 1/11" in breadth
+    assert "5S aktuell 0 von 1 gültigen Kohorten-ETFs" in breadth and "identische Kohorte 1/11" in breadth
+    assert "10S aktuell 0 von 1 gültigen Kohorten-ETFs" in breadth and "identische Kohorte 1/11" in breadth
 
 
 def test_breadth_delta_reports_count_and_percentage_points_without_thresholds():
@@ -234,8 +234,8 @@ def test_breadth_delta_reports_count_and_percentage_points_without_thresholds():
         line for line in result.splitlines()
         if "Marktbreite Sektor-ETFs über eigenem SMA50" in line
     )
-    assert "5S aktuell 0/11 (0.0%) vs. Referenz 8/11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
-    assert "10S aktuell 0/11 (0.0%) vs. Referenz 8/11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
+    assert "5S aktuell 0 von 11 gültigen Kohorten-ETFs (0.0%)" in breadth and "Referenz 8 von 11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
+    assert "10S aktuell 0 von 11 gültigen Kohorten-ETFs (0.0%)" in breadth and "Referenz 8 von 11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
     divergence = next(
         line for line in result.splitlines()
         if "S&P-500-/SMA50-Marktbreitenvergleich" in line
@@ -816,4 +816,23 @@ def test_positive_infinity_is_excluded_from_rs_and_breadth_valid_cohorts():
     matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
     assert "XLB) 1M-RS +0.00%; 3M-RS +0.00%" in matrix
     assert "Coverage 10/11" in result
-    assert "0/10 gültige Sektor-ETFs" in result
+    assert "0 von 10 gültigen Sektor-ETFs über eigenem SMA50" in result
+
+
+def test_breadth_summary_labels_current_coverage_and_reference_cutoffs_explicitly():
+    data, prior_last, current = _data_with_current_session("2026-06-05")
+    result, findings = append_live_market_snapshot(
+        "1. Trading-Radar\nIndizes/Marktbreite: vorhanden.\n2. Thesen-Update\n",
+        fetcher=lambda _: _with_adj_close(data),
+        as_of_time=pd.Timestamp("2026-06-05 23:15", tz="America/New_York"),
+    )
+    assert findings == []
+    assert "11 von 11 gültigen ETFs über SMA50" in result
+    assert "Coverage 11/11" in result
+    assert f"am XNYS-Stichtag {current.date().isoformat()}" in result
+    from trading_radar_market_first import _xnys_reference_session_dates
+    references = _xnys_reference_session_dates(current.date(), (5, 10))
+    assert f"am XNYS-Referenzstichtag {references[5].isoformat()}" in result
+    assert f"am XNYS-Referenzstichtag {references[10].isoformat()}" in result
+    assert "identische Kohorte 11/11" in result
+    assert "11/11 gültige Sektor-ETFs" not in result

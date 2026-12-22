@@ -1055,3 +1055,48 @@ def test_inactive_historical_records_are_not_counted_as_current_unchanged_theses
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert len(saved["theses"]) == 37
     assert sum(item["active"] is False for item in saved["theses"]) == 36
+
+
+def test_extract_thesis_json_recovers_inline_json_fence_after_prose():
+    from trading_radar_neuauswertung import extract_thesis_json
+
+    expected = {"data_cutoff": "2026-12-22T06:00:21+00:00", "theses": []}
+    report_text = (
+        "2. Thesen-Update\n"
+        "Invalidierungstrigger: Einbruch von Rohöl-```json\n"
+        + json.dumps(expected)
+        + "\n```\n"
+        "3. Ereignisradar\nKeine relevanten Ereignisse.\n"
+    )
+    assert extract_thesis_json(report_text) == expected
+
+
+def test_extract_and_version_sync_accept_inline_generic_json_fence_in_legacy_thesis_section(tmp_path):
+    data = payload()
+    report_text = (
+        "1. Trading-Radar\n"
+        "2. Thesen-Update\n"
+        "Invalidierungstrigger: Einbruch von Rohöl-```json\n"
+        + json.dumps(data, ensure_ascii=False)
+        + "\n```\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+    )
+    assert extract_thesis_payload(report_text) == data
+
+    synchronized = synchronize_report_versions(report_text, {
+        "thesis_versions": [{"thesis_id": "macro-usd-001", "version": 2}],
+    })
+    extracted = extract_thesis_payload(synchronized)
+    assert extracted["theses"][0]["version"] == 2
+    assert "TRADING_RADAR_THESEN_JSON" in synchronized
+
+    register_path = tmp_path / "inline-thesis-register.json"
+    register_result = update_register(
+        report_text, str(register_path), data_cutoff=data["data_cutoff"]
+    )
+    assert register_result["updated"] is True
+    assert register_result["comparison_status"] == "BASELINE_MISSING"
+    import hashlib
+    assert register_result["current_sha256"] == hashlib.sha256(register_path.read_bytes()).hexdigest()
+    persisted = json.loads(register_path.read_text(encoding="utf-8"))
+    assert [item["thesis_id"] for item in persisted["theses"]] == ["macro-usd-001"]

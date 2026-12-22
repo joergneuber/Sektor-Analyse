@@ -707,3 +707,24 @@ def test_current_breadth_claim_preserves_comma_separated_historical_reference():
     assert "nur 9 von 11 Sektor-ETFs" in current_line
     assert "Referenz: 8/11 Sektor-ETFs" in current_line
     assert "72.7%" in current_line
+
+
+def test_run1446_tips_280_vs_281_conflict_is_preserved_and_blocked_without_rounding():
+    sync_tips = _NS["_trading_radar_tips_real_yield_provenienz_synchronisieren"]
+    validate_tips = _NS["_trading_radar_validate_tips_real_yield_against_macro_source"]
+    report = (
+        "1. Trading-Radar\n"
+        "Datenstand UTC: 2026-12-22T06:19:06+00:00\n"
+        "Stützende Evidenz: Realzins 10Y TIPS bei 2.80 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16).\n"
+        "2. Thesen-Update\n"
+    )
+    macro = (
+        "Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
+    )
+    synchronized = sync_tips(report, macro)
+    assert "Realzins 10Y TIPS bei 2.80 %" in synchronized
+    findings = validate_tips(synchronized, macro)
+    assert any("weicht von der aktuellen FRED-DFII10-Beobachtung ab" in item
+               for item in findings), findings

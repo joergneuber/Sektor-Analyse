@@ -506,3 +506,68 @@ def test_current_vix_narrative_with_ticker_parentheses_is_compared_to_snapshot()
     )
     findings = gate._validate_five_part_additional_snapshot_metrics(report)
     assert any("VIX in gesamtmarkt_marktregime (23.77) widerspricht Snapshot (17.5000)" in item for item in findings), findings
+
+
+def test_stale_dated_current_vix_and_dxy_claims_are_not_treated_as_historical():
+    report = _report().replace(
+        "Stärkste Belege: Datenlage bestätigt.\n",
+        "Stärkste Belege: Datenlage bestätigt.\n"
+        "Gegenbelege: VIX-Erhöhung auf 23.77 Punkte "
+        "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).\n"
+        "Der DXY erreichte 106.05 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: 2026-12-18",
+        "- Volatilität VIX: 17.00 | Datenstichtag: 2026-12-18\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: 2026-12-18",
+    )
+    findings = validate_five_part_report(report)
+    assert any("VIX" in item and "2026-12-16" in item for item in findings), findings
+    assert any("DXY" in item and "2026-12-16" in item for item in findings), findings
+
+
+def test_explicitly_historical_dated_vix_claim_remains_exempt_from_live_snapshot():
+    report = _report().replace(
+        "Stärkste Belege: Datenlage bestätigt.\n",
+        "Stärkste Belege: Datenlage bestätigt.\n"
+        "Historischer VIX bei 23.77 Punkte "
+        "(Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).\n",
+    ).replace(
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: 2026-12-18",
+        "- Volatilität VIX: 17.00 | Datenstichtag: 2026-12-18\n"
+        "- Dollar-Proxy DXY (DX-Y.NYB): 106.05 | Datenstichtag: 2026-12-18",
+    )
+    findings = validate_five_part_report(report)
+    assert not any("VIX" in item and "2026-12-16" in item for item in findings), findings
+
+
+def test_historical_dxy_delta_with_older_cutoff_is_not_rewritten_or_compared_as_live():
+    report = _report().replace(
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "1. [NEU] Der US-Dollar-Index DXY erreichte 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).\n",
+    )
+    findings = validate_five_part_report(report)
+    assert not any(
+        "DXY-Datenstichtag in Delta-Liste" in item
+        or ("DXY" in item and "2026-12-16" in item)
+        or ("VIX" in item and "Delta-Liste" in item)
+        for item in findings
+    ), findings
+
+
+def test_unquoted_nachher_value_does_not_hide_following_live_claim():
+    import re
+    import trading_radar_report_gate as gate
+
+    cases = (
+        ("Vorher: DXY 106,62 → Nachher: DXY bei 106,16, DXY notiert aktuell bei 105,90", "DXY"),
+        ("Vorher: VIX 23,77 → Nachher: VIX bei 17,00, VIX steht aktuell bei 18,00", "VIX"),
+    )
+    for line, metric in cases:
+        positions = [match.start() for match in re.finditer(rf"\b{metric}\b", line)]
+        assert len(positions) == 3
+        assert gate._is_explicit_predecessor_value(line, positions[0])
+        assert gate._is_explicit_predecessor_value(line, positions[1])
+        assert not gate._is_explicit_predecessor_value(line, positions[2])
