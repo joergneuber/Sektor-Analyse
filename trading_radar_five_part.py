@@ -1253,6 +1253,22 @@ def synchronize_public_sector_rs_claims(report: str) -> str:
             updated = line
             for value_start, value_end, canonical_value in sorted(value_replacements, reverse=True):
                 updated = updated[:value_start] + canonical_value + updated[value_end:]
+            # When a line contains exactly one sector-RS claim, its source
+            # parenthetical date belongs to that claim. Rebind that date too;
+            # otherwise the line would show a current matrix value beside an
+            # obsolete source date. Do not touch mixed/multi-claim lines where
+            # a nearby date could belong to another instrument.
+            if len(value_replacements) == 1:
+                _value_start, value_end, _canonical_value = value_replacements[0]
+                date_suffix = updated[value_end:value_end + 180]
+                source_date = re.search(
+                    r"(?i)(?<!Kandidaten-)\bDatenstichtag\s*:\s*(?P<date>20\d{2}-\d{2}-\d{2})",
+                    date_suffix,
+                )
+                if source_date:
+                    date_start = value_end + source_date.start("date")
+                    date_end = value_end + source_date.end("date")
+                    updated = updated[:date_start] + matrix_date + updated[date_end:]
             rs_date = re.search(r"(?i)Sektor-RS-Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}", updated)
             if rs_date:
                 updated = re.sub(
