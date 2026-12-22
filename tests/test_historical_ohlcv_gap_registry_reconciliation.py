@@ -1,4 +1,5 @@
 import csv
+from contextlib import closing
 from pathlib import Path
 import sys
 
@@ -149,7 +150,7 @@ def test_audit_snapshot_exposes_orthogonal_symbol_and_session_statuses(tmp_path,
     import sqlite3
 
     db = tmp_path / "audit.sqlite"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE instruments (ticker TEXT PRIMARY KEY, row_count INTEGER)")
         conn.execute("""CREATE TABLE bars (
             ticker TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL

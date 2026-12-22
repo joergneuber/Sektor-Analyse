@@ -53,6 +53,14 @@ def test_fails_when_no_main_run_exists():
         raise AssertionError("Missing main run must fail closed")
 
 
+def test_production_report_is_applicable_only_to_the_exact_tested_commit():
+    current = _run(22, "2026-12-21T21:00:00Z")
+    assert _MODULE.report_matches_commit(current, "sha-22") is True
+    assert _MODULE.report_matches_commit(current, "sha-21") is False
+    assert _MODULE.report_matches_commit(current, "") is False
+    assert _MODULE.report_matches_commit({**current, "head_sha": ""}, "sha-22") is False
+
+
 def test_selects_report_artifact_for_the_exact_run_regardless_of_run_outcome():
     artifacts = {"artifacts": [
         {"id": 101, "name": "trading-radar-NICHT_FINAL-42", "expired": False, "digest": "sha256:abc"},
@@ -104,3 +112,9 @@ def test_regression_workflow_stays_manual_only_and_reads_cross_run_artifacts():
     assert "actions/download-artifact@v4" in workflow
     assert "run-id: ${{ steps.latest-main-run.outputs.run_id }}" in workflow
     assert "python scripts/audit_trading_radar_report_artifact.py" in workflow
+    assert workflow.count("ref: ${{ github.sha }}") == 2
+    assert "report_is_current" in workflow
+    assert "NOT_APPLICABLE_STALE" in workflow
+    assert "if: ${{ steps.report-freshness.outputs.is_current == 'true' }}" in workflow
+    assert 'if [ -z "$REPORT_COMMIT" ]' in workflow
+    assert "Freigabeprüfung bricht fail-closed ab" in workflow

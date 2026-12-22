@@ -79,16 +79,49 @@ def test_replay_runs_full_market_snapshot_sync_before_narrow_final_sync():
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "repair_report_text"
     )
-    calls = [
-        (node.func.attr, node.lineno)
-        for node in ast.walk(repair)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    ]
+    calls = []
+    for node in ast.walk(repair):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute):
+            calls.append((node.func.attr, node.lineno))
+        elif isinstance(node.func, ast.Name):
+            calls.append((node.func.id, node.lineno))
     full_sync = next(line for name, line in calls
                      if name == "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren")
+    sector_rs_sync = next(line for name, line in calls
+                          if name == "synchronize_public_sector_rs_claims")
     final_sync = next(line for name, line in calls
                       if name == "_trading_radar_five_part_live_market_summary_synchronisieren")
-    assert full_sync < final_sync
+    assert full_sync < sector_rs_sync < final_sync
+
+
+def test_historical_replay_applies_canonical_sector_rs_value_and_date_to_current_claims():
+    from trading_radar_five_part import FIVE_SECTION_NAMES, synchronize_public_sector_rs_claims
+
+    tickers = ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    matrix = ["Gemeinsamer Datenstichtag: 2026-12-18"]
+    for ticker in tickers:
+        value = "+1.90" if ticker == "XLE" else "+0.00"
+        matrix.append(f"- Sektor ({ticker}) 1M-RS +0.00%; 3M-RS {value}%")
+    bodies = {
+        1: "Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 % (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16).",
+        2: "\n".join(["Relative-Stärke-Matrix:", *matrix]),
+        3: "Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50 % (Quelle: Yahoo Finance, Datenstichtag: 2026-12-11).",
+        4: "Keine technischen Kandidaten.",
+        5: "Portfolio-Auswirkung: keine Positionen.",
+    }
+    report = "\n\n".join(
+        f"{i}. {title}\n\n{bodies[i]}"
+        for i, title in enumerate(FIVE_SECTION_NAMES, start=1)
+    )
+
+    repaired = synchronize_public_sector_rs_claims(report)
+    assert repaired.count("3M-Relative-Stärke bei +1.90 %") == 2, repaired
+    assert repaired.count("Sektor-RS-Datenstichtag: 2026-12-18") == 2, repaired
+    assert "Datenstichtag: 2026-12-16" not in repaired
+    assert "Datenstichtag: 2026-12-11" not in repaired
+    assert "3M-Relative-Stärke bei -2.50 %" not in repaired
 
 
 def test_historical_annex_evidence_fails_closed_on_run_or_completeness_mismatch():
