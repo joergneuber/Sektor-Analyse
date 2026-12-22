@@ -91,6 +91,11 @@ from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
 )
 from trading_radar_market_first import append_live_market_snapshot, restore_live_market_snapshot_block, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
+from trading_radar_quality_repairs import (
+    reconcile_stale_tips_claims,
+    remove_executive_duplicate_fragments,
+    suppress_market_index_quality_conflicts,
+)
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
     validate_five_part_report as validate_trading_radar_five_part_report,
@@ -28008,15 +28013,36 @@ def speichere_ergebnis(text, eingabedateien=None):
         # der tatsächlich geladenen Makroquelle. Fehlende Metadaten bleiben
         # ausdrücklich NICHT VERFÜGBAR und blockieren die Freigabe.
         makro_text = ""
+        previous_report_text = ""
         try:
             makro_path = next((
                 path for label, path in (eingabedateien or {}).items()
                 if "makro" in str(label).casefold() and path and os.path.isfile(path)
             ), None)
             makro_text = Path(makro_path).read_text(encoding="utf-8-sig") if makro_path else ""
+            previous_report_path = next((
+                path for label, path in (eingabedateien or {}).items()
+                if "letzter_trading_radar" in str(label).casefold()
+                and path and os.path.isfile(path)
+            ), None)
+            if previous_report_path:
+                try:
+                    previous_report_text = Path(previous_report_path).read_text(encoding="utf-8-sig")
+                except OSError as previous_report_exc:
+                    validation_errors.append(
+                        "TIPS-Vorbericht nicht lesbar: "
+                        f"{type(previous_report_exc).__name__}: {previous_report_exc}"
+                    )
             text = _trading_radar_treasury_provenienz_ergänzen(
                 text, makro_text, eingabedateien
             )
+            _tips_before_stale_carryforward_repair = text
+            text = reconcile_stale_tips_claims(text, makro_text, previous_report_text)
+            if text != _tips_before_stale_carryforward_repair:
+                print(
+                    "TRADING_RADAR_TIPS_STALE_CARRYFORWARD_CORRECTED=true | "
+                    "Vorbericht+REAL-DFII10 bestätigt"
+                )
             text = _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_effr_provenienz_synchronisieren(text, makro_text)
             text = _trading_radar_unprovenanzierte_thesen_treasury_werte_sperren(text)
@@ -28031,6 +28057,10 @@ def speichere_ergebnis(text, eingabedateien=None):
         live_market_snapshot_source_block = None
         try:
             text, market_snapshot_findings = append_live_market_snapshot(text)
+            _snapshot_before_quality_suppression = text
+            text, _index_quality_findings = suppress_market_index_quality_conflicts(text, makro_text)
+            if text != _snapshot_before_quality_suppression:
+                print("TRADING_RADAR_INDEX_QUALITY_CONFLICT_SUPPRESSED=true")
             validation_errors.extend("Markt-Snapshot: " + item for item in market_snapshot_findings)
             source_snapshot_matches = list(re.finditer(
                 r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
@@ -28044,6 +28074,8 @@ def speichere_ergebnis(text, eingabedateien=None):
                     f"(Anzahl={len(source_snapshot_matches)}); kein FINAL möglich."
                 )
             text = normalize_market_first_report_structure(text)
+            text, _index_quality_findings = suppress_market_index_quality_conflicts(text, makro_text)
+            text = remove_executive_duplicate_fragments(text)
             text = _trading_radar_kanonische_us10y_zeile_normalisieren(text)
             text = _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
             text = _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text)
@@ -28391,6 +28423,21 @@ def speichere_ergebnis(text, eingabedateien=None):
                     "Finale Live-Markt-Synchronisierung: " + item
                     for item in final_dxy_findings
                 )
+                # Final source-quality binding: a macro DATA_QUALITY_CONFLICT
+                # overrides a separate Yahoo snapshot; blocked index values
+                # must not survive in summaries, snapshots, or RS matrices.
+                text, final_index_quality_findings = suppress_market_index_quality_conflicts(
+                    text, makro_text
+                )
+                validation_errors.extend(
+                    "Finale Index-Datenqualität: " + finding
+                    for finding in final_index_quality_findings
+                )
+                text = remove_executive_duplicate_fragments(text)
+                _tips_before_stale_carryforward_repair = text
+                text = reconcile_stale_tips_claims(text, makro_text, previous_report_text)
+                if text != _tips_before_stale_carryforward_repair:
+                    print("TRADING_RADAR_TIPS_STALE_CARRYFORWARD_CORRECTED=true | finaler Renderer")
                 # The renderer is the final content-producing transformation.
                 # Rebind DFII10 provenance only when the displayed numeric value
                 # already equals the current REAL source; mismatched values are
