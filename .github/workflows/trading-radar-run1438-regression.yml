@@ -12,6 +12,7 @@ on:
       - trading_radar_thesen.py
       - trading_radar_market_first.py
       - trading_radar_five_part.py
+      - trading_radar_quality_repairs.py
       - trading_radar_szenarien.py
       - run_trading_radar_report_gate_regression_shard.py
       - .github/workflows/main.yml
@@ -28,6 +29,7 @@ on:
       - tests/test_trading_radar_m01_m09_fixes.py
       - tests/test_trading_radar_run1438_post_render_integration.py
       - tests/test_trading_radar_finality_corrections.py
+      - tests/test_trading_radar_quality_repairs.py
 
 permissions:
   contents: read
@@ -52,6 +54,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install alpaca-py==0.45.0 "pandas<3.1" exchange-calendars google-auth-oauthlib google-api-python-client google-auth-httplib2 groq yfinance scipy scikit-learn google-genai requests lxml xlrd cme-fedwatch openpyxl pyyaml pytest
+
+      - name: Quality-Repairs-Regression (Pflicht)
+        run: pytest -q -W error tests/test_trading_radar_quality_repairs.py
 
       - name: Thesen-, TIPS- und Post-Renderer-Regression (Pflicht)
         run: >-
