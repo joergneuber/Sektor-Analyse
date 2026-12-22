@@ -3627,6 +3627,48 @@ def _objective_trigger_direction_matches(trigger: str | None, direction: str | N
     return (upward and long_direction) or (downward and short_direction)
 
 
+def _is_explicit_predecessor_value(line: str, position: int) -> bool:
+    """Return true only when a metric match lies inside a Vorher/Nachher value."""
+    for predecessor in re.finditer(r"(?i)\bVorher\s*:", line):
+        successor = re.search(r"(?i)→\s*Nachher\s*:", line[predecessor.end():])
+        if not successor:
+            continue
+        predecessor_value_start = predecessor.end()
+        successor_marker_start = predecessor.end() + successor.start()
+        successor_value_start = predecessor.end() + successor.end()
+        if predecessor_value_start <= position < successor_marker_start:
+            return True
+        tail = line[successor_value_start:]
+        quote = re.match(r'\s*(["„])', tail)
+        if quote:
+            closing_quote = '"' if quote.group(1) == '"' else "“"
+            closing = tail.find(closing_quote, quote.end())
+            successor_value_end = (
+                successor_value_start + closing if closing >= 0 else len(line)
+            )
+        else:
+            # An unquoted Nachher value is the first numeric token (and its
+            # optional unit), not the remainder of the sentence. Otherwise a
+            # later live claim after a comma can be hidden from the gate.
+            value = re.search(
+                r"[+-]?\d+(?:[.,]\d+)?"
+                r"(?:\s*(?:%|Prozent|Indexpunkte|Punkte(?:n)?|bp|Basispunkte))?",
+                tail,
+                re.IGNORECASE,
+            )
+            if value:
+                successor_value_end = successor_value_start + value.end()
+            else:
+                terminator = re.search(r"[);,]|\[(?:GEÄNDERT|GEANDERT)\]", tail)
+                successor_value_end = (
+                    successor_value_start + terminator.start()
+                    if terminator else len(line)
+                )
+        if successor_value_start <= position < successor_value_end:
+            return True
+    return False
+
+
 def _dated_risk_metric_conflicts(text: str) -> list[str]:
     """Reject conflicting DXY/VIX values for the same instrument and date.
 
@@ -3636,12 +3678,17 @@ def _dated_risk_metric_conflicts(text: str) -> list[str]:
     patterns = {
         "DXY": re.compile(
             r"(?i)(?:US-Dollar-Index\s+)?DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
-            r"\s*(?:[:=]|\bbei\b)\s*([+-]?\d+(?:[.,]\d+)?)"
+            r"\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+            r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+            r"[:=]|\bbei\b)\s*([+-]?\d+(?:[.,]\d+)?)"
         ),
         "VIX": re.compile(
             r"(?i)(?:Cboe\s+Volatility\s+Index(?:\s*\(\^VIX\))?|"
-            r"Volatilität\s+VIX|\bVIX)\s*(?:[:=]|\bbei\b)"
-            r"\s*([+-]?\d+(?:[.,]\d+)?)"
+            r"Volatilität\s+VIX|\bVIX)"
+            r"\s*(?:[-–—]\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf|"
+            r"(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)"
+            r"\s+(?:bei|auf)|[:=]|\bbei\b)\s*"
+            r"([+-]?\d+(?:[.,]\d+)?)"
         ),
     }
     observations: dict[tuple[str, str], list[float]] = {}
@@ -4063,6 +4110,12 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
         r"^\s*-\s*Dollar-Proxy\s+[^:\r\n]+:\s*"
         r"([0-9]+(?:[.,][0-9]+)?)", "Dollar-Proxy-Wert"
     )
+    expected_dxy_date_match = re.search(
+        r"(?im)^\s*-\s*Dollar-Proxy\s+[^:\r\n]+:[^\r\n]*"
+        r"Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        snapshot,
+    )
+    expected_dxy_date = expected_dxy_date_match.group(1) if expected_dxy_date_match else None
 
     # Isolate the historical predecessor comparison. Its Vorher values are
     # expected to differ from today's snapshot and must never be compared.
@@ -4080,6 +4133,18 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             is_sp = bool(re.search(r"(?i)\^GSPC|S&P\s*500", line))
             is_dxy = bool(re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line))
             changed = bool(re.search(r"(?i)\[(?:GEÄNDERT|GEANDERT)\]", line))
+            delta_date_match = re.search(
+                r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", line
+            )
+            if (
+                is_dxy
+                and expected_dxy_date
+                and delta_date_match
+                and delta_date_match.group(1) < expected_dxy_date
+            ):
+                # A dated predecessor observation remains historical. It is
+                # not rewritten or compared with a later live snapshot.
+                continue
             after_matches = list(re.finditer(
                 r"(?i)Nachher\s*:\s*[\"„]?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)", line
             ))
@@ -4122,13 +4187,17 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             elif is_dxy:
                 current_matches = list(re.finditer(
                     r"(?i)(?:US-Dollar-Index|Dollar-Index|DXY|Dollar-Proxy|DX-Future|UUP)"
-                    r"(?:\s*\([^)]*\))?\s*(?:(?:notiert\s+bei|stieg\s+auf|fiel\s+auf|"
-                    r"erreichte|bei|:)?\s*)"
-                    r"([0-9]+(?:[.,][0-9]+)?)", line
+                    r"(?:\s*\([^)]*\))?\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|"
+                    r"stieg|fiel)(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+                    r"bei|:)?\s*([0-9]+(?:[.,][0-9]+)?)", line
                 ))
                 expected, label = expected_dxy, "DXY/Dollar-Proxy"
             else:
                 continue
+            current_matches = [
+                match for match in current_matches
+                if not _is_explicit_predecessor_value(line, match.start())
+            ]
             if changed:
                 if len(after_matches) != 1:
                     errors.append(
@@ -4165,8 +4234,8 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
                 )
         if expected_dxy is not None and re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line):
             match = re.search(
-                r"(?i)(?:\bDXY\b(?:\s*\([^)]*\))?\s*\)*\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)?\s*|"
-                r"DX-Y\.NYB\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)?\s*)"
+                r"(?i)(?:\bDXY\b(?:\s*\([^)]*\))?\s*\)*\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?|bei|:|=)?\s*|"
+                r"DX-Y\.NYB\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?|bei|:|=)?\s*)"
                 r"([0-9]+(?:[.,][0-9]+)?)", line
             )
             if match and abs(float(match.group(1).replace(",", ".")) - expected_dxy) > 0.005:
@@ -4236,6 +4305,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
     for ticker, label, pattern in (
         ("^IXIC", "Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\([^:\r\n]*\^IXIC[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\([^:\r\n]*\^RUT[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("DOLLAR_PROXY", "DXY", r"(?i)(?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|Dollar-Proxy\s+DXY(?:\s*\(DX-Y\.NYB\))?|USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|\bDXY(?:\s*\(DX-Y\.NYB\))?)\s*\)*\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"^\s*-\s*Volatilität\s+VIX\s*:\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
@@ -4361,13 +4431,19 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
     patterns = (
         ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^VIX", "VIX", r"(?i)(?:Cboe\s+Volatility\s+Index\s*)?(?:\(\s*\^?VIX\s*\)|\^?VIX)\s*(?:notiert\s+bei|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^VIX", "VIX", r"(?i)(?:Cboe\s+Volatility\s+Index\s*(?:\(\s*\^VIX\s*\))?|Volatilität\s+VIX|\bVIX)\s*(?:[-–—]\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf|(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)\s+(?:bei|auf)|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"(?i)(?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,120}?(?:liegen|liegt|steht|notiert)?\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
     )
 
     def check_line(line: str, location: str, *, always_check: bool = False):
-        current = re.sub(r"(?i)Vorher\s*:\s*.*?(?=→|Nachher\s*:|$)", "", line)
+        current = line.strip()
+        if location == "Delta-Liste" and not re.search(
+            r"(?i)\[(?:GEÄNDERT|GEANDERT)\]", current
+        ):
+            # [NEU] and [UNVERÄNDERT] entries are dated predecessor observations,
+            # not claims of the latest live snapshot.
+            return
         is_primary_market_section = location in {
             "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation"
         }
@@ -4379,9 +4455,18 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         if not (always_check or is_primary_market_section or has_current_context):
             return
         line_dates = set(re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", current))
+        explicit_historical = bool(re.search(
+            r"(?i)\bhistorisch(?:e|en|er|es)?\b|\bdamals\b|zum damaligen|"
+            r"im Rückblick|Vorbericht|Vorjahr",
+            current,
+        ))
+        all_claims = []
         for ticker, label, pattern in patterns:
-            claim_matches = list(re.finditer(pattern, current))
-            if not claim_matches:
+            for match in re.finditer(pattern, current):
+                all_claims.append((match.start(), match.end(), ticker, label, match))
+        all_claims.sort(key=lambda item: item[0])
+        for claim_index, (_claim_start, claim_end, ticker, label, match) in enumerate(all_claims):
+            if _is_explicit_predecessor_value(current, match.start()):
                 continue
             value = expected.get(ticker)
             if value is None:
@@ -4391,15 +4476,41 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                 )
                 continue
             expected_date = expected_dates.get(ticker)
-            if line_dates and (not expected_date or expected_date not in line_dates):
+            next_claim_start = (
+                all_claims[claim_index + 1][0]
+                if claim_index + 1 < len(all_claims) else len(current)
+            )
+            attached_text = current[claim_end:next_claim_start]
+            attached_date = re.search(
+                r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                attached_text,
+            )
+            if attached_date and expected_date and attached_date.group(1) != expected_date:
+                historical_delta = bool(
+                    location == "Delta-Liste" and expected_date
+                    and attached_date.group(1) < expected_date
+                )
+                if explicit_historical or historical_delta:
+                    continue
+                errors.append(
+                    f"Live-Markt-Konsistenz: {label} in {location} nennt den "
+                    f"veralteten Datenstichtag {attached_date.group(1)} statt {expected_date}."
+                )
                 continue
-            for match in claim_matches:
-                actual = float(match.group(1).replace(",", "."))
-                if abs(actual - value) > 0.005:
-                    errors.append(
-                        f"Live-Markt-Konsistenz: {label} in {location} ({match.group(1)}) "
-                        f"widerspricht Snapshot ({value:.4f})."
-                    )
+            elif line_dates and not attached_date:
+                if explicit_historical:
+                    continue
+                errors.append(
+                    f"Live-Markt-Konsistenz: {label} in {location} hat keinen eindeutig "
+                    f"zugeordneten Datenstichtag {expected_date}."
+                )
+                continue
+            actual = float(match.group(1).replace(",", "."))
+            if abs(actual - value) > 0.005:
+                errors.append(
+                    f"Live-Markt-Konsistenz: {label} in {location} ({match.group(1)}) "
+                    f"widerspricht Snapshot ({value:.4f})."
+                )
         if re.search(r"(?i)SMA50|Marktbreite", current):
             breadth_claims = list(re.finditer(
                 r"(?i)(?:SMA50\s*[:=]?\s*|Marktbreite[^\r\n]{0,80}?)(\d+)\s*(?:/\s*|\s+von\s+)(\d+)",
@@ -4457,7 +4568,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                             )
         if dollar_value is not None and re.search(r"(?i)DXY|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", current):
             if dollar_identity and "DX-Y.NYB" in dollar_identity:
-                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?\s*\)*|DX-Y\.NYB)\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
+                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?\s*\)*|DX-Y\.NYB)\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?\s*)?(?:bei|:|=)?\s*([0-9]+(?:[.,][0-9]+)?)"
                 if (
                     re.search(r"(?i)DXY|DX-Y\.NYB", current)
                     and re.search(r"(?i)DX=F|\bUUP\b", current)
@@ -4474,6 +4585,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                 if re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", current):
                     errors.append("Live-Markt-Konsistenz: UUP-ETF darf nicht als DXY-Index oder DX-Future bezeichnet werden.")
             for match in re.finditer(identity_pattern, current):
+                if _is_explicit_predecessor_value(current, match.start()):
+                    continue
                 # Bind a date only when it is in the annotation immediately
                 # attached to this DXY value. A separate TIPS/treasury date
                 # elsewhere on the sentence must not suppress a stale DXY.
@@ -4504,7 +4617,11 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                         r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals|zum damaligen",
                         current,
                     ))
-                    if not explicitly_historical:
+                    historical_delta = bool(
+                        location == "Delta-Liste" and expected_dxy_date
+                        and dxy_date_match.group(1) < expected_dxy_date
+                    )
+                    if not explicitly_historical and not historical_delta:
                         errors.append(
                             f"Live-Markt-Konsistenz: DXY-Datenstichtag in {location} "
                             f"({dxy_date_match.group(1)}) widerspricht Snapshot "

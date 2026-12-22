@@ -89,15 +89,24 @@ def _find_thesis_json_block(report: str):
     if section2.start() >= section3.start():
         return None
     region_start, region_end = section2.end(), section3.start()
-    generic_pattern = re.compile(r"(?ms)^```json(?:[ \t]+TRADING_RADAR_THESEN_JSON)?[ \t]*\r?\n(.*?)^```[ \t]*$", re.IGNORECASE)
+    generic_pattern = re.compile(
+        r"(?ms)^```json(?:[ \t]+TRADING_RADAR_THESEN_JSON)?[ \t]*\r?\n(.*?)^```[ \t]*$",
+        re.IGNORECASE,
+    )
+    inline_generic_pattern = re.compile(
+        r"(?ms)(?<=\S)(`{3,})json(?:[ \t]+TRADING_RADAR_THESEN_JSON)?[ \t]*\r?\n"
+        r"(.*?)^`{3,}[ \t]*$",
+        re.IGNORECASE,
+    )
     candidates = []
-    for match in generic_pattern.finditer(text, region_start, region_end):
-        try:
-            payload = json.loads(match.group(1).strip())
-        except (TypeError, ValueError):
-            continue
-        if isinstance(payload, dict) and isinstance(payload.get("theses"), list):
-            candidates.append((match, payload))
+    for pattern in (generic_pattern, inline_generic_pattern):
+        for match in pattern.finditer(text, region_start, region_end):
+            try:
+                payload = json.loads(match.group(1 if pattern is generic_pattern else 2).strip())
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("theses"), list):
+                candidates.append((match, payload))
     if len(candidates) > 1:
         raise ValueError("Mehrere generische JSON-Blöcke mit theses[] sind nicht eindeutig")
     if not candidates:

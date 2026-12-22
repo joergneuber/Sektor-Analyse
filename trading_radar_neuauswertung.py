@@ -238,8 +238,9 @@ def _thesis_json_fences(report: str) -> list[tuple[re.Match, str, str]]:
 
     Accepted forms are the canonical marker fence, a generic ```json fence
     whose first content line is the marker, and a plain generic JSON fence.
-    The latter is retained for backward compatibility but only accepted when
-    it is the sole JSON fence in the thesis section/report.
+    A malformed inline opener is also accepted when the JSON info string is
+    attached directly to preceding prose; this recovers reports where the
+    opening fence was emitted mid-line but the closing fence is on its own line.
     """
     text = str(report or "")
     pattern = re.compile(r"(?ms)^```([^\r\n]*)\r?\n(.*?)^```[ \t]*$")
@@ -259,6 +260,18 @@ def _thesis_json_fences(report: str) -> list[tuple[re.Match, str, str]]:
                 found.append((match, body.strip(), "json_marker"))
             else:
                 found.append((match, body, "json"))
+
+    # Recovery for the observed malformed form ``...-```json``. Keep this
+    # narrowly scoped to a JSON info string attached to non-whitespace prose;
+    # ordinary inline code references such as ``unterstütztes ```json-Format``
+    # must not become block openers.
+    inline_pattern = re.compile(
+        r"(?ms)(?<=\S)(`{3,})json[ \t]*\r?\n(.*?)^`{3,}[ \t]*$",
+        re.IGNORECASE,
+    )
+    for match in inline_pattern.finditer(text):
+        found.append((match, match.group(2).strip(), "json"))
+    found.sort(key=lambda item: item[0].start())
     return found
 
 

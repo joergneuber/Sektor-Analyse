@@ -1873,16 +1873,18 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             ref_text = reference.isoformat() if reference is not None else "NICHT VERFÜGBAR"
             return f"{lookback}S NICHT VERFÜGBAR (Referenz {ref_text}; Kohorte 0/11)"
         return (
-            f"{lookback}S aktuell {delta['current_above']}/{delta['total']} "
-            f"({delta['current_percentage']:.1f}%) vs. Referenz "
-            f"{delta['reference_above']}/{delta['total']} "
-            f"({delta['reference_percentage']:.1f}%); Δ {delta['count']:+d}/"
-            f"{delta['total']} ({delta['percentage_points']:+.1f} Prozentpunkte; "
-            f"Kohorte {delta['total']}/11; XNYS {delta['reference_date']})"
+            f"{lookback}S aktuell {delta['current_above']} von {delta['total']} "
+            f"gültigen Kohorten-ETFs ({delta['current_percentage']:.1f}%) "
+            f"am XNYS-Stichtag {session_cutoff.isoformat()} vs. Referenz "
+            f"{delta['reference_above']} von {delta['total']} "
+            f"({delta['reference_percentage']:.1f}%) am XNYS-Referenzstichtag "
+            f"{delta['reference_date']}; Δ {delta['count']:+d}/{delta['total']} "
+            f"({delta['percentage_points']:+.1f} Prozentpunkte; identische Kohorte "
+            f"{delta['total']}/11)"
         )
 
     current_ratio_text = (
-        f"{current_above}/{current_valid} gültige ETFs "
+        f"{current_above} von {current_valid} gültigen ETFs über SMA50 "
         f"({current_above / current_valid * 100.0:.1f}%)"
         if current_valid else "NICHT VERFÜGBAR (keine gültigen ETFs)"
     )
@@ -1910,8 +1912,8 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             f"vor dem erwarteten XNYS-Stichtag {session_cutoff.isoformat()}."
         )
     lines.append(
-        f"- Marktbreite-Proxy: {current_above}/{current_valid} gültige Sektor-ETFs "
-        f"über eigenem SMA50; Coverage {current_valid}/11."
+        f"- Marktbreite-Proxy: {current_above} von {current_valid} gültigen "
+        f"Sektor-ETFs über eigenem SMA50; Coverage {current_valid}/11."
         if current_valid else
         "- Marktbreite-Proxy: NICHT VERFÜGBAR; Coverage 0/11."
     )
@@ -1984,8 +1986,8 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     legacy = breadth_summary[50]
     if legacy["total"]:
         breadth_fact = (
-            f" Quantitative Marktbreite: {legacy['above']}/{legacy['total']} gültige Sektor-ETFs "
-            f"über ihrem eigenen SMA50; Coverage {legacy['coverage']} "
+            f" Quantitative Marktbreite: {legacy['above']} von {legacy['total']} gültigen "
+            f"Sektor-ETFs über ihrem eigenen SMA50; Coverage {legacy['coverage']} "
             f"(XNYS-Stichtag {legacy['cutoff']}); 5-/10-Sitzungs-Dynamik siehe Live-Marktbelege."
         )
         report_text = re.sub(

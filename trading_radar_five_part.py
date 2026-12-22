@@ -1142,6 +1142,7 @@ def synchronize_public_sector_rs_claims(report: str) -> str:
     heading_matches = public_section_matches(text)
     if len(heading_matches) != 5:
         return text
+    fenced_ranges = _fenced_code_ranges(text)
     # Synchronize current claims in all five sections. The section-2 matrix
     # rows remain authoritative; section-1 predecessor deltas stay historical.
     replacements: list[tuple[int, int, str]] = []
@@ -1154,7 +1155,17 @@ def synchronize_public_sector_rs_claims(report: str) -> str:
         lines = body.splitlines(keepends=True)
         in_historical_delta = False
         output_lines = []
+        line_cursor = heading.end()
         for raw_line in lines:
+            line_start = line_cursor
+            line_cursor += len(raw_line)
+            if any(
+                fence_start < line_start + len(raw_line) and fence_end > line_start
+                for fence_start, fence_end in fenced_ranges
+            ):
+                # Structured JSON/code fences are never rewritten as prose.
+                output_lines.append(raw_line)
+                continue
             line = raw_line.rstrip("\r\n")
             ending = raw_line[len(line):]
             if re.search(
@@ -1286,6 +1297,118 @@ def synchronize_public_sector_rs_claims(report: str) -> str:
         replacements.append((heading.end(), end, new_body))
     for start, end, new_body in reversed(replacements):
         text = text[:start] + new_body + text[end:]
+
+    # Synchronize sector-RS statements inside the structured thesis payload
+    # through parsed JSON values, never by applying the prose line rewriter to
+    # serialized JSON source. This preserves valid quoting and register schema.
+    for fence_start, fence_end in reversed(_fenced_code_ranges(text)):
+        segment = text[fence_start:fence_end]
+        fence_lines = segment.splitlines(keepends=True)
+        if len(fence_lines) < 3:
+            continue
+        opening = re.match(r"`{3,}(?P<info>[^\r\n]*)", fence_lines[0])
+        if opening is None or opening.group("info").strip().casefold() not in {
+            "json", "trading_radar_thesen_json", "json trading_radar_thesen_json"
+        }:
+            continue
+        body_text = "".join(fence_lines[1:-1]).strip()
+        try:
+            payload = json.loads(body_text)
+        except (TypeError, ValueError):
+            continue
+        theses = payload.get("theses") if isinstance(payload, dict) else None
+        if not isinstance(theses, list):
+            continue
+
+        json_changed = False
+
+        def sync_json_string(value: str) -> str:
+            nonlocal json_changed
+            line = value
+            ticker_pattern = re.compile(
+                r"(?i)(?<![A-Z0-9])(" + "|".join(tickers) + r")(?![A-Z0-9])"
+            )
+            ticker_matches = list(ticker_pattern.finditer(line))
+            marker_matches = list(re.finditer(
+                r"(?i)\b3M(?:[- ](?:RS|Relative[- ]Stärke))\b", line
+            ))
+            if not ticker_matches or not marker_matches:
+                return line
+            value_replacements = []
+            for marker_match in marker_matches:
+                tail_start = marker_match.end()
+                tail = line[tail_start:tail_start + 180]
+                value_match = re.match(
+                    r"(?i)\s*(?:[:=]\s*)?\(?\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%?",
+                    tail,
+                )
+                if value_match is None:
+                    value_match = re.search(
+                        r"(?i)\bbei\s*\(?\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%?",
+                        tail,
+                    )
+                if value_match is None:
+                    continue
+                value_start = tail_start + value_match.start("value")
+                value_end = tail_start + value_match.end("value")
+                nearest_ticker = min(
+                    ticker_matches,
+                    key=lambda match: abs(
+                        (match.start() + match.end()) / 2 - (value_start + value_end) / 2
+                    ),
+                )
+                ticker = nearest_ticker.group(1).upper()
+                if ticker in matrix_values and abs(nearest_ticker.start() - value_start) <= 180:
+                    value_replacements.append((value_start, value_end, matrix_values[ticker]))
+            if not value_replacements:
+                return line
+            updated = line
+            for value_start, value_end, canonical_value in sorted(value_replacements, reverse=True):
+                updated = updated[:value_start] + canonical_value + updated[value_end:]
+            if len(value_replacements) == 1:
+                _value_start, value_end, _canonical_value = value_replacements[0]
+                date_suffix = updated[value_end:value_end + 180]
+                source_date = re.search(
+                    r"(?i)(?<!Kandidaten-)\bDatenstichtag\s*:\s*(?P<date>20\d{2}-\d{2}-\d{2})",
+                    date_suffix,
+                )
+                if source_date:
+                    date_start = value_end + source_date.start("date")
+                    date_end = value_end + source_date.end("date")
+                    updated = updated[:date_start] + matrix_date + updated[date_end:]
+            rs_date = re.search(r"(?i)Sektor-RS-Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}", updated)
+            if rs_date:
+                updated = re.sub(
+                    r"(?i)(Sektor-RS-Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                    lambda match: match.group(1) + matrix_date,
+                    updated,
+                    count=1,
+                )
+            elif "Sektor-RS-Datenstichtag" not in updated:
+                updated += f"; Sektor-RS-Datenstichtag: {matrix_date}"
+            if updated != line:
+                json_changed = True
+            return updated
+
+        def sync_json_value(value):
+            if isinstance(value, str):
+                return sync_json_string(value)
+            if isinstance(value, list):
+                return [sync_json_value(item) for item in value]
+            if isinstance(value, dict):
+                return {key: sync_json_value(item) for key, item in value.items()}
+            return value
+
+        updated_payload = sync_json_value(payload)
+        if json_changed:
+            newline = "\r\n" if "\r\n" in segment else "\n"
+            replacement = (
+                fence_lines[0]
+                + json.dumps(updated_payload, ensure_ascii=False, indent=2).replace("\n", newline)
+                + newline
+                + fence_lines[-1]
+            )
+            text = text[:fence_start] + replacement + text[fence_end:]
     return text
 
 
@@ -1415,12 +1538,28 @@ def _fenced_code_ranges(text: str) -> list[tuple[int, int]]:
     offset = 0
     for line in str(text or "").splitlines(keepends=True):
         marker = re.match(r"^[ \t]{0,3}(`{3,}|~{3,})", line)
-        if marker:
+        if open_fence is None:
+            if marker:
+                token = marker.group(1)
+                open_fence = (token[0], len(token), offset)
+            else:
+                # Recover the malformed form emitted by some report producers:
+                # prose immediately followed by a fence plus an info string,
+                # e.g. ``Invalidierungstrigger: ...-```json``. It is not a
+                # CommonMark fence, but treating it as an opener prevents the
+                # next standalone closing fence from being mistaken for a new
+                # opener and masking the rest of the report.
+                inline = re.search(
+                    r"(?<!\s)(?<![`~])(`{3,}|~{3,})(?=[A-Za-z][A-Za-z0-9_+-]*)",
+                    line,
+                )
+                if inline:
+                    token = inline.group(1)
+                    open_fence = (token[0], len(token), offset + inline.start())
+        elif marker:
             token = marker.group(1)
             char = token[0]
-            if open_fence is None:
-                open_fence = (char, len(token), offset)
-            elif char == open_fence[0] and len(token) >= open_fence[1]:
+            if char == open_fence[0] and len(token) >= open_fence[1]:
                 # A Markdown closing fence may contain only trailing whitespace.
                 # A longer nested fence with an info string is code content, not a close.
                 suffix = line[marker.end():].strip(" \t\r\n")
@@ -1580,14 +1719,30 @@ def validate_five_part_structure(report: str) -> list[str]:
         if len(re.sub(r"[\W_]", "", body, flags=re.UNICODE)) < 20:
             errors.append(f"Pflichtabschnitt {match.group('number')} enthält zu wenig Inhalt")
     thesis_fences = _fenced_code_ranges(text)
-    thesis_blocks = [
-        match for match in re.finditer(r"(?im)^[ \t]*```TRADING_RADAR_THESEN_JSON\s*.*?```", text, re.S)
-        if any(start == text.rfind("\n", 0, match.start()) + 1 for start, end in thesis_fences)
-    ]
-    if len(thesis_blocks) != 1:
+    thesis_block_starts: list[int] = []
+    for fence_start, fence_end in thesis_fences:
+        fence_lines = text[fence_start:fence_end].splitlines()
+        if len(fence_lines) < 2:
+            continue
+        opening = re.match(r"`{3,}(?P<info>[^\r\n]*)", fence_lines[0])
+        if opening is None:
+            continue
+        info = opening.group("info").strip().casefold()
+        if info in {"trading_radar_thesen_json", "json trading_radar_thesen_json"}:
+            thesis_block_starts.append(fence_start)
+            continue
+        if info == "json" and len(fence_lines) >= 3:
+            try:
+                payload = json.loads("\n".join(fence_lines[1:-1]))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("theses"), list):
+                thesis_block_starts.append(fence_start)
+    if len(thesis_block_starts) != 1:
         errors.append("Abschnitt 3 muss genau einen strukturierten TRADING_RADAR_THESEN_JSON-Block enthalten")
-    elif len(matches) >= 4 and not (matches[2].end() < thesis_blocks[0].start() < matches[3].start()):
+    elif len(matches) >= 4 and not (matches[2].end() < thesis_block_starts[0] < matches[3].start()):
         errors.append("TRADING_RADAR_THESEN_JSON-Block liegt nicht in Abschnitt 3")
+
     event_starts = list(re.finditer(re.escape(EVENTS_BEGIN), visible_text))
     event_ends = list(re.finditer(re.escape(EVENTS_END), visible_text))
     if len(event_starts) != 1 or len(event_ends) != 1:

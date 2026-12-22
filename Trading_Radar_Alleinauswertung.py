@@ -3824,7 +3824,14 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
             matches["SP500"].append(index)
         if (
             re.search(r"(?i)\bDXY\b|DX-Y\.NYB", line)
-            and re.search(r"(?i)(?:\bbei\s+|Schlusskurs\s+von\s+)[0-9]+(?:[.,][0-9]+)?", line)
+            and re.search(
+                r"(?i)(?:\bbei\s+|Schlusskurs\s+von\s+|"
+                r"(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+                r"(?:\s+(?:bei|auf))?\s+|"
+                r"verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von\s*)"
+                r"[0-9]+(?:[.,][0-9]+)?",
+                line,
+            )
         ):
             matches["DXY"].append(index)
 
@@ -3938,7 +3945,11 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         if key == "SP500":
             metric_match = re.search(
                 r"(?i)(?:S&P\s*500[^\r\n]{0,80}?|\^GSPC[^\r\n]{0,40}?)"
-                r"(?:\bbei\s+|Schlusskurs\s+von\s+)([0-9]+(?:[.,][0-9]+)?)",
+                r"(?:\bbei\s+|Schlusskurs\s+von\s+|"
+                r"(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+                r"(?:\s+(?:bei|auf))?\s+|"
+                r"verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von\s*)"
+                r"([0-9]+(?:[.,][0-9]+)?)",
                 original_line,
             )
         else:
@@ -22164,9 +22175,11 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                 # the exact same-run snapshot; the previous narrative-only
                 # matcher silently left compact executive-summary values stale.
                 vix_match = re.search(
-                    r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
-                    r"(?:(?:bei|mit)\s*|[:=]\s*))"
-                    r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+Punkten)?",
+                    r"(?i)((?:VIX(?:-|–|—)\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf)|"
+                    r"(?:(?:Cboe Volatility Index\s*\(\^VIX\)|Volatilität\s+VIX|\bVIX)\s*"
+                    r"(?:(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)"
+                    r"\s+(?:bei|auf)|(?:bei|mit|auf|[:=])\s*)))"
+                    r"\s*([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?",
                     line,
                 )
                 if vix_match:
@@ -22214,7 +22227,9 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
                 # never leave the compact current summary on a stale macro cut.
                 dxy_match = re.search(
                     r"(?i)(US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)\s*"
-                    r"(?:bei\s*|:\s*|=\s*))"
+                    r"(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+                    r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+                    r"bei|:|=)\s*)"
                     r"([+-]?\d+(?:[.,]\d+)?)(?P<tail>[^\r\n]*)",
                     line,
                 )
@@ -22399,29 +22414,68 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     after = body_without_snapshot[split_at:]
 
     def is_explicit_predecessor_value(fragment, match):
-        """Keep nested Vorher values historical even when a renderer flattens a delta into prose."""
+        """Protect only values inside the explicit Vorher/Nachher clauses."""
         line_start = fragment.rfind("\n", 0, match.start()) + 1
         line_end = fragment.find("\n", match.start())
         if line_end < 0:
             line_end = len(fragment)
         line = fragment[line_start:line_end]
         relative_start = match.start() - line_start
-        predecessor = re.search(r"(?i)\bVorher\s*:", line[:relative_start])
-        successor = re.search(r"(?i)→\s*Nachher\s*:", line[relative_start:])
-        return bool(predecessor and successor)
+        for predecessor in re.finditer(r"(?i)\bVorher\s*:", line):
+            successor = re.search(r"(?i)→\s*Nachher\s*:", line[predecessor.end():])
+            if not successor:
+                continue
+            predecessor_value_start = predecessor.end()
+            successor_marker_start = predecessor.end() + successor.start()
+            successor_value_start = predecessor.end() + successor.end()
+            if predecessor_value_start <= relative_start < successor_marker_start:
+                return True
+            tail = line[successor_value_start:]
+            quote = re.match(r'\s*(["„])', tail)
+            if quote:
+                closing_quote = '"' if quote.group(1) == '"' else "“"
+                closing = tail.find(closing_quote, quote.end())
+                successor_value_end = (
+                    successor_value_start + closing if closing >= 0 else len(line)
+                )
+            else:
+                # Bound an unquoted Nachher clause to its actual numeric
+                # value (+ optional unit); later prose remains a live claim.
+                value = re.search(
+                    r"[+-]?\d+(?:[.,]\d+)?"
+                    r"(?:\s*(?:%|Prozent|Indexpunkte|Punkte(?:n)?|bp|Basispunkte))?",
+                    tail,
+                    re.IGNORECASE,
+                )
+                if value:
+                    successor_value_end = successor_value_start + value.end()
+                else:
+                    terminator = re.search(r"[);,]|\[(?:GEÄNDERT|GEANDERT)\]", tail)
+                    successor_value_end = (
+                        successor_value_start + terminator.start()
+                        if terminator else len(line)
+                    )
+            if successor_value_start <= relative_start < successor_value_end:
+                return True
+        return False
+
 
     patterns = {
         "VIX": re.compile(
-            r"(?i)(Cboe Volatility Index\s*\(\^VIX\)\s*"
-            r"(?:notiert\s+bei\s*|bei\s*|mit\s*|[:=]\s*))"
-            r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+Punkten)?"
+            r"(?i)((?:VIX(?:-|–|—)\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf)|"
+            r"(?:(?:Cboe Volatility Index\s*\(\^VIX\)|Volatilität\s+VIX|\bVIX)\s*"
+            r"(?:(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)"
+            r"\s+(?:bei|auf)|(?:bei|mit|auf|[:=])\s*)))"
+            r"\s*([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?"
         ),
         "DXY": re.compile(
             r"(?i)((?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|"
             r"(?:stabiler\s+)?USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|"
             r"\bDXY(?:\s*\(\s*DX-Y\.NYB\s*\))?|DX-Y\.NYB)"
-            r"\s*\)*\s*(?:(?:steht|notiert|liegt)\s+)?(?:bei\s*|:\s*|=\s*))"
-            r"([+-]?\d+(?:[.,]\d+)?)"
+            r"\s*\)*\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+            r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+            r"bei|:|=)\s*)"
+            r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?"
         ),
         "US10Y": re.compile(
             r"(?i)((?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|"
@@ -22474,10 +22528,11 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 absolute_start = relative_start + (snapshot_match.end() - snapshot_match.start())
             else:
                 absolute_start = relative_start
+            unit = match.groupdict().get("unit") or ""
             claim_records.append((
                 absolute_start + match.start(2) - match.start(),
-                absolute_start + (match.end("unit") if kind == "VIX" and match.group("unit") else match.end(2)) - match.start(),
-                snapshot_rows[kind][0].group("value") + (match.group("unit") or "" if kind == "VIX" else ""),
+                absolute_start + (match.end("unit") if unit else match.end(2)) - match.start(),
+                snapshot_rows[kind][0].group("value") + unit,
                 snapshot_rows[kind][0].group("date"),
                 kind,
             ))
@@ -22492,15 +22547,16 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             line_end = len(updated_body)
         line = updated_body[line_start:line_end]
         if kind == "VIX":
-            # DXY and VIX can share one executive-summary line with separate
-            # dates. Bind the date immediately following this VIX claim only.
+            # Preserve the surrounding sentence while normalizing the attached
+            # source/date annotation. Both parenthetical and comma-style forms
+            # occur in the legacy executive summary.
             suffix_start = value_start + len(value)
             suffix = line[suffix_start - line_start:]
-            annotation_match = re.search(
-                r"(?i)\(Quelle:\s*Yahoo Finance\b", suffix
-            )
-            if annotation_match:
-                open_pos = annotation_match.start()
+            parenthetical = re.match(r"\s*\(\s*Quelle\s*:\s*Yahoo Finance\b", suffix, re.I)
+            comma_annotation = re.match(r"\s*,\s*Quelle\s*:\s*Yahoo Finance\b", suffix, re.I)
+            canonical = f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
+            if parenthetical:
+                open_pos = len(re.match(r"\s*", suffix).group(0))
                 depth = 0
                 close_pos = None
                 for pos in range(open_pos, len(suffix)):
@@ -22511,27 +22567,32 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                         if depth == 0:
                             close_pos = pos + 1
                             break
-                if close_pos is not None:
-                    suffix = (
-                        suffix[:open_pos]
-                        + f"(Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})"
-                        + suffix[close_pos:]
-                    )
-                else:
+                if close_pos is None:
                     findings.append(
                         "Finale Live-Markt-Synchronisierung: VIX-Quellenannotation ist nicht "
                         "geschlossen; die Datumsprovenienz bleibt ungeklärt."
                     )
+                else:
+                    suffix = suffix[:open_pos] + canonical + suffix[close_pos:]
+            elif comma_annotation:
+                attached_date = re.search(
+                    r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", suffix
+                )
+                replace_end = attached_date.end(1) if attached_date else comma_annotation.end()
+                annotation_start = len(re.match(r"\s*", suffix).group(0))
+                suffix = suffix[:annotation_start] + ", " + canonical[1:-1] + suffix[replace_end:]
             else:
-                suffix = f" (Quelle: Yahoo Finance (^VIX), Datenstichtag: {cutoff})" + suffix
+                suffix = " " + canonical + suffix
             line = line[:suffix_start - line_start] + suffix
         else:
             source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
             suffix_start = value_start + len(value) - line_start
             suffix = line[suffix_start:]
-            annotation_start = re.search(r"(?i)\(\s*Quelle\s*:", suffix)
-            if annotation_start:
-                open_pos = annotation_start.start()
+            parenthetical = re.match(r"\s*\(\s*Quelle\s*:", suffix, re.I)
+            comma_annotation = re.match(r"\s*,\s*Quelle\s*:", suffix, re.I)
+            canonical = f"(Quelle: {source}, Datenstichtag: {cutoff})"
+            if parenthetical:
+                open_pos = len(re.match(r"\s*", suffix).group(0))
                 depth = 0
                 close_pos = None
                 for pos in range(open_pos, len(suffix)):
@@ -22547,13 +22608,16 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                         f"Finale Live-Markt-Synchronisierung: {kind}-Quellenannotation ist nicht geschlossen."
                     )
                 else:
-                    suffix = (
-                        suffix[:open_pos]
-                        + f"(Quelle: {source}, Datenstichtag: {cutoff})"
-                        + suffix[close_pos:]
-                    )
+                    suffix = suffix[:open_pos] + canonical + suffix[close_pos:]
+            elif comma_annotation:
+                attached_date = re.search(
+                    r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", suffix
+                )
+                replace_end = attached_date.end(1) if attached_date else comma_annotation.end()
+                annotation_start = len(re.match(r"\s*", suffix).group(0))
+                suffix = suffix[:annotation_start] + ", " + canonical[1:-1] + suffix[replace_end:]
             else:
-                suffix += f" (Quelle: {source}, Datenstichtag: {cutoff})"
+                suffix += " " + canonical
             line = line[:suffix_start] + suffix
         updated_body = updated_body[:line_start] + line + updated_body[line_end:]
 
