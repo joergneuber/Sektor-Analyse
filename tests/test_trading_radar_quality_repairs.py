@@ -119,3 +119,33 @@ Stützende Evidenz: Realzins 10Y TIPS bei 2.80 %.
     repaired = reconcile_stale_tips_claims(report, MACRO, PREVIOUS)
     assert "Historischer Vergleich am 10.12.2026: Realzins 10Y TIPS bei 2.80 %." in repaired
     assert "Stützende Evidenz: Realzins 10Y TIPS bei 2.81 %." in repaired
+
+
+def test_conflict_after_stale_claim_date_suppresses_older_index_summary():
+    report = """Marktregime-Datenstichtag: 2026-12-22
+Indizes und Marktbreite: Nasdaq Composite Index (^IXIC) bei 23448.50 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16); Russell 2000 Index (^RUT) bei 2606.77 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index Nasdaq Composite (^IXIC): NICHT VERFÜGBAR.
+- Index Russell 2000 (^RUT): NICHT VERFÜGBAR.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+"""
+    macro = """Nasdaq Composite: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^IXIC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-21
+Russell 2000: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^RUT | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-21
+"""
+    result, findings = suppress_market_index_quality_conflicts(report, macro)
+    assert findings == []
+    assert "23448.50" not in result
+    assert "2606.77" not in result
+    assert "Nasdaq Composite (^IXIC): NICHT VERFÜGBAR" in result
+    assert "Russell 2000 (^RUT): NICHT VERFÜGBAR" in result
+
+
+def test_fresh_numeric_snapshot_after_conflict_preserves_new_observation():
+    report = """Marktregime-Datenstichtag: 2026-12-22
+Indizes und Marktbreite: Nasdaq Composite Index (^IXIC) bei 25017.28 (Quelle: Yahoo Finance, Datenstichtag: 2026-12-22).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index Nasdaq Composite (^IXIC): letzter Schluss 25017.28; 1M +4.77%; 3M -8.17%; Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+"""
+    macro = "Nasdaq Composite: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^IXIC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-21"
+    assert suppress_market_index_quality_conflicts(report, macro) == (report, [])

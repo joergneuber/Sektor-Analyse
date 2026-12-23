@@ -1879,3 +1879,78 @@ def test_ipo_bootstrap_uses_listing_date_instead_of_invalid_max_period(monkeypat
     assert captured["start"] == "2026-11-19"
     assert "period" not in captured
     assert captured["tickers"] == "ANT"
+
+
+def test_incremental_download_retries_stale_bulk_with_yahoo_single_ticker_history(monkeypatch):
+    import sys
+    import types
+    import historical_ohlcv as ho
+    import ohlcv_quality_gate as oq
+
+    def frame(dates, base):
+        return pd.DataFrame(
+            {
+                "Open": [base], "High": [base + 2], "Low": [base - 1],
+                "Close": [base + 1], "Adj Close": [base + 1], "Volume": [1000.0],
+            },
+            index=pd.DatetimeIndex(dates),
+        )
+
+    stale_bulk = frame(["2026-11-04"], 10.0)
+    fresh_history = frame(["2026-11-05"], 11.0)
+    calls = []
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+
+        def history(self, **kwargs):
+            calls.append((self.ticker, kwargs))
+            return fresh_history
+
+    fake_yf = types.SimpleNamespace(
+        download=lambda **kwargs: stale_bulk,
+        Ticker=FakeTicker,
+    )
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+    monkeypatch.setattr(oq, "_last_completed_session_date", lambda ticker: "2026-11-05")
+
+    result = ho._download_batch(
+        ["PPFD.SG"], start="2026-11-01", end="2026-11-06", repair=False
+    )
+
+    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-05")
+    assert calls and calls[0][0] == "PPFD.SG"
+    assert calls[0][1]["auto_adjust"] is False
+    assert calls[0][1]["start"] == "2026-11-01"
+
+
+def test_incremental_yahoo_fallback_does_not_replace_with_stale_history(monkeypatch):
+    import sys
+    import types
+    import historical_ohlcv as ho
+    import ohlcv_quality_gate as oq
+
+    stale = pd.DataFrame(
+        {
+            "Open": [10.0], "High": [12.0], "Low": [9.0],
+            "Close": [11.0], "Adj Close": [11.0], "Volume": [1000.0],
+        },
+        index=pd.DatetimeIndex(["2026-11-04"]),
+    )
+    calls = []
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.ticker = ticker
+
+        def history(self, **kwargs):
+            calls.append(self.ticker)
+            return stale
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=lambda **kwargs: stale, Ticker=FakeTicker))
+    monkeypatch.setattr(oq, "_last_completed_session_date", lambda ticker: "2026-11-05")
+    result = ho._download_batch(["PPFD.SG"], start="2026-11-01", end="2026-11-06", repair=False)
+
+    assert calls == ["PPFD.SG"]
+    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")

@@ -8,6 +8,14 @@ _SOURCE = Path(__file__).resolve().parents[1] / "Trading_Radar_Alleinauswertung.
 _TREE = ast.parse(_SOURCE.read_text(encoding="utf-8"))
 _NAMES = {
     "_trading_radar_report_sections",
+    "_trading_radar_kennzahlwerte",
+    "_trading_radar_tips_real_yield_values",
+    "_trading_radar_numerische_werte",
+    "_trading_radar_numerik_in_vorbericht_belegt",
+    "_trading_radar_delta_metric_keys",
+    "_trading_radar_sector_rs_key",
+    "_trading_radar_live_snapshot_delta_ausgabe_synchronisieren",
+    "_trading_radar_five_part_live_market_summary_synchronisieren",
     "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren",
     "_trading_radar_unprovenanzierte_treasury_narrative_sperren",
     "_trading_radar_validate_market_summary_snapshot_consistency",
@@ -34,17 +42,23 @@ for node in _TREE.body:
     if isinstance(node, ast.FunctionDef) and node.name in _NAMES:
         _NODES.append(node)
     elif isinstance(node, ast.Assign) and any(
-        isinstance(target, ast.Name) and target.id in {"_SECTION_RE", "_METAL_FUTURES", "_TRADING_RADAR_SECTOR_ETF_TICKERS"}
+        isinstance(target, ast.Name) and target.id in {
+            "_SECTION_RE", "_METAL_FUTURES", "_TRADING_RADAR_SECTOR_ETF_TICKERS",
+            "_TRADING_RADAR_DELTA_METRIC_PATTERNS", "_TRADING_RADAR_SECTOR_ETF_TICKER_PATTERN",
+        }
         for target in node.targets
     ):
         _NODES.append(node)
 import math
+from decimal import Decimal, ROUND_HALF_UP
 from trading_radar_five_part import public_section_matches
 
 _NS = {
     "re": re,
     "datetime": datetime,
     "math": math,
+    "Decimal": Decimal,
+    "ROUND_HALF_UP": ROUND_HALF_UP,
     "_trading_radar_public_section_matches": public_section_matches,
 }
 exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
@@ -728,3 +742,217 @@ def test_run1446_tips_280_vs_281_conflict_is_preserved_and_blocked_without_round
     findings = validate_tips(synchronized, macro)
     assert any("weicht von der aktuellen FRED-DFII10-Beobachtung ab" in item
                for item in findings), findings
+
+
+
+def test_five_part_live_sync_clears_stale_dxy_when_snapshot_marks_it_unavailable():
+    report = """1. Gesamtmarkt und Marktregime
+Dollar/Liquidität/Volatilität: DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16); VIX: 17.35.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Stärkste Belege: DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.35 | Datenstichtag: 2026-12-22.
+- Dollar-Proxy DXY (DX-Y.NYB): NICHT VERFÜGBAR.
+- US-10J-Rendite (^TNX): 4.12 % | Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Zinsen / Dollar: DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
+5. Portfolio-Auswirkung
+DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
+"""
+    updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
+    assert "DXY bei NICHT VERFÜGBAR" in updated
+    assert "DXY bei 106.62" not in updated
+    assert "Datenstichtag: 2026-12-16" not in updated
+    assert any("DXY-Zusammenfassung" in finding for finding in findings)
+
+
+def test_five_part_live_sync_keeps_uup_as_explicit_proxy_without_equating_it_to_dxy():
+    report = """1. Gesamtmarkt und Marktregime
+Dollar/Liquidität/Volatilität: Dollarproxy: 26.00; VIX: 17.35.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Stärkste Belege: DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.35 | Datenstichtag: 2026-12-22.
+- Dollar-Proxy UUP (US-Dollar-ETF): 26.00 | Quelle: Yahoo Finance (UUP), Datenstichtag: 2026-12-22.
+- US-10J-Rendite (^TNX): 4.12 % | Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine DXY-Zahl.
+5. Portfolio-Auswirkung
+DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
+"""
+    updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
+    assert "DXY bei 106.62" not in updated
+    assert "Dollarproxy: 26.00" in updated
+    assert findings == []
+
+
+def test_live_delta_rows_are_removed_when_the_same_run_snapshot_has_no_spot_value():
+    report = """1. Trading-Radar
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [NEU] Der US-Dollar-Index (DX-Y.NYB) stieg auf 106.62.
+2. [GEÄNDERT] Der S&P 500 Index (^GSPC) schließt bei 6974.08 Punkten.
+Stärkste Belege: Der VIX liegt bei 17.35.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR.
+- Dollar-Proxy DXY (DX-Y.NYB): NICHT VERFÜGBAR.
+- Volatilität VIX: 17.35 | Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+Thesenregister.
+"""
+    updated = _NS["_trading_radar_live_snapshot_delta_ausgabe_synchronisieren"](report, "")
+    assert "US-Dollar-Index (DX-Y.NYB) stieg auf 106.62" not in updated
+    assert "S&P 500 Index (^GSPC) schließt bei 6974.08" not in updated
+    assert "Wichtigste Veränderungen seit dem letzten Bericht:" in updated
+
+
+def test_legacy_asset_prefix_clears_stale_dxy_when_snapshot_has_no_spot_value():
+    report = _report().replace(
+        "Zinsen / Dollar: Restriktiv. Belege: Fed Funds Rate 3.89%, 10Y Treasury bei 5.0040 %, Realzins 2.90%.",
+        "Zinsen / Dollar: Restriktiv. Belege: DXY bei 106.62 "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-08); "
+        "Fed Funds Rate 3.89%, 10Y Treasury bei 5.0040 %, Realzins 2.90%.",
+    )
+    updated = synchronize(report)
+    asset = _NS["_trading_radar_report_sections"](updated)[4]
+    assert "DXY bei NICHT VERFÜGBAR" in asset
+    assert "DXY bei 106.62" not in asset
+    assert "Datenstichtag: 2026-12-08" not in asset
+
+
+def test_five_part_sync_clears_stale_index_and_breadth_claims_without_snapshot_values():
+    report = """1. Gesamtmarkt und Marktregime
+Indizes und Marktbreite: S&P 500 Index (^GSPC) bei 6974.08 Punkten; 1M +2.10%; 3M +4.30%; Nasdaq Composite Index (^IXIC) bei 23448.50 Punkten; 1M +1.20%; 3M +3.40%; Russell 2000 Index (^RUT) bei 2606.77 Punkten; 1M +0.80%; 3M +2.10%; Marktbreite-Proxy SMA50 bei 2/11 Sektor-ETFs (18.2%).
+Dollar/Liquidität/Volatilität: DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16); VIX: 17.35.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Stärkste Belege: Keine.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR.
+- Index Nasdaq Composite (^IXIC): NICHT VERFÜGBAR.
+- Index Russell 2000 (^RUT): NICHT VERFÜGBAR.
+- Marktbreite: SMA50: 0/0 von 11 ETFs.
+- Volatilität VIX: 17.35 | Datenstichtag: 2026-12-22.
+- Dollar-Proxy DXY (DX-Y.NYB): NICHT VERFÜGBAR.
+- US-10J-Rendite (^TNX): 4.12 % | Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine DXY-Zahl.
+5. Portfolio-Auswirkung
+Keine zusätzlichen Zahlen.
+"""
+    updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
+    for stale in ("6974.08", "23448.50", "2606.77", "2/11", "18.2%", "106.62"):
+        assert stale not in updated, stale
+    assert "S&P 500 Index (^GSPC) bei NICHT VERFÜGBAR" in updated
+    assert "Nasdaq Composite Index (^IXIC) bei NICHT VERFÜGBAR" in updated
+    assert "Russell 2000 Index (^RUT) bei NICHT VERFÜGBAR" in updated
+    assert "SMA50 bei NICHT VERFÜGBAR" in updated
+    assert any("DXY-Zusammenfassung" in finding for finding in findings)
+
+
+def test_live_delta_rows_are_removed_in_public_five_part_report_when_snapshot_has_no_values():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [NEU] Der US-Dollar-Index DXY (DX-Y.NYB) verzeichnet einen Schlusskurs von 106.62 Indexpunkten.
+2. [GEÄNDERT] S&P 500 Index (^GSPC) schließt bei 6974.08 Punkten.
+Stärkste Belege: Keine.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR.
+- Dollar-Proxy: NICHT VERFÜGBAR.
+- Volatilität VIX: 17.35 | Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+3. Thesen, Szenarien und Vorschau
+Keine Thesen.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine zusätzlichen Zahlen.
+"""
+    updated = _NS["_trading_radar_live_snapshot_delta_ausgabe_synchronisieren"](report, "")
+    assert "US-Dollar-Index DXY (DX-Y.NYB) verzeichnete 106.62" not in updated
+    assert "S&P 500 Index (^GSPC) schließt bei 6974.08" not in updated
+    assert "Wichtigste Veränderungen seit dem letzten Bericht:" in updated
+
+
+
+def test_tips_real_yield_alias_is_recognized_and_compared_as_changed_not_new():
+    previous = "Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10)."
+    current = (
+        "Die 10Y-TIPS-Realrendite (FRED: DFII10) verzeichnet einen Wert von 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)."
+    )
+    same_value = (
+        "Die 10Y-TIPS-Realrendite (FRED: DFII10) verzeichnet einen Wert von 2.80 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)."
+    )
+    key = "US10Y_TIPS_REAL_YIELD"
+    assert _NS["_trading_radar_kennzahlwerte"](previous, key) == [2.8]
+    assert _NS["_trading_radar_kennzahlwerte"](current, key) == [2.81]
+    assert key in _NS["_trading_radar_delta_metric_keys"](current)
+    assert not _NS["_trading_radar_numerik_in_vorbericht_belegt"](current, previous, key=key)
+    assert _NS["_trading_radar_numerik_in_vorbericht_belegt"](same_value, previous, key=key)
+
+
+def test_five_part_delta_sync_reclassifies_repeated_dxy_as_unchanged():
+    previous = """1. Gesamtmarkt und Marktregime
+Dollar/Liquidität/Volatilität: DXY bei 106.62.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 106.62 | Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+"""
+    current = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [NEU] Der US-Dollar-Index DXY (DX-Y.NYB) verzeichnet einen Schlusskurs von 106.62 Indexpunkten.
+Stärkste Belege: DXY bei 106.62.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 106.62 | Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-22.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+"""
+    updated = _NS["_trading_radar_live_snapshot_delta_ausgabe_synchronisieren"](current, previous)
+    assert "[UNVERÄNDERT]" in updated
+    assert "[NEU]" not in updated
+    assert "106.62" in updated
+
+
+def test_five_part_predecessor_delta_canonicalizer_reclassifies_tips_alias():
+    import Trading_Radar_Alleinauswertung as production
+
+    previous = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [UNVERÄNDERT] Realzins 10Y TIPS 2.80 %.
+Stärkste Belege: Realzins 10Y TIPS bei 2.80 % (Quelle: FRED DFII10, Datenstand: 2026-12-10).
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+3. Thesen, Szenarien und Vorschau
+Keine Thesen.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine zusätzlichen Zahlen.
+"""
+    current = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [NEU] Die 10Y-TIPS-Realrendite (FRED: DFII10) verzeichnet einen Wert von 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).
+Stärkste Belege: Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+3. Thesen, Szenarien und Vorschau
+Keine Thesen.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine zusätzlichen Zahlen.
+"""
+    updated = production._trading_radar_vorbericht_delta_ausgabe_kanonisieren(current, previous)
+    delta = updated.split("Stärkste Belege:", 1)[0]
+    assert "[GEÄNDERT] Realzins 10Y TIPS 2.81 %" in delta
+    assert "[NEU]" not in delta
+    assert "Vorher: 2.80 % → Nachher: 2.81 %" in delta

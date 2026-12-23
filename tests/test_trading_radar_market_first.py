@@ -4584,3 +4584,162 @@ Relative-Stärke-Matrix.
     assert normalized.count("Event-ID: FOMC_DECISION") == 1
     assert "Betroffene These / Assetklasse / offene Positionen" in normalized
     assert "Datum: 2027-01-27" in normalized
+
+
+def test_live_snapshot_recovers_stale_bulk_with_exact_session_ticker_history():
+    """A stale bulk response must not erase a fresh per-ticker Yahoo history bar."""
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    stale_index = index[:-1]
+    bulk_columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {
+            column: [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(stale_index))]
+            for j, column in enumerate(bulk_columns)
+        },
+        index=stale_index,
+    )
+    histories = {
+        symbol: pd.DataFrame(
+            {
+                "Close": [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(index))],
+                "Adj Close": [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(index))],
+            },
+            index=index,
+        )
+        for j, symbol in enumerate(symbols)
+    }
+    requested = []
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+
+    result, findings = append_live_market_snapshot(
+        report,
+        fetcher=lambda _symbols: bulk,
+        history_fetcher=lambda symbol: requested.append(symbol) or histories[symbol],
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "- Index S&P 500 (^GSPC): letzter Schluss" in result
+    assert "- Dollar-Proxy DXY (DX-Y.NYB):" in result
+    assert "SMA50: 11/11" in result
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
+    for ticker in ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"):
+        row = next(line for line in matrix.splitlines() if f"({ticker})" in line)
+        assert "3M-RS NICHT VERFÜGBAR" not in row, (ticker, row)
+    assert "^GSPC" in requested and "SPY" in requested
+    assert all(ticker in requested for ticker in ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"))
+
+
+def test_production_default_yfinance_fetcher_uses_ticker_history_fallback(monkeypatch):
+    import sys
+    import types
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    stale_index = index[:-1]
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    bulk = pd.DataFrame(
+        {column: [100.0 + i * (0.15 + j * 0.001) for i in range(len(stale_index))]
+         for j, column in enumerate(columns)},
+        index=stale_index,
+    )
+    histories = {
+        symbol: pd.DataFrame(
+            {
+                "Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))],
+                "Adj Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))],
+            },
+            index=index,
+        )
+        for j, symbol in enumerate(symbols)
+    }
+    history_calls = []
+
+    class FakeTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+
+        def history(self, **kwargs):
+            history_calls.append((self.symbol, kwargs))
+            return histories[self.symbol]
+
+    fake_yfinance = types.SimpleNamespace(
+        download=lambda **kwargs: bulk,
+        Ticker=FakeTicker,
+    )
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yfinance)
+
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+    )
+
+    assert findings == []
+    assert "- Index S&P 500 (^GSPC): letzter Schluss" in result
+    assert "SMA50: 11/11" in result
+    assert all(ticker in {call[0] for call in history_calls} for ticker in (
+        "^GSPC", "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"
+    ))
+    assert all(call[1].get("auto_adjust") is False for call in history_calls)
+
+
+def test_live_snapshot_never_promotes_stale_single_ticker_history():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = ["^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+               "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+               "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD"]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    stale = pd.DataFrame(
+        {column: [100.0 + i * (0.15 + j * 0.001) for i in range(len(index) - 1)]
+         for j, column in enumerate(columns)},
+        index=index[:-1],
+    )
+    stale_histories = {
+        symbol: pd.DataFrame(
+            {
+                "Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index) - 1)],
+                "Adj Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index) - 1)],
+            },
+            index=index[:-1],
+        )
+        for j, symbol in enumerate(symbols)
+    }
+    report = "1. Trading-Radar\nIndizes/Marktbreite: alt.\n2. Thesen-Update\nThesen.\n4. Assetklassenvergleich\nVergleich.\n5. Technische Kandidaten\nKeine.\n"
+    result, _findings = append_live_market_snapshot(
+        report,
+        fetcher=lambda _symbols: stale,
+        history_fetcher=lambda symbol: stale_histories[symbol],
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
+    assert "SMA50: 0/0" in result
+    assert "3M-RS NICHT VERFÜGBAR" in result
