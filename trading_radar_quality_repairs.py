@@ -257,14 +257,75 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             "nicht dem veröffentlichten Snapshot zugeordnet werden."
         ]
 
+    # A conflict on the latest source observation can invalidate an older
+    # model-authored summary even when the expected report session is one day
+    # later. Compare the conflict date with the date attached to each current
+    # claim, not only with the report's calendar cutoff. A separately retrieved
+    # same-run snapshot strictly newer than the conflict may supersede that
+    # older, date-scoped conflict marker for the current report observation.
+    snapshot_match = _re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        report_text,
+    )
+    snapshot_body = snapshot_match.group(1) if snapshot_match else ""
+
+    def _snapshot_date_after_conflict(ticker, latest_conflict_date):
+        row = _re.compile(
+            rf"(?im)^\s*-\s*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
+            rf"[^\r\n]*?letzter Schluss\s*[0-9]+(?:[.,][0-9]+)?"
+            rf"[^\r\n]*?Datenstichtag\s*:\s*(20\d{{2}}-\d{{2}}-\d{{2}})"
+        )
+        matches = list(row.finditer(snapshot_body))
+        if len(matches) != 1:
+            return False
+        try:
+            return _dt.date.fromisoformat(matches[0].group(1)) > latest_conflict_date
+        except ValueError:
+            return False
+
     applicable_conflicts = []
     for item in conflicts:
-        conflict_dates = set(_re.findall(r"20\d{2}-\d{2}-\d{2}", item["dates"]))
+        conflict_dates = set()
+        for value in _re.findall(r"20\d{2}-\d{2}-\d{2}", item["dates"]):
+            try:
+                conflict_dates.add(_dt.date.fromisoformat(value))
+            except ValueError:
+                continue
         if not conflict_dates:
             return report_text, [
                 f"{item['label']} ({item['ticker']}): DATA_QUALITY_CONFLICT ohne prüfbaren DATES-Wert."
             ]
-        if report_market_date.isoformat() in conflict_dates:
+        latest_conflict_date = max(conflict_dates)
+        if _snapshot_date_after_conflict(item["ticker"], latest_conflict_date):
+            continue
+        claim_dates = []
+        for line in report_text.splitlines():
+            if item["ticker"] not in line or _re.search(
+                r"(?i)\bVorher\s*:|historisch|Vorjahr|letzter Bericht|damals|zum damaligen",
+                line,
+            ):
+                continue
+            if not _re.search(
+                r"(?i)(?:\bbei\s+|letzter Schluss\s+|Schlusskurs(?:\s+von)?\s+|"
+                r"(?:notiert|steht|liegt)\s+bei\s+)[+-]?[0-9]+(?:[.,][0-9]+)?",
+                line,
+            ):
+                continue
+            date_match = _re.search(
+                r"(?i)(?:Datenstichtag|Datenstand)\s*[:=]\s*(20\d{2}-\d{2}-\d{2})",
+                line,
+            )
+            if date_match:
+                try:
+                    claim_dates.append(_dt.date.fromisoformat(date_match.group(1)))
+                except ValueError:
+                    pass
+        # When no field-specific date is present, the report cutoff remains
+        # the conservative claim date (preserving the established newer-snapshot
+        # behavior for undated, date-matched report rows).
+        latest_claim_date = min(claim_dates) if claim_dates else report_market_date
+        if latest_claim_date <= latest_conflict_date:
             applicable_conflicts.append(item)
     if not applicable_conflicts:
         return report_text, []

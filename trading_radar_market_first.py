@@ -1488,8 +1488,16 @@ def restore_live_market_snapshot_block(report_text: str, snapshot_block: str) ->
     return text[:next_heading.start()].rstrip() + "\n\n" + block + "\n\n" + text[next_heading.start():], []
 
 
-def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=None) -> tuple[str, list[str]]:
-    """Append source-stamped live market data and a common-cutoff 1M/3M matrix."""
+def append_live_market_snapshot(
+    report_text: str, *, fetcher=None, history_fetcher=None, as_of_time=None
+) -> tuple[str, list[str]]:
+    """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
+
+    If Yahoo's bulk download is stale or incomplete, retry missing symbols via
+    the independent single-symbol Ticker.history endpoint. The accepted bar
+    must still match the exact precomputed session; no stale-date fallback is
+    permitted.
+    """
     import pandas as pd
     # Capture one immutable clock for every symbol, cutoff decision and report stamp.
     snapshot_clock = pd.Timestamp.now(tz="UTC") if as_of_time is None else pd.Timestamp(as_of_time)
@@ -1542,6 +1550,15 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
             # Adj Close to preserve the former auto_adjust=True semantics.
             return yf.download(tickers=symbols, period="6mo", interval="1d",
                                auto_adjust=False, group_by="ticker", progress=False, threads=True)
+        if history_fetcher is None:
+            def history_fetcher(symbol):
+                # yfinance.download can serve a stale bulk-edge response even
+                # while the single-symbol history endpoint has the current bar.
+                # Explicit auto_adjust=False is essential: sector RS/breadth
+                # consumes the provider's actual Adj Close field only.
+                return yf.Ticker(symbol).history(
+                    period="6mo", interval="1d", auto_adjust=False, actions=False
+                )
     symbols = [
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -1613,6 +1630,23 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
         accept only the exact independently selected session; a stale bar is
         never promoted to current evidence.
         """
+        if history_fetcher is not None:
+            try:
+                single_data = history_fetcher(symbol)
+            except Exception:
+                single_data = None
+            if single_data is not None and not getattr(single_data, "empty", True):
+                values = _series_for_fields(symbol, fields, source_data=single_data)
+                if values is not None and not values.empty and pd.Timestamp(expected_date) in values.index:
+                    series_overrides[symbol] = values
+                    print(
+                        f"INFO: YF-SNAPSHOT-HISTORY-FALLBACK {symbol} "
+                        f"Datenstand={pd.Timestamp(expected_date).date()}"
+                    )
+                    return values
+        # Preserve the existing download endpoint retries as a second recovery
+        # path. Both paths remain subject to the exact same expected-session
+        # check; neither may promote a stale observation to current evidence.
         for request in ([symbol], symbol):
             try:
                 single_data = fetcher(request)
@@ -1660,7 +1694,7 @@ def append_live_market_snapshot(report_text: str, *, fetcher=None, as_of_time=No
     # exact completed XNYS observation. Sector breadth and sector RS remain
     # strictly Adj-Close-only; no raw-Close substitution is introduced.
     retry_symbols = [
-        "^GSPC", "^IXIC", "^RUT", "SPY", "VGK", "EEM", "EWJ",
+        "^GSPC", "^IXIC", "^RUT", "SPY", "VGK", "EEM", "EWJ", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
         "XLU", "XLV", "XLY",
     ]

@@ -885,7 +885,55 @@ def _download_batch(
         kwargs["start"] = start
         kwargs["end"] = end or (dt.date.today() + dt.timedelta(days=1)).isoformat()
     hist = yf.download(**kwargs)
-    return {ticker: _extract_ticker_frame(hist, ticker) for ticker in tickers}
+    frames = {ticker: _extract_ticker_frame(hist, ticker) for ticker in tickers}
+
+    # Yahoo's bulk-download edge can lag the single-symbol chart endpoint for
+    # selected international listings. For incremental updates only, retry a
+    # ticker whose bulk result is older than its verified last completed
+    # exchange session through Ticker.history. This is still Yahoo data; bars
+    # are accepted only as provider-returned OHLCV and remain subject to the
+    # same downstream quality/persistence gates.
+    if start is not None and hasattr(yf, "Ticker"):
+        try:
+            from ohlcv_quality_gate import _last_completed_session_date
+        except Exception:
+            _last_completed_session_date = None
+        if _last_completed_session_date is not None:
+            for ticker, frame in list(frames.items()):
+                try:
+                    expected = _last_completed_session_date(ticker)
+                    expected_date = pd.Timestamp(expected).date() if expected else None
+                    latest_date = pd.Timestamp(frame.index.max()).date() if frame is not None and not frame.empty else None
+                except Exception:
+                    continue
+                if expected_date is None or (latest_date is not None and latest_date >= expected_date):
+                    continue
+                try:
+                    history = yf.Ticker(ticker).history(
+                        start=start,
+                        end=end or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
+                        interval="1d",
+                        auto_adjust=False,
+                        actions=False,
+                        repair=bool(repair),
+                    )
+                    history_frame = _normalise_frame(history)
+                except Exception as exc:
+                    print(
+                        f"WARNUNG-HIST-OHLCV: Yahoo Ticker.history-Fallback fehlgeschlagen "
+                        f"({ticker}): {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                    )
+                    continue
+                history_latest = pd.Timestamp(history_frame.index.max()) if not history_frame.empty else None
+                bulk_latest = pd.Timestamp(frame.index.max()) if frame is not None and not frame.empty else None
+                if history_latest is not None and (bulk_latest is None or history_latest > bulk_latest):
+                    frames[ticker] = history_frame
+                    print(
+                        f"INFO: HIST-OHLCV-TICKER-HISTORY-FALLBACK {ticker} "
+                        f"{history_latest.date()} (erwartet {expected_date})"
+                    )
+    return frames
 
 
 def _db_latest(conn: sqlite3.Connection) -> dict[str, str]:
