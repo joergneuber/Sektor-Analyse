@@ -756,7 +756,7 @@ class TradingRadarDataContractTests(unittest.TestCase):
                         body = "Ausreichend dokumentierter Abschnittsinhalt und Prüfkontext. " * 2
                     report_parts.append(f"{i}. {title}\n{body}")
                 report = "\n".join(report_parts) + "\nTRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"
-                def fake_market_snapshot(text):
+                def fake_market_snapshot(text, **_fetchers):
                     evidence = (
                         "\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
                         "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
