@@ -1799,6 +1799,51 @@ Keine Auswirkungen.
 """
 
 
+
+def test_generic_real_yield_in_zinsen_dollar_slot_gets_verified_dfii10_provenance():
+    macro_text = (
+        "Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
+    )
+    report_text = (
+        "Marktregime-Datenstichtag: 2026-12-22\n"
+        "- Zinsen / Dollar: Restriktiv / Stark. Belege: Realzins bei 2.81 %.\n"
+    )
+
+    normalized = radar._trading_radar_tips_real_yield_provenienz_synchronisieren(
+        report_text, macro_text
+    )
+
+    assert (
+        "Realzins (10Y TIPS) bei 2.81 % "
+        "(Quelle: FRED DFII10, Datenstand: 2026-12-16)"
+    ) in normalized
+    assert radar._trading_radar_validate_tips_real_yield_against_macro_source(
+        normalized, macro_text
+    ) == []
+
+
+def test_generic_real_yield_outside_zinsen_dollar_slot_is_not_silently_bound():
+    macro_text = (
+        "Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
+    )
+    report_text = (
+        "Marktregime-Datenstichtag: 2026-12-22\n"
+        "- Szenario: Realzins bei 2.81 %.\n"
+    )
+
+    normalized = radar._trading_radar_tips_real_yield_provenienz_synchronisieren(
+        report_text, macro_text
+    )
+
+    assert normalized == report_text
+    errors = radar._trading_radar_validate_tips_real_yield_against_macro_source(
+        normalized, macro_text
+    )
+    assert len(errors) == 1
+    assert "weicht von der aktuellen FRED-DFII10-Beobachtung ab" in errors[0]
+
 def test_metal_quote_validator_does_not_borrow_unrelated_later_source_or_date():
     report_text = _five_part_metals_report(
         "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
