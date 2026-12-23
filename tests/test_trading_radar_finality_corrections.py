@@ -1753,3 +1753,29 @@ def test_new_delta_claim_already_present_outside_previous_delta_is_rejected():
     assert comparison["neu"] == ["Marktbreite bleibt bei 8/11."]
     findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
     assert any("bereits enthalten oder ihm zu ähnlich" in item for item in findings), findings
+
+
+def test_cboe_volatility_index_parenthesized_ticker_is_bound_to_vix_metric():
+    claim = "Der Cboe Volatility Index (^VIX) liegt bei 23.77."
+    assert radar._trading_radar_kennzahlwerte(claim, "VIX_INDEX") == [23.77]
+    assert radar._trading_radar_erkannte_kennzahlen(claim) == [("VIX_INDEX", 23.77)]
+
+
+def test_cboe_volatility_index_delta_is_not_misclassified_as_new_when_predecessor_contains_it():
+    previous = report([]).replace(
+        "Stärkste Belege: ISM Manufacturing PMI.",
+        "Stärkste Belege: Der Cboe Volatility Index (^VIX) liegt bei 23.77.",
+        1,
+    )
+    current = with_verified_status(report([
+        "1. [NEU] Der Cboe Volatility Index (^VIX) liegt bei 23.77."
+    ]))
+
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+
+    assert comparison["status"] == "VERIFIZIERT"
+    assert comparison["neu"] == []
+    assert len(comparison["unveraendert"]) == 1
+    assert comparison["unveraendert"][0]["aussage"] == (
+        "Der Cboe Volatility Index (^VIX) liegt bei 23.77."
+    )

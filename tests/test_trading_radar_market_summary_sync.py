@@ -52,6 +52,7 @@ for node in _TREE.body:
 import math
 from decimal import Decimal, ROUND_HALF_UP
 from trading_radar_five_part import public_section_matches
+from trading_radar_report_gate import extract_us10y_observations
 
 _NS = {
     "re": re,
@@ -60,6 +61,7 @@ _NS = {
     "Decimal": Decimal,
     "ROUND_HALF_UP": ROUND_HALF_UP,
     "_trading_radar_public_section_matches": public_section_matches,
+    "extract_us10y_observations": extract_us10y_observations,
 }
 exec(compile(ast.Module(body=_NODES, type_ignores=[]), str(_SOURCE), "exec"), _NS)
 
@@ -784,7 +786,7 @@ DXY bei 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16).
 """
     updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
     assert "DXY bei 106.62" not in updated
-    assert "Dollarproxy: 26.00" in updated
+    assert "Dollarproxy (UUP) 26.00" in updated
     assert findings == []
 
 
@@ -956,3 +958,56 @@ Keine zusätzlichen Zahlen.
     assert "[GEÄNDERT] Realzins 10Y TIPS 2.81 %" in delta
     assert "[NEU]" not in delta
     assert "Vorher: 2.80 % → Nachher: 2.81 %" in delta
+
+
+
+def test_five_part_live_sync_builds_missing_canonical_market_fields_from_same_run_snapshot():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+ENTFALLEN AUS DELTA-LISTE:
+- Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von 6984.58 bei einer 1M-Performance von -8.01% (Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-14).
+- ISM Manufacturing PMI 55.4
+Stärkste Belege: ISM Manufacturing PMI 55.4.
+Zinsen/Renditen: Realzins 10Y TIPS 2.81% (Quelle: FRED DFII10, Datenstichtag: 2026-12-16).
+Marktregime: ** Das Marktumfeld bleibt uneinheitlich.
+Marktregime-Datenstichtag: 2026-12-16
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Datenstand UTC: 2026-12-23T07:30:00+00:00
+- Gemeinsamer abgeschlossener Datenstichtag 2026-12-22 (XNYS)
+- Index S&P 500 (^GSPC): letzter Schluss 7315.88; 1M +5.87%; 3M +3.20% | Quelle: Yahoo Finance (^GSPC); Datenstichtag: 2026-12-22.
+- Index Nasdaq Composite (^IXIC): letzter Schluss 23448.50; 1M +4.10%; 3M +2.20% | Quelle: Yahoo Finance (^IXIC); Datenstichtag: 2026-12-22.
+- Index Russell 2000 (^RUT): letzter Schluss 2606.77; 1M +2.10%; 3M +1.10% | Quelle: Yahoo Finance (^RUT); Datenstichtag: 2026-12-22.
+- Volatilität VIX: 17.35 | Quelle: Yahoo Finance (^VIX); Abrufzeit: 2026-12-23T07:30:00+00:00; Datenstichtag: 2026-12-22; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.50 | Quelle: Yahoo Finance (DX-Y.NYB); Abrufzeit: 2026-12-23T07:30:00+00:00; Datenstichtag: 2026-12-22; Einheit: Indexpunkte; Verzögerung: Tages-Schlusskurs.
+- US-10J-Rendite (^TNX): 4.12% | Quelle: Yahoo Finance (^TNX); Abrufzeit: 2026-12-23T07:30:00+00:00; Datenstichtag: 2026-12-22; Einheit: %; Verzögerung: Tages-Schlusskurs.
+- Marktbreite Sektor-ETFs über eigenem SMA50: 7/11; Coverage 11/11; SMA50: 7/11 (63.6%); gemeinsamer abgeschlossener Datenstichtag 2026-12-22 (XNYS).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+DXY bei 105.00.
+3. Thesen, Szenarien und Vorschau
+Theseninhalt.
+4. Technische Kandidaten und Trading
+Kandidaten.
+5. Portfolio-Auswirkung
+DXY bei 105.00.
+"""
+
+    updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
+
+    assert findings == []
+    assert "Marktregime: RISK-ON" in updated
+    assert "Marktregime-Datenstichtag: 2026-12-22" in updated
+    index_line = next(line for line in updated.splitlines() if line.startswith("Indizes/Marktbreite:"))
+    assert "S&P 500 (^GSPC) bei 7315.88 Punkten" in index_line
+    assert "Nasdaq Composite (^IXIC) bei 23448.50 Punkten" in index_line
+    assert "Marktbreite SMA50 7/11 (63.6%; Datenstichtag: 2026-12-22)" in index_line
+    risk_line = next(line for line in updated.splitlines() if line.startswith("Dollar/Liquidität/Volatilität:"))
+    assert "VIX 17.35" in risk_line and "DXY (DX-Y.NYB) 106.50" in risk_line
+    rates_line = next(line for line in updated.splitlines() if line.startswith("Zinsen/Renditen:"))
+    assert "US 10Y Treasury Yield bei 4.12%" in rates_line
+    assert len(extract_us10y_observations(rates_line)) == 1
+    assert "DXY bei 105.00" not in updated
+    assert "letzten Schlusskurs von 6984.58" not in updated
+    assert "ISM Manufacturing PMI 55.4" in updated
+    assert "Datenstichtag: 2026-12-22" in index_line

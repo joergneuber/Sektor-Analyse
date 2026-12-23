@@ -364,7 +364,7 @@ def test_legacy_unmarked_snapshot_without_basisszenario_preserves_following_five
 
     report = (
         "### 1. Trading-Radar\n"
-        "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
+        "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**\n"
         "- Alter Snapshot-Wert, der ersetzt werden muss.\n"
         "Indizes/Marktbreite: 8/11.\n"
         "### MAKROPHASE\n"
@@ -390,7 +390,7 @@ def test_legacy_unmarked_snapshot_without_basisszenario_preserves_following_five
     assert "Kurzbegründung: widersprüchliche Evidenz." in result
     assert "Gegenbelege: Quelle B." in result
     assert "Makro-Gate: GESPERRT" in result
-    assert result.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert result.count("**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**") == 1
     assert "Basisszenario:" not in result
 
 
@@ -435,9 +435,9 @@ def test_live_market_snapshot_inserts_inside_section_one_with_decorated_heading(
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
     assert findings == []
-    assert result.index("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") < result.index("### 2. Thesen-Update")
+    assert result.index("**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**") < result.index("### 2. Thesen-Update")
     assert "Index S&P 500" in result.split("### 2. Thesen-Update")[0]
-    assert result.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert result.count("**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**") == 1
 
     # Reprocessing must replace the previous snapshot, not duplicate it,
     # even when section 2 has a decorated heading suffix.
@@ -446,7 +446,7 @@ def test_live_market_snapshot_inserts_inside_section_one_with_decorated_heading(
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
     assert repeated_findings == []
-    assert repeated.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert repeated.count("**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**") == 1
     assert "### 2. Thesen-Update (Register)" in repeated
 
 
@@ -1397,7 +1397,7 @@ def test_relative_strength_keeps_expected_session_when_one_core_ticker_is_stale(
     sp500 = next(line for line in matrix.splitlines() if "S&P 500 (^GSPC)" in line)
     assert "1M NICHT VERFÜGBAR" in sp500
     assert "kein Kurs exakt am gemeinsamen Stichtag" in sp500
-    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR." in result
+    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
     assert "Nasdaq (^IXIC) 1M +" in matrix
     assert "Russell 2000 (^RUT) 1M +" in matrix
 
@@ -2449,7 +2449,7 @@ def test_live_snapshot_ignores_legacy_insertion_anchor_and_normalizer_removes_ol
         "Indizes/Marktbreite: Marktbreite 8/11.\n"
         "Zinsen/Renditen: US 10Y Treasury bei 4,00%.\n"
         "Dollar/Liquidität/Volatilität: VIX: 18,00; DXY: 100,00.\n"
-        "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"
+        "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**\n"
         "- Altbestand, darf bei der Migration ersetzt werden.\n"
         "Basisszenario: BASISSZENARIO_DAUERHAFT_ERHALTEN.\n"
         "Positives Alternativszenario: POSITIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN.\n"
@@ -2491,7 +2491,7 @@ def test_live_snapshot_ignores_legacy_insertion_anchor_and_normalizer_removes_ol
         assert second.count(marker) == 1
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END") == 1
-    assert second.count("**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**") == 1
+    assert second.count("**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**") == 1
     assert second.index("NEGATIVES_ALTERNATIVSZENARIO_DAUERHAFT_ERHALTEN") < second.index(
         "TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START"
     ) < second.index("2. Thesen-Update")
@@ -4743,3 +4743,321 @@ def test_live_snapshot_never_promotes_stale_single_ticker_history():
     assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
     assert "SMA50: 0/0" in result
     assert "3M-RS NICHT VERFÜGBAR" in result
+
+
+def test_orphaned_event_metadata_stub_with_betroffene_these_is_removed():
+    from datetime import date
+    from trading_radar_market_first import normalize_event_section
+
+    report = """3. Ereignisradar
+- Ereignis-Uhrzeit: FOMC-Zinsentscheid (2027-01-27)
+  - Event-ID: FOMC_DECISION
+  - Datum: 2027-01-27
+  - Quelle: https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+  - Quellenprüfung: DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT; UHRZEIT_NICHT_VERIFIZIERT
+  - Zeitzone: NICHT VERFÜGBAR
+---
+Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Uhrzeit: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Kennzahl: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Berichtszeitraum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026 | Zinsen/Dollar
+- Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt; Quelle fehlt)
+
+4. Assetklassenvergleich
+"""
+
+    normalized, findings = normalize_event_section(
+        report, today=date(2026, 12, 23),
+        fomc_requester=lambda *a, **k: (_ for _ in ()).throw(TimeoutError("offline")),
+    )
+
+    assert normalized.count("Event-ID: FOMC_DECISION") == 1
+    assert "Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026" not in normalized
+    assert "Kennzahl: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" not in normalized
+    assert not any(item == "Ereignis ohne Datum" for item in findings), findings
+    assert not any(item == "Ereignis ohne verifizierte Quelle" for item in findings), findings
+
+
+def _market_snapshot_fixture(symbols, index, *, missing_adj_last=()):
+    import pandas as pd
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    data = pd.DataFrame(
+        {
+            column: [100.0 + i * (0.12 + j * 0.001) for i in range(len(index))]
+            for j, column in enumerate(columns)
+        },
+        index=index,
+    )
+    for symbol in missing_adj_last:
+        data.loc[index[-1], (symbol, "Adj Close")] = float("nan")
+    return data
+
+
+def test_market_snapshot_merges_recent_yahoo_history_only_after_overlap_matches():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    stale_index = index[:-1]
+    bulk = _market_snapshot_fixture(symbols, stale_index)
+    full_histories = {
+        symbol: _market_snapshot_fixture([symbol], index).xs(symbol, axis=1, level=0)
+        for symbol in symbols
+    }
+    long_histories = {symbol: frame.loc[stale_index] for symbol, frame in full_histories.items()}
+    recent_histories = {symbol: frame.loc[index[-5:]] for symbol, frame in full_histories.items()}
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: bulk,
+        history_fetcher=lambda symbol: long_histories[symbol],
+        recent_history_fetcher=lambda symbol: recent_histories[symbol],
+        adjusted_history_fetcher=lambda symbol: long_histories[symbol],
+        alpaca_history_fetcher=lambda *_args: None,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "SMA50: 11/11" in result
+    assert "Index S&P 500 (^GSPC): letzter Schluss" in result
+    assert "3M-RS NICHT VERFÜGBAR" not in result.split("Relative-Stärke-Matrix", 1)[1]
+
+
+def test_market_snapshot_uses_complete_alpaca_adjustment_all_panel_when_yahoo_adjusted_close_is_stale(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    import ohlcv_quality_gate as quality_gate
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
+    stale_index = index[:-1]
+    stale_histories = {
+        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
+        for symbol in symbols
+    }
+
+    alpaca_index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    tuples = [(symbol, timestamp) for symbol in adjusted_symbols for timestamp in alpaca_index]
+    alpaca_index_multi = pd.MultiIndex.from_tuples(tuples, names=["symbol", "timestamp"])
+    alpaca_raw = pd.DataFrame(
+        {
+            "open": [100.0 + i * 0.12 for i in range(len(tuples))],
+            "high": [101.0 + i * 0.12 for i in range(len(tuples))],
+            "low": [99.0 + i * 0.12 for i in range(len(tuples))],
+            "close": [100.5 + i * 0.12 for i in range(len(tuples))],
+            "volume": [100000.0] * len(tuples),
+        },
+        index=alpaca_index_multi,
+    )
+    monkeypatch.setattr(
+        quality_gate, "apply_ohlcv_quality_gate",
+        lambda frame, ticker, **kwargs: (frame, SimpleNamespace(quality_status="PASS")),
+    )
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: bulk,
+        history_fetcher=lambda symbol: stale_histories[symbol],
+        recent_history_fetcher=lambda symbol: stale_histories[symbol],
+        adjusted_history_fetcher=lambda symbol: stale_histories[symbol],
+        alpaca_history_fetcher=lambda _symbols, _start, _end: alpaca_raw,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "ALPACA-ADJUSTED-PANEL PASS symbols=12" in result or "SMA50: 11/11" in result
+    assert "SMA50: 11/11" in result
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
+    assert "3M-RS NICHT VERFÜGBAR" not in matrix
+    assert "Quelle: Alpaca Adjustment.ALL" in matrix
+
+
+def test_market_snapshot_uses_yahoo_auto_adjust_close_only_as_verified_adjusted_close():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    stale_index = index[:-1]
+    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
+    stale_histories = {
+        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
+        for symbol in symbols
+    }
+    auto_adjust_histories = {
+        symbol: _market_snapshot_fixture([symbol], index).xs(symbol, axis=1, level=0)[["Close"]]
+        for symbol in adjusted_symbols
+    }
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: bulk,
+        history_fetcher=lambda symbol: stale_histories[symbol],
+        recent_history_fetcher=lambda symbol: stale_histories[symbol],
+        adjusted_history_fetcher=lambda symbol: auto_adjust_histories[symbol],
+        alpaca_history_fetcher=lambda *_args: None,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "SMA50: 11/11" in result
+    assert "SPY/Sektor-ETFs: Yahoo Finance Adj Close / auto_adjust=True Close" in result
+    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
+    assert "Quelle: Yahoo Finance auto_adjust=True Close" in matrix
+    assert "3M-RS NICHT VERFÜGBAR" not in matrix
+
+
+def test_market_snapshot_rejects_partial_alpaca_adjusted_panel_without_mixing_providers(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    import ohlcv_quality_gate as quality_gate
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    stale_index = index[:-1]
+    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
+    stale_histories = {
+        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
+        for symbol in symbols
+    }
+    partial_symbols = adjusted_symbols[:-1]
+    tuples = [(symbol, timestamp) for symbol in partial_symbols for timestamp in index]
+    partial_index = pd.MultiIndex.from_tuples(tuples, names=["symbol", "timestamp"])
+    partial_alpaca = pd.DataFrame(
+        {
+            "open": [100.0] * len(tuples), "high": [101.0] * len(tuples),
+            "low": [99.0] * len(tuples), "close": [100.5] * len(tuples),
+            "volume": [100000.0] * len(tuples),
+        }, index=partial_index,
+    )
+    monkeypatch.setattr(
+        quality_gate, "apply_ohlcv_quality_gate",
+        lambda frame, ticker, **kwargs: (frame, SimpleNamespace(quality_status="PASS")),
+    )
+    report = (
+        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
+        "Dollar/Liquidität/Volatilität: alte Werte.\n"
+        "2. Thesen-Update\nThesen.\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+        "4. Assetklassenvergleich\nVergleich.\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+    )
+
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: bulk,
+        history_fetcher=lambda symbol: stale_histories[symbol],
+        recent_history_fetcher=lambda symbol: stale_histories[symbol],
+        adjusted_history_fetcher=lambda symbol: stale_histories[symbol],
+        alpaca_history_fetcher=lambda *_args: partial_alpaca,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert "SMA50: 0/0" in result
+    assert "Quelle SPY/Sektor-ETFs: Alpaca Adjustment.ALL" not in result
+    assert "3M-RS NICHT VERFÜGBAR" in result.split("Relative-Stärke-Matrix", 1)[1]
+
+
+def test_live_snapshot_replacement_supports_public_five_part_section_two_heading():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.bdate_range("2026-08-03", "2026-12-22", tz="UTC")
+    data = _market_snapshot_fixture(symbols, index)
+    report = """1. Gesamtmarkt und Marktregime
+Vorbericht / Marktbeobachtung.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- ALT-SNAPSHOT-MUSS-ERSETZT-WERDEN
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix (adjusted close; alter Inhalt)
+- ALT-RS-MATRIX
+3. Thesen, Szenarien und Vorschau
+Theseninhalt.
+4. Assetklassenvergleich
+Assetklasseninhalt.
+5. Technische Kandidaten und Trading
+Kandidateninhalt.
+"""
+
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert findings == []
+    assert result.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
+    assert "ALT-SNAPSHOT-MUSS-ERSETZT-WERDEN" not in result
+    assert "ALT-RS-MATRIX" not in result
+    assert result.index("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") < result.index(
+        "2. Relative Stärke und Kapitalrotation"
+    )
+    assert "3. Thesen, Szenarien und Vorschau" in result
+    assert "4. Assetklassenvergleich" in result
+    assert result.index("Relative-Stärke-Matrix (Adj Close;") < result.index(
+        "3. Thesen, Szenarien und Vorschau"
+    )
+
+    second, second_findings = append_live_market_snapshot(
+        result, fetcher=lambda _symbols: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    assert second_findings == []
+    assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
+    assert second.count("Relative-Stärke-Matrix (Adj Close;") == 1
+    assert "3. Thesen, Szenarien und Vorschau" in second
+    assert "4. Assetklassenvergleich" in second
