@@ -3373,7 +3373,9 @@ def _trading_radar_kennzahlwerte(text, key):
 
     if key == "VIX_INDEX":
         pattern = (
-            r"(?i)(?:Live[- ]VIX[- ]Wert(?:\s+von)?|\bVIX\b)"
+            r"(?i)(?:Live[- ]VIX[- ]Wert(?:\s+von)?|"
+            r"Cboe\s+Volatility\s+Index\s*\(\s*\^VIX\s*\)|"
+            r"\bVIX(?:\s*\(\s*\^VIX\s*\))?)"
             r"\s*(?:(?:liegt|steht|notiert|beträgt)\s+)?"
             r"(?:(?:bei|von)\s+|[:=]\s*)?"
             r"(?P<value>\d{1,3}(?:[.,]\d+)?)"
@@ -4502,7 +4504,7 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
     if not previous_valid:
         if statuses[0].upper() != "NICHT VERIFIZIERBAR":
             errors.append("Vorberichtvergleich: ohne gültigen Vorgänger muss NICHT VERIFIZIERBAR ausgewiesen werden.")
-        if re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|ENTFALLEN AUS DER DELTA-LISTE\s*:", body):
+        if re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|ENTFALLEN AUS (?:DER )?DELTA-LISTE\s*:", body):
             errors.append(
                 "Vorberichtvergleich: ohne gültigen Vorgänger sind weder NEU, GEÄNDERT, "
                 "UNVERÄNDERT noch ENTFALLEN-Klassifikationen zulässig."
@@ -22526,7 +22528,7 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             r"(?i)((?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|"
             r"US\s*10Y\s*Treasury\s*Yield|US10Y(?:_NOMINAL)?)[^\r\n]{0,120}?"
             r"(?:liegen|liegt|steht|notiert)?\s*(?:bei\s*|:\s*|=\s*))"
-            r"([+-]?\d+(?:[.,]\d+)?)\s*%"
+            r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s*%)"
         ),
     }
     claim_records = []
@@ -22635,7 +22637,9 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 suffix = " " + canonical + suffix
             line = line[:suffix_start - line_start] + suffix
         else:
-            source = "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
+            source = (
+                "Yahoo Finance (DX-Y.NYB)" if kind == "DXY" else "Yahoo Finance (^TNX)"
+            )
             suffix_start = value_start + len(value) - line_start
             suffix = line[suffix_start:]
             parenthetical = re.match(r"\s*\(\s*Quelle\s*:", suffix, re.I)
@@ -22838,7 +22842,167 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             rewritten_lines.append(line_body + line_ending)
         updated_body = "".join(rewritten_lines)
 
+    # The five-part renderer can legitimately receive a model report that
+    # omitted one or more canonical section-1 fields. Rebuild those fields
+    # only from the same-run, dated live snapshot; never invent missing data.
+    index_metrics = _trading_radar_index_snapshot_metrics(snapshot)
+    vix_row = snapshot_rows["VIX"][0] if len(snapshot_rows["VIX"]) == 1 else None
+    dollar_row = (
+        snapshot_rows["DXY"][0] if len(snapshot_rows["DXY"]) == 1
+        else snapshot_rows["UUP"][0] if len(snapshot_rows["UUP"]) == 1
+        else None
+    )
+    us10y_row = snapshot_rows["US10Y"][0] if len(snapshot_rows["US10Y"]) == 1 else None
+    regime_date = snapshot_breadth_date or (vix_row.group("date") if vix_row else None)
+
+    canonical_fields = []
+    sp500 = index_metrics.get("^GSPC")
+    # Operational market-regime label (separate from the macro phase):
+    # RISK-ON requires positive S&P 500 1M/3M, VIX <20 and SMA50 breadth >=60%;
+    # RISK-OFF requires negative 1M/3M, VIX >=25 and breadth <=40%; all other
+    # fully observed combinations are MIXED. Missing inputs never get guessed.
+    if sp500 and vix_row and snapshot_breadth is not None:
+        breadth_pct_value = Decimal(snapshot_breadth[0]) * Decimal(100) / Decimal(snapshot_breadth[1])
+        vix_value = float(vix_row.group("value").replace(",", "."))
+        if (sp500["one"] > 0 and sp500["three"] > 0
+                and vix_value < 20.0 and breadth_pct_value >= Decimal("60.0")):
+            regime_label = "RISK-ON"
+        elif (sp500["one"] < 0 and sp500["three"] < 0
+                and vix_value >= 25.0 and breadth_pct_value <= Decimal("40.0")):
+            regime_label = "RISK-OFF"
+        else:
+            regime_label = "MIXED"
+        canonical_fields.append(("Marktregime", f"Marktregime: {regime_label}"))
+        if regime_date:
+            canonical_fields.append((
+                "Marktregime-Datenstichtag",
+                f"Marktregime-Datenstichtag: {regime_date}",
+            ))
+
+    index_parts = []
+    for ticker, default_label in (("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq Composite"), ("^RUT", "Russell 2000")):
+        metric = index_metrics.get(ticker)
+        if metric:
+            label = metric.get("label") or default_label
+            index_parts.append(
+                f"{label} ({ticker}) bei {metric['close']:.2f} Punkten "
+                f"(1M {metric['one']:+.2f}%, 3M {metric['three']:+.2f}%; "
+                f"Datenstichtag: {regime_date or 'NICHT VERFÜGBAR'})"
+            )
+    if index_parts:
+        if snapshot_breadth is not None:
+            breadth_num, breadth_den = snapshot_breadth
+            breadth_pct_text = (
+                Decimal(breadth_num) * Decimal(100) / Decimal(breadth_den)
+            ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            index_parts.append(
+                f"Marktbreite SMA50 {breadth_num}/{breadth_den} ({breadth_pct_text:.1f}%; "
+                f"Datenstichtag: {regime_date or 'NICHT VERFÜGBAR'})"
+            )
+        canonical_fields.append(("Indizes/Marktbreite", "Indizes/Marktbreite: " + "; ".join(index_parts)))
+
+    if vix_row and dollar_row:
+        vix_value_text = f"{float(vix_row.group('value').replace(',', '.')):.2f}"
+        vix_date = vix_row.group("date")
+        dollar_value_text = f"{float(dollar_row.group('value').replace(',', '.')):.2f}"
+        dollar_date = dollar_row.group("date")
+        if dollar_row in snapshot_rows["DXY"]:
+            dollar_text = (
+                f"DXY (DX-Y.NYB) {dollar_value_text} "
+                f"(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {dollar_date})"
+            )
+        else:
+            dollar_text = (
+                f"Dollarproxy (UUP) {dollar_value_text} "
+                f"(Quelle: Yahoo Finance (UUP), Datenstichtag: {dollar_date})"
+            )
+        canonical_fields.append((
+            "Dollar/Liquidität/Volatilität",
+            "Dollar/Liquidität/Volatilität: "
+            f"VIX {vix_value_text} (Quelle: Yahoo Finance (^VIX), Datenstichtag: {vix_date}); "
+            + dollar_text,
+        ))
+
+    if us10y_row:
+        us10y_value = float(us10y_row.group("value").replace(",", "."))
+        us10y_date = us10y_row.group("date")
+        us10y_claim = (
+            f"US 10Y Treasury Yield bei {us10y_value:.2f}% "
+            f"(Quelle: Yahoo Finance (^TNX), Datenstichtag: {us10y_date})"
+        )
+        rates_lines = list(re.finditer(
+            r"(?im)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?Zinsen/Renditen(?:\*\*)?\s*:[^\r\n]*",
+            updated_body,
+        ))
+        if rates_lines:
+            rates_line = rates_lines[0].group(0)
+            if not extract_us10y_observations(rates_line):
+                rates_prefix = rates_line.rstrip().rstrip(".; ")
+                updated_body = (
+                    updated_body[:rates_lines[0].start()]
+                    + rates_prefix + "; " + us10y_claim + "."
+                    + updated_body[rates_lines[0].end():]
+                )
+        else:
+            canonical_fields.append(("Zinsen/Renditen", "Zinsen/Renditen: " + us10y_claim))
+
+    def _upsert_canonical_field(body_text, field_name, field_line):
+        field_pattern = re.compile(
+            r"(?im)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?"
+            + re.escape(field_name)
+            + r"(?:\*\*)?\s*:[^\r\n]*(?:\r?\n|$)"
+        )
+        matches = list(field_pattern.finditer(body_text))
+        if matches:
+            # Replace the first canonical row and discard duplicates.
+            first = matches[0]
+            body_text = body_text[:first.start()] + field_line + "\n" + body_text[first.end():]
+            body_lines = body_text.splitlines()
+            cleaned = []
+            seen = False
+            for line in body_lines:
+                if field_pattern.match(line):
+                    if not seen:
+                        cleaned.append(field_line)
+                        seen = True
+                else:
+                    cleaned.append(line)
+            return "\n".join(cleaned) + ("\n" if body_text.endswith("\n") else "")
+        marker = re.search(r"(?im)^\s*<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->", body_text)
+        position = marker.start() if marker else len(body_text)
+        return body_text[:position].rstrip() + "\n" + field_line + "\n\n" + body_text[position:]
+
+    for field_name, field_line in canonical_fields:
+        updated_body = _upsert_canonical_field(updated_body, field_name, field_line)
+
     result = text[:body_start] + updated_body + text[body_end:]
+
+    # Removed predecessor deltas are historical audit context, not current
+    # market observations. Keep unrelated removed metrics, but do not expose
+    # obsolete index-performance figures where the live-consistency gate could
+    # mistake them for current section-1 claims.
+    removed_delta = re.search(
+        r"(?im)^[ \t]*(?:\*\*)?ENTFALLEN AUS (?:DER )?DELTA-LISTE(?:\*\*)?\s*:?[^\r\n]*(?:\r?\n|$)",
+        result,
+    )
+    if removed_delta:
+        next_evidence = re.search(
+            r"(?im)^[ \t]*(?:\*\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b",
+            result[removed_delta.end():],
+        )
+        block_end = (
+            removed_delta.end() + next_evidence.start()
+            if next_evidence else removed_delta.end()
+        )
+        block = result[removed_delta.end():block_end]
+        kept_lines = [
+            line for line in block.splitlines(keepends=True)
+            if not (
+                re.search(r"(?i)\b(?:S&P\s*500|Nasdaq|Russell\s*2000)\b|\^(?:GSPC|IXIC|RUT)\b", line)
+                and re.search(r"(?i)\b[13]M[- ]?(?:Performance|RS|Relative[- ]Stärke)\b", line)
+            )
+        ]
+        result = result[:removed_delta.end()] + "".join(kept_lines) + result[block_end:]
 
     # The public portfolio section is also a current-market assessment. Its
     # DXY echoes must use the same dated snapshot as section 1; otherwise a
@@ -22871,30 +23035,55 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             cleaned.append(line_body + line_ending)
         return "".join(cleaned)
 
-    if len(snapshot_rows["DXY"]) != 1:
-        section_two_public = next(
-            (match for match in result_headings
-             if match.group("number") == "2"
-             and re.match(r"(?i)Relative Stärke und Kapitalrotation\b", match.group("title").strip())),
+    section_two_public = next(
+        (match for match in result_headings
+         if match.group("number") == "2"
+         and re.match(r"(?i)Relative Stärke und Kapitalrotation\b", match.group("title").strip())),
+        None,
+    )
+    if section_two_public:
+        following_two = next(
+            (match for match in result_headings if match.start() > section_two_public.start()),
             None,
         )
-        if section_two_public:
-            following_two = next(
-                (match for match in result_headings if match.start() > section_two_public.start()),
-                None,
+        section_two_end = following_two.start() if following_two else len(result)
+        section_two_body = result[section_two_public.end():section_two_end]
+        if len(snapshot_rows["DXY"]) == 1:
+            current_dxy = float(snapshot_rows["DXY"][0].group("value").replace(",", "."))
+            current_dxy_date = snapshot_rows["DXY"][0].group("date")
+            placeholder = re.compile(
+                r"(?i)(?P<label>\bDXY(?:\s*\(DX-Y\.NYB\))?\s*(?:bei|:|=)\s*)"
+                r"(?:NICHT\s+VERFÜGBAR|N/A|UNBEKANNT)"
             )
-            section_two_end = following_two.start() if following_two else len(result)
-            section_two_body = result[section_two_public.end():section_two_end]
+            rewritten = []
+            for original_line in section_two_body.splitlines(keepends=True):
+                line_body = original_line.rstrip("\r\n")
+                line_ending = original_line[len(line_body):]
+                if not re.search(r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals", line_body):
+                    line_body = placeholder.sub(
+                        lambda match: match.group("label") + f"{current_dxy:.2f}",
+                        line_body,
+                    )
+                    for claim in reversed(list(patterns["DXY"].finditer(line_body))):
+                        value_start, value_end = claim.start(2), claim.end(2)
+                        line_body = line_body[:value_start] + f"{current_dxy:.2f}" + line_body[value_end:]
+                    if re.search(r"(?i)\bDXY\b", line_body) and not re.search(
+                        r"(?i)Quelle:\s*Yahoo Finance\s*\(DX-Y\.NYB\)", line_body
+                    ):
+                        line_body += f" (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {current_dxy_date})"
+                rewritten.append(line_body + line_ending)
+            cleaned_section_two = "".join(rewritten)
+        else:
             cleaned_section_two = clear_unavailable_spot_dxy(section_two_body)
-            result = (
-                result[:section_two_public.end()]
-                + cleaned_section_two
-                + result[section_two_end:]
-            )
-            result_headings = list(re.finditer(
-                r"(?im)^[ \t]*(?P<number>[1-5])[.)·][ \t]+(?P<title>[^\r\n]+)$",
-                result,
-            ))
+        result = (
+            result[:section_two_public.end()]
+            + cleaned_section_two
+            + result[section_two_end:]
+        )
+        result_headings = list(re.finditer(
+            r"(?im)^[ \t]*(?P<number>[1-5])[.)·][ \t]+(?P<title>[^\r\n]+)$",
+            result,
+        ))
 
     section_five = next(
         (match for match in result_headings
@@ -23134,7 +23323,7 @@ def _trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text):
                     for original_line in delta_block.splitlines(keepends=True):
                         line_body = original_line.rstrip("\r\n")
                         line_ending = original_line[len(line_body):]
-                        if re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|US-Dollar-Index|Dollar-Index", line_body):
+                        if re.search(r"(?i)\bDXY\b|DX-Y\.NYB|US-Dollar-Index|Dollar-Index", line_body):
                             if re.search(r"(?i)Nachher\s*:", line_body):
                                 line_body = re.sub(
                                     r"(?i)(Nachher\s*:\s*[\"„]?\s*)"

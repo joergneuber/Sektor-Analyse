@@ -890,9 +890,10 @@ def _download_batch(
     # Yahoo's bulk-download edge can lag the single-symbol chart endpoint for
     # selected international listings. For incremental updates only, retry a
     # ticker whose bulk result is older than its verified last completed
-    # exchange session through Ticker.history. This is still Yahoo data; bars
-    # are accepted only as provider-returned OHLCV and remain subject to the
-    # same downstream quality/persistence gates.
+    # exchange session through several independent chart-range requests.
+    # A newer bar is accepted only when at least one overlapping Close agrees
+    # exactly within floating-point tolerance; all accepted bars still pass
+    # the downstream OHLCV quality and persistence gates.
     if start is not None and hasattr(yf, "Ticker"):
         try:
             from ohlcv_quality_gate import _last_completed_session_date
@@ -903,36 +904,122 @@ def _download_batch(
                 try:
                     expected = _last_completed_session_date(ticker)
                     expected_date = pd.Timestamp(expected).date() if expected else None
-                    latest_date = pd.Timestamp(frame.index.max()).date() if frame is not None and not frame.empty else None
                 except Exception:
                     continue
-                if expected_date is None or (latest_date is not None and latest_date >= expected_date):
+                if expected_date is None:
                     continue
-                try:
-                    history = yf.Ticker(ticker).history(
-                        start=start,
-                        end=end or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
-                        interval="1d",
-                        auto_adjust=False,
-                        actions=False,
-                        repair=bool(repair),
-                    )
-                    history_frame = _normalise_frame(history)
-                except Exception as exc:
-                    print(
-                        f"WARNUNG-HIST-OHLCV: Yahoo Ticker.history-Fallback fehlgeschlagen "
-                        f"({ticker}): {type(exc).__name__}: {exc}",
-                        file=sys.stderr,
-                    )
+
+                def _latest_close_date(candidate):
+                    if candidate is None or candidate.empty or "Close" not in candidate.columns:
+                        return None
+                    close = pd.to_numeric(candidate["Close"], errors="coerce").dropna()
+                    return pd.Timestamp(close.index.max()) if not close.empty else None
+
+                bulk_latest = _latest_close_date(frame)
+                if bulk_latest is not None and bulk_latest.date() >= expected_date:
                     continue
-                history_latest = pd.Timestamp(history_frame.index.max()) if not history_frame.empty else None
-                bulk_latest = pd.Timestamp(frame.index.max()) if frame is not None and not frame.empty else None
-                if history_latest is not None and (bulk_latest is None or history_latest > bulk_latest):
-                    frames[ticker] = history_frame
+
+                requests = [
+                    {
+                        "start": start,
+                        "end": end or (dt.date.today() + dt.timedelta(days=1)).isoformat(),
+                        "interval": "1d", "auto_adjust": False,
+                        "actions": False, "repair": bool(repair),
+                    },
+                    {
+                        "period": "5d", "interval": "1d", "auto_adjust": False,
+                        "actions": False, "repair": bool(repair),
+                    },
+                    {
+                        "period": "1mo", "interval": "1d", "auto_adjust": False,
+                        "actions": False, "repair": bool(repair),
+                    },
+                ]
+                accepted = None
+                ticker_client = yf.Ticker(ticker)
+                for request_index, request_kwargs in enumerate(requests, start=1):
+                    try:
+                        history = ticker_client.history(**request_kwargs)
+                        history_frame = _normalise_frame(history)
+                    except Exception as exc:
+                        print(
+                            f"WARNUNG-HIST-OHLCV: Yahoo Ticker.history-Fallback {request_index} "
+                            f"fehlgeschlagen ({ticker}): {type(exc).__name__}: {exc}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    history_latest = _latest_close_date(history_frame)
+                    if history_latest is None or history_latest.date() < expected_date:
+                        continue
+                    if bulk_latest is not None:
+                        overlap_dates = frame.index.intersection(history_frame.index)
+                        if overlap_dates.empty:
+                            print(
+                                f"WARNUNG-HIST-OHLCV: Yahoo-Fallback {ticker} verworfen "
+                                "(keine ueberlappenden Sitzungen zur Verifikation).",
+                                file=sys.stderr,
+                            )
+                            continue
+                        close_overlap = pd.concat(
+                            [
+                                pd.to_numeric(frame.loc[overlap_dates, "Close"], errors="coerce").rename("bulk"),
+                                pd.to_numeric(history_frame.loc[overlap_dates, "Close"], errors="coerce").rename("history"),
+                            ],
+                            axis=1, join="inner",
+                        ).dropna()
+                        if close_overlap.empty:
+                            print(
+                                f"WARNUNG-HIST-OHLCV: Yahoo-Fallback {ticker} verworfen "
+                                "(keine vergleichbaren Schlusskurse im Ueberlappungsfenster).",
+                                file=sys.stderr,
+                            )
+                            continue
+                        close_delta = (close_overlap["bulk"] - close_overlap["history"]).abs()
+                        close_tolerance = 1e-8 + 1e-8 * close_overlap["bulk"].abs()
+                        if (close_delta > close_tolerance).any():
+                            print(
+                                f"WARNUNG-HIST-OHLCV: Yahoo-Fallback {ticker} verworfen "
+                                "(widerspruechliche Schlusskurse im Ueberlappungsfenster).",
+                                file=sys.stderr,
+                            )
+                            continue
+                        conflict = False
+                        for column in ("Open", "High", "Low", "Close", "Adj Close", "Volume"):
+                            if column not in frame.columns or column not in history_frame.columns:
+                                continue
+                            left = pd.to_numeric(frame.loc[overlap_dates, column], errors="coerce")
+                            right = pd.to_numeric(history_frame.loc[overlap_dates, column], errors="coerce")
+                            comparable = pd.concat(
+                                [left.rename("bulk"), right.rename("history")],
+                                axis=1, join="inner",
+                            ).dropna()
+                            if comparable.empty:
+                                continue
+                            delta = (comparable["bulk"] - comparable["history"]).abs()
+                            tolerance = 1e-8 + 1e-8 * comparable["bulk"].abs()
+                            if (delta > tolerance).any():
+                                conflict = True
+                                break
+                        if conflict:
+                            print(
+                                f"WARNUNG-HIST-OHLCV: Yahoo-Fallback {ticker} verworfen "
+                                "(widerspruechliche OHLCV-Werte im Ueberlappungsfenster).",
+                                file=sys.stderr,
+                            )
+                            continue
+                        # Preserve every incremental/gap bar from the bulk
+                        # range and add only verified newer chart rows.
+                        accepted = pd.concat([frame, history_frame]).sort_index()
+                        accepted = accepted.loc[~accepted.index.duplicated(keep="last")]
+                    else:
+                        accepted = history_frame
                     print(
                         f"INFO: HIST-OHLCV-TICKER-HISTORY-FALLBACK {ticker} "
-                        f"{history_latest.date()} (erwartet {expected_date})"
+                        f"{history_latest.date()} (erwartet {expected_date}; request={request_index})"
                     )
+                    break
+                if accepted is not None:
+                    frames[ticker] = accepted
     return frames
 
 

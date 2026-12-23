@@ -1489,14 +1489,18 @@ def restore_live_market_snapshot_block(report_text: str, snapshot_block: str) ->
 
 
 def append_live_market_snapshot(
-    report_text: str, *, fetcher=None, history_fetcher=None, as_of_time=None
+    report_text: str, *, fetcher=None, history_fetcher=None,
+    recent_history_fetcher=None, adjusted_history_fetcher=None,
+    alpaca_history_fetcher=None, as_of_time=None
 ) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
 
     If Yahoo's bulk download is stale or incomplete, retry missing symbols via
-    the independent single-symbol Ticker.history endpoint. The accepted bar
-    must still match the exact precomputed session; no stale-date fallback is
-    permitted.
+    independent long-range and recent single-symbol Ticker.history requests.
+    Recent bars are merged only when overlapping closes agree exactly within
+    floating-point tolerance. Sector RS/breadth remain adjusted-close-only; an
+    auto_adjust=True Yahoo Close is accepted only as the provider's adjusted
+    close representation, never as an unadjusted Close substitute.
     """
     import pandas as pd
     # Capture one immutable clock for every symbol, cutoff decision and report stamp.
@@ -1552,13 +1556,47 @@ def append_live_market_snapshot(
                                auto_adjust=False, group_by="ticker", progress=False, threads=True)
         if history_fetcher is None:
             def history_fetcher(symbol):
-                # yfinance.download can serve a stale bulk-edge response even
-                # while the single-symbol history endpoint has the current bar.
-                # Explicit auto_adjust=False is essential: sector RS/breadth
-                # consumes the provider's actual Adj Close field only.
+                # Long-range history supplies the 1M/3M/SMA50 lookback.
                 return yf.Ticker(symbol).history(
                     period="6mo", interval="1d", auto_adjust=False, actions=False
                 )
+        if recent_history_fetcher is None:
+            def recent_history_fetcher(symbol):
+                # Yahoo's 5d chart edge can publish a current bar while its
+                # multi-month endpoint remains stale. It is never used alone:
+                # overlap with the long history must agree before merging.
+                return yf.Ticker(symbol).history(
+                    period="5d", interval="1d", auto_adjust=False, actions=False
+                )
+        if adjusted_history_fetcher is None:
+            def adjusted_history_fetcher(symbol):
+                # yfinance auto_adjust=True exposes total-return-adjusted
+                # prices in Close and omits Adj Close. This is a genuine
+                # adjusted-close representation, not a raw Close fallback.
+                return yf.Ticker(symbol).history(
+                    period="6mo", interval="1d", auto_adjust=True, actions=False
+                )
+        if alpaca_history_fetcher is None:
+            def alpaca_history_fetcher(requested_symbols, start, end):
+                # Reuse the project's existing Alpaca integration. Adjustment.ALL
+                # supplies split- and dividend-adjusted OHLCV for total-return RS.
+                import os
+                from alpaca.data.enums import Adjustment
+                from alpaca.data.historical import StockHistoricalDataClient
+                from alpaca.data.requests import StockBarsRequest
+                from alpaca.data.timeframe import TimeFrame
+
+                api_key = os.getenv("ALPACA_KEY") or os.getenv("APCA_API_KEY_ID")
+                api_secret = os.getenv("ALPACA_SECRET") or os.getenv("APCA_API_SECRET_KEY")
+                if not api_key or not api_secret:
+                    raise RuntimeError("Alpaca-Zugangsdaten fehlen")
+                client = StockHistoricalDataClient(api_key, api_secret)
+                request = StockBarsRequest(
+                    symbol_or_symbols=list(requested_symbols), start=start, end=end,
+                    timeframe=TimeFrame.Day, adjustment=Adjustment.ALL,
+                )
+                bars = client.get_stock_bars(request)
+                return getattr(bars, "df", None)
     symbols = [
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -1578,17 +1616,23 @@ def append_live_market_snapshot(
             values = None
             if isinstance(frame.columns, pd.MultiIndex):
                 for field in fields:
+                    candidate = None
                     if (symbol, field) in frame.columns:
-                        values = frame[(symbol, field)].dropna()
-                        break
-                    if (field, symbol) in frame.columns:
-                        values = frame[(field, symbol)].dropna()
-                        break
+                        candidate = frame[(symbol, field)]
+                    elif (field, symbol) in frame.columns:
+                        candidate = frame[(field, symbol)]
+                    if candidate is not None:
+                        candidate = pd.to_numeric(candidate, errors="coerce").dropna()
+                        if not candidate.empty:
+                            values = candidate
+                            break
             else:
                 for field in fields:
                     if field in frame:
-                        values = frame[field].dropna()
-                        break
+                        candidate = pd.to_numeric(frame[field], errors="coerce").dropna()
+                        if not candidate.empty:
+                            values = candidate
+                            break
             if values is None or len(values) < 2:
                 return None
             values = values.copy()
@@ -1613,14 +1657,47 @@ def append_live_market_snapshot(
     # raising an exception; retrying only VIX/DXY left indices and ETFs stale
     # or empty even when their individual endpoints were available.
     series_overrides = {}
+    series_source_by_symbol = {
+        symbol: "Yahoo Finance Adj Close"
+        for symbol in ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI",
+                       "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
+    }
+
+    _UNADJUSTED_CLOSE_SYMBOLS = {
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP"
+    }
 
     def series_for(symbol):
-        # Adj Close first preserves the former auto_adjust=True behavior while
-        # allowing non-equity feeds without an adjusted-close field to retain
-        # their ordinary Close series.
+        # Broad indices, volatility and dollar/yield instruments have no
+        # dividend-adjusted total-return meaning; use their actual Close first.
+        # Equity ETFs keep Adj Close first.
         if symbol in series_overrides:
             return series_overrides[symbol]
-        return _series_for_fields(symbol, ("Adj Close", "Close"))
+        fields = ("Close", "Adj Close") if symbol in _UNADJUSTED_CLOSE_SYMBOLS else ("Adj Close", "Close")
+        return _series_for_fields(symbol, fields)
+
+    def _merge_verified_recent(long_values, recent_values, symbol):
+        if long_values is None or long_values.empty or recent_values is None or recent_values.empty:
+            return None
+        left = pd.to_numeric(long_values, errors="coerce").dropna()
+        right = pd.to_numeric(recent_values, errors="coerce").dropna()
+        overlap = left.index.intersection(right.index)
+        if overlap.empty:
+            print(f"WARNUNG: YF-SNAPSHOT-RECENT-REJECT {symbol} (keine überlappenden Sitzungen).")
+            return None
+        left_overlap = left.reindex(overlap).astype(float)
+        right_overlap = right.reindex(overlap).astype(float)
+        tolerance = 1e-8 + 1e-8 * left_overlap.abs()
+        if ((left_overlap - right_overlap).abs() > tolerance).any():
+            print(f"WARNUNG: YF-SNAPSHOT-RECENT-REJECT {symbol} (Close-Konflikt im Überlappungsfenster).")
+            return None
+        merged = pd.concat([left, right[~right.index.isin(left.index)]]).sort_index()
+        merged = merged[~merged.index.duplicated(keep="last")]
+        print(
+            f"INFO: YF-SNAPSHOT-RECENT-MERGE {symbol} "
+            f"overlap={len(overlap)} latest={merged.index.max().date()}"
+        )
+        return merged
 
     def _retry_symbol_individually(symbol, fields, expected_date):
         """Retry one ticker only when its required observation is absent in bulk data.
@@ -1630,20 +1707,62 @@ def append_live_market_snapshot(
         accept only the exact independently selected session; a stale bar is
         never promoted to current evidence.
         """
+        long_values = None
         if history_fetcher is not None:
             try:
                 single_data = history_fetcher(symbol)
             except Exception:
                 single_data = None
             if single_data is not None and not getattr(single_data, "empty", True):
-                values = _series_for_fields(symbol, fields, source_data=single_data)
-                if values is not None and not values.empty and pd.Timestamp(expected_date) in values.index:
-                    series_overrides[symbol] = values
+                long_values = _series_for_fields(symbol, fields, source_data=single_data)
+                if long_values is not None and not long_values.empty and pd.Timestamp(expected_date) in long_values.index:
+                    series_overrides[symbol] = long_values
+                    if fields == ("Adj Close",) and symbol in series_source_by_symbol:
+                        series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
                     print(
                         f"INFO: YF-SNAPSHOT-HISTORY-FALLBACK {symbol} "
                         f"Datenstand={pd.Timestamp(expected_date).date()}"
                     )
-                    return values
+                    return long_values
+
+        # Retry the short Yahoo chart endpoint when long history is stale.
+        # Only a verified overlap permits the two provider responses to merge.
+        if recent_history_fetcher is not None:
+            try:
+                recent_data = recent_history_fetcher(symbol)
+            except Exception:
+                recent_data = None
+            if recent_data is not None and not getattr(recent_data, "empty", True):
+                recent_values = _series_for_fields(symbol, fields, source_data=recent_data)
+                merged = _merge_verified_recent(long_values, recent_values, symbol)
+                if merged is not None and pd.Timestamp(expected_date) in merged.index:
+                    series_overrides[symbol] = merged
+                    if fields == ("Adj Close",) and symbol in series_source_by_symbol:
+                        series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
+                    return merged
+
+        # For strict adjusted-close instruments, yfinance's auto_adjust=True
+        # Close is itself dividend/split adjusted. It is an adjusted-price
+        # representation and never a raw Close substitution.
+        if fields == ("Adj Close",) and adjusted_history_fetcher is not None:
+            try:
+                adjusted_data = adjusted_history_fetcher(symbol)
+            except Exception:
+                adjusted_data = None
+            if adjusted_data is not None and not getattr(adjusted_data, "empty", True):
+                adjusted_values = _series_for_fields(symbol, ("Close",), source_data=adjusted_data)
+                if (adjusted_values is not None and not adjusted_values.empty
+                        and pd.Timestamp(expected_date) in adjusted_values.index
+                        and len(adjusted_values) >= 64):
+                    series_overrides[symbol] = adjusted_values
+                    if symbol in series_source_by_symbol:
+                        series_source_by_symbol[symbol] = "Yahoo Finance auto_adjust=True Close"
+                    print(
+                        f"INFO: YF-SNAPSHOT-AUTO-ADJUST-FALLBACK {symbol} "
+                        f"Datenstand={pd.Timestamp(expected_date).date()} rows={len(adjusted_values)}"
+                    )
+                    return adjusted_values
+
         # Preserve the existing download endpoint retries as a second recovery
         # path. Both paths remain subject to the exact same expected-session
         # check; neither may promote a stale observation to current evidence.
@@ -1658,6 +1777,8 @@ def append_live_market_snapshot(
             if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
                 continue
             series_overrides[symbol] = values
+            if fields == ("Adj Close",) and symbol in series_source_by_symbol:
+                series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
             return values
         return None
 
@@ -1668,7 +1789,7 @@ def append_live_market_snapshot(
         )
 
     # VIX is mandatory. For the dollar leg, retain the established priority:
-    # spot DXY, ICE USDX future, then explicitly labelled UUP ETF proxy.
+    # spot DXY, then explicitly labelled UUP ETF proxy.
     bulk_vix = _series_for_fields("^VIX", ("Close", "Adj Close"))
     if bulk_vix is not None and pd.Timestamp(risk_session_cutoff) in bulk_vix.index:
         series_overrides["^VIX"] = bulk_vix
@@ -1700,7 +1821,10 @@ def append_live_market_snapshot(
     ]
     for symbol in retry_symbols:
         adjusted_only = symbol.startswith("X") or symbol == "SPY"
-        required_fields = ("Adj Close",) if adjusted_only else ("Adj Close", "Close")
+        if symbol in _UNADJUSTED_CLOSE_SYMBOLS:
+            required_fields = ("Close", "Adj Close")
+        else:
+            required_fields = ("Adj Close",) if adjusted_only else ("Adj Close", "Close")
         bulk_values = _series_for_fields(symbol, required_fields)
         if bulk_values is None or bulk_values.empty or pd.Timestamp(session_cutoff) not in bulk_values.index:
             _retry_symbol_individually(symbol, required_fields, session_cutoff)
@@ -1751,6 +1875,96 @@ def append_live_market_snapshot(
         ]
         return numeric if not numeric.empty else None
 
+    adjusted_panel_symbols = [
+        "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP",
+        "XLRE", "XLU", "XLV", "XLY",
+    ]
+    adjusted_panel_missing = []
+    expected_adjusted_session = pd.Timestamp(session_cutoff).normalize()
+    for symbol in adjusted_panel_symbols:
+        adjusted_values = adjusted_series_for(symbol)
+        if adjusted_values is None or expected_adjusted_session not in adjusted_values.index:
+            adjusted_panel_missing.append(symbol)
+    if adjusted_panel_missing and alpaca_history_fetcher is not None:
+        try:
+            alpaca_raw = alpaca_history_fetcher(
+                adjusted_panel_symbols,
+                snapshot_clock - pd.Timedelta(days=370),
+                snapshot_clock + pd.Timedelta(days=1),
+            )
+            if isinstance(alpaca_raw, pd.DataFrame) and not alpaca_raw.empty:
+                try:
+                    from ohlcv_quality_gate import (
+                        apply_ohlcv_quality_gate, DEFAULT_REGISTRY, DEFAULT_GAP_REGISTRY,
+                    )
+                except Exception:
+                    apply_ohlcv_quality_gate = None
+                candidate_series = {}
+                all_panel_valid = apply_ohlcv_quality_gate is not None
+                for symbol in adjusted_panel_symbols:
+                    try:
+                        frame = alpaca_raw
+                        if isinstance(frame.index, pd.MultiIndex):
+                            names = list(frame.index.names)
+                            symbol_level = names.index("symbol") if "symbol" in names else 0
+                            frame = frame.xs(symbol, level=symbol_level, drop_level=True).copy()
+                        frame = frame.rename(columns={
+                            "open": "Open", "high": "High", "low": "Low",
+                            "close": "Close", "volume": "Volume",
+                        })
+                        frame.index = pd.to_datetime(frame.index, errors="coerce")
+                        frame = frame.loc[~frame.index.isna()].sort_index()
+                        frame = frame.loc[~frame.index.duplicated(keep="last")]
+                        gated, quality = apply_ohlcv_quality_gate(
+                            frame, symbol, registry_path=DEFAULT_REGISTRY,
+                            gap_registry_path=DEFAULT_GAP_REGISTRY,
+                            window_sessions=252, preserve_expected_sessions=True,
+                            instrument_type="ETF", instrument_name=symbol,
+                        )
+                        status = str(getattr(quality, "quality_status", "INCOMPLETE")).upper()
+                        close_column = "Close" if "Close" in gated.columns else "close"
+                        close = pd.to_numeric(gated[close_column], errors="coerce").dropna()
+                        close_index = pd.DatetimeIndex(pd.to_datetime(close.index, errors="coerce"))
+                        if close_index.tz is not None:
+                            close_index = close_index.tz_convert("UTC").tz_localize(None)
+                        close.index = close_index.normalize()
+                        close = close.loc[~close.index.isna()].sort_index()
+                        expected = pd.Timestamp(session_cutoff).normalize()
+                        if (status not in {"PASS", "PASS_WITH_EXCLUSIONS"}
+                                or expected not in close.index or len(close) < 64):
+                            all_panel_valid = False
+                            print(
+                                f"WARNUNG: ALPACA-ADJUSTED-PANEL {symbol} gesperrt "
+                                f"(quality={status}, expected={expected.date()}, rows={len(close)})."
+                            )
+                            break
+                        candidate_series[symbol] = close.astype(float)
+                    except Exception as exc:
+                        all_panel_valid = False
+                        print(
+                            f"WARNUNG: ALPACA-ADJUSTED-PANEL {symbol} fehlgeschlagen "
+                            f"({type(exc).__name__}: {exc})."
+                        )
+                        break
+                if all_panel_valid and len(candidate_series) == len(adjusted_panel_symbols):
+                    for symbol, values in candidate_series.items():
+                        series_overrides[symbol] = values
+                        series_source_by_symbol[symbol] = "Alpaca Adjustment.ALL"
+                    print(
+                        "INFO: ALPACA-ADJUSTED-PANEL PASS "
+                        f"symbols={len(candidate_series)} session={session_cutoff.isoformat()}"
+                    )
+                else:
+                    print(
+                        "WARNUNG: ALPACA-ADJUSTED-PANEL verworfen; "
+                        "kein vollstaendiger, qualitaetsgepruefter 12er-Satz."
+                    )
+        except Exception as exc:
+            print(
+                f"WARNUNG: ALPACA-ADJUSTED-PANEL nicht verfuegbar "
+                f"({type(exc).__name__}: {exc})."
+            )
+
     def latest(symbol, *, require_session=False, cutoff=None):
         values = series_for(symbol)
         expected_date = cutoff if cutoff is not None else (
@@ -1791,18 +2005,30 @@ def append_live_market_snapshot(
         return f"{value:+.2f}{suffix}" if value is not None else "NICHT VERFÜGBAR"
 
     now = snapshot_clock.replace(microsecond=0).isoformat()
-    lines = ["", "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**",
+    source_values = set(series_source_by_symbol.values())
+    adjusted_source_summary = (
+        "Alpaca Adjustment.ALL (vollständiger 12er-Satz)"
+        if source_values == {"Alpaca Adjustment.ALL"}
+        else "Yahoo Finance Adj Close / auto_adjust=True Close"
+        if "Yahoo Finance auto_adjust=True Close" in source_values
+        else "Yahoo Finance Adj Close"
+    )
+    lines = ["", "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
              f"- Datenstand UTC: {now}"]
     for symbol, label in (("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq Composite"), ("^RUT", "Russell 2000")):
         close = latest(symbol, require_session=True)
         r1 = pct(symbol, 21, require_session=True)
         r3 = pct(symbol, 63, require_session=True)
         lines.append(
-            f"- Index {label} ({symbol}): letzter Schluss {close:.2f}; 1M {fmt(r1, '%')}; 3M {fmt(r3, '%')}."
-            if close is not None else f"- Index {label} ({symbol}): NICHT VERFÜGBAR."
+            f"- Index {label} ({symbol}): letzter Schluss {close:.2f}; 1M {fmt(r1, '%')}; 3M {fmt(r3, '%')} | Quelle: Yahoo Finance ({symbol}); Datenstichtag: {session_cutoff.isoformat()}."
+            if close is not None else f"- Index {label} ({symbol}): NICHT VERFÜGBAR (Quelle: Yahoo Finance ({symbol}); erwarteter Datenstichtag: {session_cutoff.isoformat()})."
         )
     vix = latest("^VIX", cutoff=risk_session_cutoff)
     dxy = latest("DX-Y.NYB", cutoff=risk_session_cutoff)
+    # Temporary spot-DXY defaults are replaced below after spot DXY and the
+    # separately labelled UUP ETF proxy have been evaluated.
+    dxy_descriptor, dxy_unit = "DXY (DX-Y.NYB)", "Indexpunkte"
+    dxy_source_symbol = "DX-Y.NYB" if dxy is not None else None
     tnx_raw, tlt = latest("^TNX", cutoff=risk_session_cutoff), pct("TLT", 21, require_session=True)
     tnx = (tnx_raw / 10.0 if abs(tnx_raw) >= 10.0 else tnx_raw) if tnx_raw is not None else None
     tnx_observation_date = (
@@ -1811,11 +2037,15 @@ def append_live_market_snapshot(
     )
     lines.extend([
         (
-            f"- Volatilität VIX: {vix:.2f} | Datenstichtag: {risk_session_cutoff.isoformat()}"
+            f"- Volatilität VIX: {vix:.2f} | Quelle: Yahoo Finance (^VIX); Abrufzeit: {now}; "
+            f"Datenstichtag: {risk_session_cutoff.isoformat()}; Einheit: Indexpunkte; "
+            "Verzögerung: Tages-Schlusskurs."
         ) if vix is not None else "- Volatilität VIX: NICHT VERFÜGBAR.",
         (
-            f"- Dollar-Proxy DXY (DX-Y.NYB): {dxy:.2f} | Datenstichtag: {risk_session_cutoff.isoformat()}"
-        ) if dxy is not None else "- Dollar-Proxy DXY: NICHT VERFÜGBAR.",
+            f"- Dollar-Proxy {dxy_descriptor}: {dxy:.2f} | Quelle: Yahoo Finance ({dxy_source_symbol}); "
+            f"Abrufzeit: {now}; Datenstichtag: {risk_session_cutoff.isoformat()}; "
+            f"Einheit: {dxy_unit}; Verzögerung: Tages-Schlusskurs."
+        ) if dxy is not None else "- Dollar-Proxy: NICHT VERFÜGBAR.",
         (
             f"- US-10J-Rendite (^TNX): {tnx:.2f}% | Quelle: Yahoo Finance (^TNX); "
             f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; Einheit: %; "
@@ -1927,7 +2157,8 @@ def append_live_market_snapshot(
         + current_ratio_text
         + f"; Coverage {current_valid}/11; "
         + breadth_delta_text(5) + "; " + breadth_delta_text(10)
-        + f"; SMA50: {current_above}/{current_valid}; gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()} (XNYS)."
+        + f"; SMA50: {current_above}/{current_valid}; gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()} (XNYS)"
+        + "; Quelle je ETF: siehe Relative-Stärke-Matrix und Laufnachweis."
     )
     if current_valid < len(sector_etfs):
         lines.append(
@@ -2038,7 +2269,10 @@ def append_live_market_snapshot(
             report_text,
             count=1,
         )
-    lines.append("- Quelle: Yahoo Finance (Adj Close für SPY-RS und Marktbreite; übrige Kursfelder gemäß Datenreihe).")
+    lines.append(
+        f"- Quellen: Index-/Risikofelder gemäß Yahoo Finance; SPY/Sektor-ETFs: {adjusted_source_summary} "
+        "(total-return-adjusted; Quelle je RS-Zeile)."
+    )
 
     # M-07: only the canonical Zinsen/Renditen observation is a market source.
     # Thesis triggers, invalidation levels and other narrative percentages are
@@ -2310,10 +2544,9 @@ def append_live_market_snapshot(
             return None
 
     # VIX and the dollar proxy must be observed on their common completed
-    # Cboe/ICE risk date, which can lag the completed XNYS session. Prefer the
-    # Yahoo spot-DXY series; if unavailable, use UUP only as an explicitly
-    # labelled ETF proxy. The DX future is deliberately excluded: it is not
-    # the spot DXY index and must not trigger a misleading DXY data warning.
+    # Cboe/ICE risk date, which can lag the completed XNYS session. Prefer
+    # spot DXY; if unavailable, use UUP only as a separately labelled ETF
+    # proxy. The ETF proxy is never relabelled as spot DXY.
     vix = close_at_risk_cutoff("^VIX")
     dxy = None
     dxy_source_symbol = None
@@ -2381,7 +2614,7 @@ def append_live_market_snapshot(
             # live value below; otherwise M-02 sees two competing DXY values.
             instrument_label = instrument
             if instrument == "DXY":
-                instrument_label += r"(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
+                instrument_label += r"(?:\s*\(DX-Y\.NYB\))?"
             context = re.sub(
                 rf"(?i)(?<![A-Z0-9]){instrument_label}\s*(?:[:=]\s*)?(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT)",
                 "", context,
@@ -2478,6 +2711,8 @@ def append_live_market_snapshot(
                     + (f"1M-RS {r1:+.2f}%" if r1 is not None else "1M-RS NICHT VERFÜGBAR (weniger als 21 vorherige gemeinsame Sitzungen)")
                     + "; "
                     + (f"3M-RS {r3:+.2f}%" if r3 is not None else "3M-RS NICHT VERFÜGBAR (weniger als 63 vorherige gemeinsame Sitzungen)")
+                    + f" (Quelle: {series_source_by_symbol.get(sym, 'Yahoo Finance Adj Close')}; "
+                    + f"Datenstichtag: {session_cutoff.isoformat()})"
                 )
                 continue
 
@@ -2499,7 +2734,11 @@ def append_live_market_snapshot(
                 row_text.append(f"{label} ({sym}) 1M NICHT VERFÜGBAR (Datenlücke); 3M NICHT VERFÜGBAR (Datenlücke)")
                 continue
             r1, r3 = (last/base1-1)*100, (last/base3-1)*100
-            row_text.append(f"{label} ({sym}) 1M {r1:+.2f}%; 3M {r3:+.2f}%")
+            row_text.append(
+                f"{label} ({sym}) 1M {r1:+.2f}%; 3M {r3:+.2f}% "
+                f"(Quelle: {series_source_by_symbol.get(sym, 'Yahoo Finance Adj Close')}; "
+                f"Datenstichtag: {session_cutoff.isoformat()})"
+            )
         matrix_lines.extend(f"- {row}" for row in row_text)
 
     if sector_rs_results:
@@ -2567,19 +2806,31 @@ def append_live_market_snapshot(
     report_text = marked_snapshot_pattern.sub("", report_text)
     legacy_snapshot_pattern = re.compile(
         r"(?ims)\n[ \t]*\*\*Live-Marktbelege "
-        r"\(Yahoo Finance; Schlusskurse, keine Prognose\):\*\*"
+        r"\((?:Yahoo Finance; Schlusskurse, keine Prognose|verifizierte Schlusskurse; keine Prognose)\):\*\*"
         r".*?(?=\n[ \t]*(?:[-*•]\s*)?Basisszenario\s*:"
         r"|\n[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$"
         r"|\n[ \t]*(?:#{1,6}[ \t]*)?GESAMTMARKT[ \t]*/[ \t]*MARKTREGIME\b[^\r\n]*$"
         r"|\n[ \t]*(?:[-*•]\s*)?(?:\*\*|__)?(?:Indizes/Marktbreite|Zinsen/Renditen|Dollar/Liquidität/Volatilität|Marktregime|Marktregime-Datenstichtag|Hauptaussage|Hauptthese|Haupthese|Datenstand UTC)(?:\*\*|__)?[ \t]*:"
-        r"|\n[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*Thesen-Update\b[^\r\n]*$)"
+        r"|\n[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*(?:Thesen-Update|Relative Stärke und Kapitalrotation)\b[^\r\n]*$)"
     )
     report_text = legacy_snapshot_pattern.sub("", report_text, count=1)
-    report_text = re.sub(
-        r"(?ms)\nRelative-Stärke-Matrix \(adjusted close;.*?(?=\n[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten\b)",
-        "", report_text,
+    section_two_heading = (
+        r"^[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*"
+        r"(?:Thesen-Update|Relative Stärke und Kapitalrotation)\b[^\r\n]*$"
     )
-    section_two_heading = r"^[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*Thesen-Update\b[^\r\n]*$"
+    public_five_part = bool(re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*Relative Stärke und Kapitalrotation\b",
+        report_text,
+    ))
+    matrix_boundary = (
+        r"(?=\n[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*[^\r\n]*$)"
+        if public_five_part else
+        r"(?=\n[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten\b[^\r\n]*$)"
+    )
+    report_text = re.sub(
+        r"(?ims)\nRelative-Stärke-Matrix \((?:Adj Close|adjusted close);.*?" + matrix_boundary,
+        "", report_text, count=1,
+    )
     section_two = re.search(section_two_heading, report_text, re.I | re.M)
     if not section_two:
         return report_text, ["Markt-Snapshot vorhanden, aber Abschnitt 2 für Einfügung nicht auffindbar"]
@@ -2587,10 +2838,19 @@ def append_live_market_snapshot(
     # an insertion anchor: new snapshots are attached to the section boundary.
     insertion = section_two
     report_text = report_text[:insertion.start()] + block + "\n" + report_text[insertion.start():]
-    section4 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4[ \t]*[.·][ \t]*Assetklassenvergleich[^\r\n]*$", report_text)
-    section5 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten[^\r\n]*$", report_text)
-    if section4 and section5 and section4.start() < section5.start():
-        report_text = report_text[:section5.start()] + "\n" + matrix_block + "\n" + report_text[section5.start():]
+    if public_five_part:
+        section3 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*[^\r\n]*$",
+            report_text,
+        )
+        if not section3:
+            return report_text, ["Markt-Snapshot eingefügt, aber Abschnitt 3 für Relative-Stärke-Matrix nicht auffindbar"]
+        report_text = report_text[:section3.start()] + "\n" + matrix_block + "\n" + report_text[section3.start():]
+    else:
+        section4 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4[ \t]*[.·][ \t]*Assetklassenvergleich[^\r\n]*$", report_text)
+        section5 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten[^\r\n]*$", report_text)
+        if section4 and section5 and section4.start() < section5.start():
+            report_text = report_text[:section5.start()] + "\n" + matrix_block + "\n" + report_text[section5.start():]
     return report_text, []
 
 
@@ -3824,14 +4084,24 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         has_unavailable_clock = any(re.match(
             r"(?i)^Uhrzeit\s*[:=]\s*NICHT VERFÜGBAR\b", line
         ) for line in tail_plain)
-        has_event_identity = any(re.match(
-            r"(?i)^(?:Ereignis(?:-Uhrzeit)?|Termin|Event|Kennzahl|Indikator|Event-Name)\s*[:=]",
-            line,
-        ) for line in tail_plain)
+        has_event_identity = any(
+            re.match(
+                r"(?i)^(?:Ereignis(?:-Uhrzeit)?|Termin|Event|Kennzahl|Indikator|Event-Name)\s*[:=]",
+                line,
+            )
+            and not (
+                re.match(r"(?i)^Kennzahl\s*[:=]", line)
+                and re.search(r"(?i)NICHT VERFÜGBAR|NICHT VERFUEGBAR|UNBEKANNT|FEHLT", line)
+            )
+            for line in tail_plain
+        )
         tail_labels = [
             match.group(1).casefold()
             for line in tail_plain
-            if (match := re.match(r"(?i)^(Quellenprüfung|Datum|Uhrzeit)\s*[:=]", line))
+            if (match := re.match(
+                r"(?i)^(Quellenprüfung|Datum|Uhrzeit|Zeitzone|Kennzahl|Zeitraum|Letzter Wert|Konsens)\s*[:=]",
+                line,
+            ))
         ]
         prior_header = "\n".join(lines[:separator_index])
         prior_dates = re.findall(
@@ -3850,9 +4120,22 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             and prior_date is not None
             and tail_date == prior_date
         )
+        metadata_only_tail = bool(tail_plain) and all(
+            re.match(
+                r"(?i)^(?:Quellenprüfung|Datum|Uhrzeit|Zeitzone|Kennzahl|Zeitraum|"
+                r"Letzter Wert|Konsens|Berichtszeitraum|Betroffene These(?:\s*/\s*Assetklasse(?:\s*/\s*(?:konkrete\s+)?offene Positionen)?)?|"
+                r"Betroffene Thesen/Assetklassen/Positionen|Szenarien|Reaktionskanäle)\s*[:=]",
+                line,
+            )
+            for line in tail_plain
+        )
+        is_orphaned_placeholder_stub = (
+            metadata_only_tail and tail_date is None
+            and {"quellenprüfung", "datum", "uhrzeit"}.issubset(set(tail_labels))
+        )
         if (
             has_unverified_stub and has_unavailable_clock and not has_event_identity
-            and is_exact_duplicate_stub
+            and (is_exact_duplicate_stub or is_orphaned_placeholder_stub)
         ):
             # Keep one horizontal rule and discard only the duplicate stub
             # plus its closing rule (when present).
