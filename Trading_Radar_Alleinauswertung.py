@@ -271,11 +271,13 @@ def _trading_radar_parse_report_number(raw: str) -> float | None:
 
 
 def _trading_radar_validate_precious_metal_futures_consistency(report_text: str) -> list[str]:
-    """Reject unexplained same-report price conflicts for the same futures ticker.
+    """Reject conflicting metal-futures values unless each value is sourced.
 
-    Different values are allowed only when each observation has a real calendar
-    date and a non-placeholder source on the same line. A label alone is not
-    provenance, and malformed ISO dates must not make a conflict disappear.
+    Provenance is scoped to the semicolon-delimited evidence clause containing
+    the quote. A later, unrelated source/date (for example a TIPS observation)
+    must never be borrowed for an earlier gold/silver price. An unprovenanced
+    repeat of an already-provenanced identical price is treated as an echo,
+    not as a second market observation.
     """
     sections = _trading_radar_report_sections(report_text)
     errors: list[str] = []
@@ -284,7 +286,7 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         r"UNKLAR|TBD|TBA|N/?A|NA|[-–—])(?:\s*\([^)]*\))?[.!]?$"
     )
     for ticker, label_pattern in _METAL_FUTURES.items():
-        observations: list[tuple[int, str, float, str | None, bool]] = []
+        observations: list[tuple[int, float, str | None, bool]] = []
         pattern = re.compile(
             rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
             rf"[^\r\n]{{0,100}}?\bbei\s+([0-9]+(?:[.,][0-9]+)?)"
@@ -292,14 +294,28 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         for section_number in (1, 2, 4):
             body = sections.get(section_number, "")
             for line in body.splitlines():
-                for match in pattern.finditer(line):
-                    value = _trading_radar_parse_report_number(match.group(1))
-                    if value is None:
+                # A price may be followed by semicolon-separated provenance
+                # fields. Attach only immediately adjacent metadata-only clauses;
+                # never skip prose and borrow a later unrelated metric's source.
+                clauses = line.split(";")
+                metadata_clause = re.compile(
+                    r"(?i)^\s*(?:Quelle|Datenstand|Datenstichtag|Stichtag|"
+                    r"Abrufzeit|Einheit|Verzögerung)\s*:\s*[^;|]+\s*$"
+                )
+                for clause_index, clause in enumerate(clauses):
+                    matches = list(pattern.finditer(clause))
+                    if not matches:
                         continue
+                    provenance_parts = [clause]
+                    cursor = clause_index + 1
+                    while cursor < len(clauses) and metadata_clause.fullmatch(clauses[cursor]):
+                        provenance_parts.append(clauses[cursor])
+                        cursor += 1
+                    provenance_text = ";".join(provenance_parts)
                     date_match = re.search(
                         r"(?i)\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*"
                         r"(20\d{2}-\d{2}-\d{2})\b",
-                        line,
+                        provenance_text,
                     )
                     observation_date = None
                     if date_match:
@@ -310,38 +326,59 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
                         except ValueError:
                             observation_date = None
                     source_match = re.search(
-                        r"(?i)\bQuelle\s*:\s*([^;|]+)", line
+                        r"(?i)\bQuelle\s*:\s*([^;|]+)", provenance_text
                     )
                     source_value = source_match.group(1).strip() if source_match else ""
                     source_ok = bool(
                         source_value
                         and not placeholder_source.fullmatch(source_value)
                     )
-                    observations.append((
-                        section_number, line.strip(), value,
-                        observation_date, source_ok,
-                    ))
-        distinct = {item[2] for item in observations}
-        if len(distinct) <= 1:
+                    provenanced = bool(observation_date and source_ok)
+                    for match in matches:
+                        value = _trading_radar_parse_report_number(match.group(1))
+                        if value is not None:
+                            observations.append((
+                                section_number, value,
+                                observation_date if provenanced else None,
+                                provenanced,
+                            ))
+
+        distinct_values = {item[1] for item in observations}
+        if len(distinct_values) <= 1:
             continue
-        # Distinct values are allowed only if every observation is explicitly
-        # tied to both a valid source and its own valid ISO data date.
-        fully_provenanced = all(item[3] and item[4] for item in observations)
+
+        # Every distinct quoted price must have at least one local source/date.
+        # An identical unprovenanced echo may reuse that exact numeric claim,
+        # but a different unsupported value remains a hard consistency error.
         value_dates: dict[float, set[str]] = {}
-        for _section, _line, value, observation_date, _source_ok in observations:
-            value_dates.setdefault(value, set()).add(observation_date or "")
-        one_date_per_value = all(len(dates) == 1 for dates in value_dates.values())
-        distinct_dates_per_value = len({
-            next(iter(dates)) for dates in value_dates.values() if dates
-        }) == len(value_dates)
-        if fully_provenanced and one_date_per_value and distinct_dates_per_value:
+        for _section, value, observation_date, provenanced in observations:
+            if provenanced and observation_date:
+                value_dates.setdefault(value, set()).add(observation_date)
+        missing_provenance = distinct_values - set(value_dates)
+
+        # Two different prices for the same instrument cannot both describe one
+        # trading session. Dates are compared per value rather than attaching a
+        # line-wide date to unrelated metrics later in the sentence.
+        date_owners: dict[str, set[float]] = {}
+        for value, dates in value_dates.items():
+            for observation_date in dates:
+                date_owners.setdefault(observation_date, set()).add(value)
+        same_date_conflicts = any(len(values) > 1 for values in date_owners.values())
+
+        if not missing_provenance and not same_date_conflicts:
             continue
         details = ", ".join(
-            f"Abschnitt {section}: {value:g}" for section, _line, value, _date, _source in observations
+            f"Abschnitt {section}: {value:g}"
+            for section, value, _date, _provenanced in observations
+        )
+        reason = (
+            "ohne eigene Quellen-/Stichtagsprovenienz"
+            if missing_provenance else
+            "mit mehreren unterschiedlichen Preisen am selben Datenstichtag"
         )
         errors.append(
-            f"Berichtskonsistenz: widersprüchliche {ticker}-Notierungen ohne "
-            f"eindeutige Quellen-/Stichtagsprovenienz ({details})."
+            f"Berichtskonsistenz: widersprüchliche {ticker}-Notierungen {reason} "
+            f"({details})."
         )
     return errors
 
