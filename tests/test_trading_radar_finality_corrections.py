@@ -1779,3 +1779,69 @@ def test_cboe_volatility_index_delta_is_not_misclassified_as_new_when_predecesso
     assert comparison["unveraendert"][0]["aussage"] == (
         "Der Cboe Volatility Index (^VIX) liegt bei 23.77."
     )
+
+
+def _five_part_metals_report(section_one: str, section_two: str, section_three: str = "", section_four: str = "") -> str:
+    return f"""1. Gesamtmarkt und Marktregime
+{section_one}
+
+2. Relative Stärke und Kapitalrotation
+{section_two}
+
+3. Thesen, Szenarien und Vorschau
+{section_three}
+
+4. Technische Kandidaten und Trading
+{section_four}
+
+5. Portfolio-Auswirkung
+Keine Auswirkungen.
+"""
+
+
+def test_metal_quote_validator_does_not_borrow_unrelated_later_source_or_date():
+    report_text = _five_part_metals_report(
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
+        "Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).",
+        "Gegenbelege: Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) "
+        "bei 45.68, Quelle: Yahoo Finance, Datenstichtag: 2026-12-11.",
+    )
+    assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []
+
+
+def test_metal_quote_validator_still_rejects_unprovenanced_conflicting_value():
+    report_text = _five_part_metals_report(
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
+        "Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).",
+        "Gegenbelege: Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68.",
+    )
+    errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
+    assert len(errors) == 2
+    assert any("GC=F" in error and "provenienz" in error.casefold() for error in errors)
+    assert any("SI=F" in error and "provenienz" in error.casefold() for error in errors)
+
+
+def test_metal_quote_validator_rejects_two_prices_with_same_data_date():
+    report_text = _five_part_metals_report(
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+    )
+    errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
+    assert len(errors) == 2
+    assert all("selben Datenstichtag" in error for error in errors)
+
+
+def test_metal_quote_validator_accepts_distinct_fully_dated_quotes():
+    report_text = _five_part_metals_report(
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-11.",
+    )
+    assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []
