@@ -25,7 +25,10 @@ PRODUCTION_FILES = (
     "short_scanner.py",
     "positionen_tracker.py",
 )
-TOTAL_RETURN_FILES = ("trading_radar_market_first.py",)
+TOTAL_RETURN_FILES = (
+    "trading_radar_market_first.py",
+    "trading_radar_shared_market.py",
+)
 
 
 class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
@@ -75,37 +78,38 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
         finally:
             _ALPACA_TIMEFRAME_MODULE.TimeFrame = previous_timeframe
 
-    def test_market_first_total_return_request_is_explicitly_all_adjusted(self):
-        relative_path = TOTAL_RETURN_FILES[0]
-        source = (ROOT / relative_path).read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=relative_path)
-        requests = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            is_stock_bars = (
-                isinstance(func, ast.Name) and func.id == "StockBarsRequest"
-            ) or (
-                isinstance(func, ast.Attribute) and func.attr == "StockBarsRequest"
-            )
-            if is_stock_bars:
-                requests.append(node)
+    def test_each_total_return_request_is_explicitly_all_adjusted(self):
+        for relative_path in TOTAL_RETURN_FILES:
+            with self.subTest(relative_path=relative_path):
+                source = (ROOT / relative_path).read_text(encoding="utf-8")
+                tree = ast.parse(source, filename=relative_path)
+                requests = []
+                for node in ast.walk(tree):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    func = node.func
+                    is_stock_bars = (
+                        isinstance(func, ast.Name) and func.id == "StockBarsRequest"
+                    ) or (
+                        isinstance(func, ast.Attribute) and func.attr == "StockBarsRequest"
+                    )
+                    if is_stock_bars:
+                        requests.append(node)
 
-        self.assertEqual(
-            len(requests), 1,
-            f"{relative_path}: expected exactly one dedicated total-return request",
-        )
-        adjustment = next(
-            (kw.value for kw in requests[0].keywords if kw.arg == "adjustment"), None
-        )
-        self.assertIsNotNone(
-            adjustment, f"{relative_path}:{requests[0].lineno}: adjustment missing"
-        )
-        self.assertIsInstance(adjustment, ast.Attribute)
-        self.assertEqual(adjustment.attr, "ALL", f"{relative_path}:{requests[0].lineno}")
-        self.assertIsInstance(adjustment.value, ast.Name)
-        self.assertEqual(adjustment.value.id, "Adjustment")
+                self.assertEqual(
+                    len(requests), 1,
+                    f"{relative_path}: expected exactly one dedicated total-return request",
+                )
+                adjustment = next(
+                    (kw.value for kw in requests[0].keywords if kw.arg == "adjustment"), None
+                )
+                self.assertIsNotNone(
+                    adjustment, f"{relative_path}:{requests[0].lineno}: adjustment missing"
+                )
+                self.assertIsInstance(adjustment, ast.Attribute)
+                self.assertEqual(adjustment.attr, "ALL", f"{relative_path}:{requests[0].lineno}")
+                self.assertIsInstance(adjustment.value, ast.Name)
+                self.assertEqual(adjustment.value.id, "Adjustment")
 
     def test_every_productive_stock_bars_request_is_explicitly_split_adjusted(self):
         checked = 0
@@ -141,6 +145,7 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
             "analyse.py", "market_data.py", "short_scanner.py",
             "positionen_tracker.py", "provider_coverage_us.py",
             "diagnose_us_split_adjustment.py", "trading_radar_market_first.py",
+            "trading_radar_shared_market.py",
         }
         found = set()
         count = 0
@@ -161,7 +166,7 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
                     found.add(path.relative_to(ROOT).as_posix())
                     count += 1
         self.assertEqual(found, expected)
-        self.assertEqual(count, 11)
+        self.assertEqual(count, 12)
 
     def test_diagnostic_provider_paths_keep_their_explicit_conventions(self):
         provider = (ROOT / "provider_coverage_us.py").read_text(encoding="utf-8")
