@@ -288,7 +288,9 @@ def _quality_checked_histories(result: dict[str, pd.DataFrame]) -> dict[str, pd.
     return checked
 
 
-def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
+def _get_yf_histories_raw(
+    tickers: list[str], *, include_persistent_ohlcv: bool = True
+) -> dict[str, pd.DataFrame]:
     """Liefert gemeinsame yfinance-Historien fuer mehrere Ticker.
 
     Bereits im prozessuebergreifenden Cache vorhandene Reihen werden direkt
@@ -326,7 +328,10 @@ def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
             # raw loader keeps the marker blocking unless every recorded
             # conflict date is explicitly re-observed and reconciled.
             try:
-                refreshed = _get_yf_history_raw(ticker)
+                refreshed = (
+                    _get_yf_history_raw(ticker, include_persistent_ohlcv=include_persistent_ohlcv)
+                    if not include_persistent_ohlcv else _get_yf_history_raw(ticker)
+                )
             except Exception as exc:
                 refreshed = pd.DataFrame()
                 refreshed.attrs["market_data_conflicts"] = cached_conflicts
@@ -343,7 +348,10 @@ def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
                 )
             result[ticker] = refreshed
             continue
-        persistent = _load_persistent_historical(ticker)
+        persistent = (
+            _load_persistent_historical(ticker)
+            if include_persistent_ohlcv else pd.DataFrame()
+        )
         if persistent is not None and not persistent.empty:
             result[ticker] = persistent.copy()
             continue
@@ -382,7 +390,14 @@ def _get_yf_histories_raw(tickers: list[str]) -> dict[str, pd.DataFrame]:
             if len(close_idx) and close_idx.max().normalize() < expected_last_completed:
                 lagging.append(ticker)
         for ticker in lagging:
-            refreshed = get_yf_history(ticker)
+            # Market analytics must not silently route through the optional
+            # OHLCV SQLite store or its quality gate. Use the same raw Yahoo
+            # max/5d conflict-checked loader in that mode.
+            refreshed = (
+                get_yf_history(ticker)
+                if include_persistent_ohlcv
+                else _get_yf_history_raw(ticker, include_persistent_ohlcv=False)
+            )
             if refreshed is not None and not refreshed.empty:
                 result[ticker] = refreshed.copy()
                 print(
@@ -585,7 +600,9 @@ def _clear_yf_cache_conflict(ticker: str) -> bool:
         _release_lock()
 
 
-def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
+def _get_yf_history_raw(
+    ticker: str, *, include_persistent_ohlcv: bool = True
+) -> pd.DataFrame:
     """Gemeinsame yfinance-Historie pro Ticker; immer period='max'.
 
     FALLBACK GEGEN VERALTETE 'max'-ANTWORTEN (NEU, Anlass: Auswertung vom
@@ -602,7 +619,10 @@ def _get_yf_history_raw(ticker: str) -> pd.DataFrame:
     bleibt die bisherige 'max'-Historie erhalten."""
     import yfinance as yf
 
-    persistent = _load_persistent_historical(ticker)
+    persistent = (
+        _load_persistent_historical(ticker)
+        if include_persistent_ohlcv else pd.DataFrame()
+    )
     if persistent is not None and not persistent.empty:
         # Die persistente DB ist der historische Primärstand; der bestehende
         # 5d-Freshness-Fallback bleibt unverändert und darf nur neuere Zeilen
@@ -968,6 +988,61 @@ def get_yf_history_from_yahoo(
         f"Zeilen={len(checked)}."
     )
     return checked
+
+
+def get_yf_market_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
+    """Return shared Yahoo market histories without the OHLCV persistence/gate path.
+
+    This is for market-index, volatility, yield and total-return ETF analytics.
+    It reuses the process-shared ``yf:<ticker>`` cache and the existing Yahoo
+    max/5d overlap-conflict check, but deliberately does not read the optional
+    historical OHLCV SQLite database and does not invoke ``ohlcv_quality_gate``.
+    Consumers must apply their own market-session, adjusted-close and source
+    provenance contracts. Conflicted symbols remain marked in ``DataFrame.attrs``
+    and must not be used as observations.
+    """
+    result = _get_yf_histories_raw(tickers, include_persistent_ohlcv=False)
+    for ticker, frame in result.items():
+        if frame is None:
+            continue
+        frame.attrs["market_cache_key"] = f"yf:{ticker}"
+        frame.attrs["market_cache_source"] = "Yahoo Finance shared market_cache"
+        entry = _get_entry(f"yf:{ticker}")
+        if isinstance(entry, dict):
+            frame.attrs["market_cache_saved_at"] = entry.get("saved_at")
+        conflicts = _cached_yf_conflicts(ticker)
+        if conflicts:
+            frame.attrs["market_data_conflicts"] = conflicts
+    return result
+
+
+def get_yf_recent_market_history(ticker: str) -> pd.DataFrame:
+    """Return Yahoo's short raw daily history through the shared market cache."""
+    import yfinance as yf
+    symbol = str(ticker or "").strip().upper()
+    return get_or_fetch_dataframe(
+        f"yf:{symbol}:recent5d",
+        lambda: yf.Ticker(symbol).history(
+            period="5d", interval="1d", auto_adjust=False, actions=False
+        ),
+    )
+
+
+def get_yf_adjusted_market_history(ticker: str) -> pd.DataFrame:
+    """Return Yahoo's auto-adjusted daily history through a distinct shared key.
+
+    This is a market-data representation only. It does not read the OHLCV
+    SQLite store or apply the OHLCV quality gate. Callers must still validate
+    the expected market session and minimum history length.
+    """
+    import yfinance as yf
+    symbol = str(ticker or "").strip().upper()
+    return get_or_fetch_dataframe(
+        f"yf_adj:{symbol}",
+        lambda: yf.Ticker(symbol).history(
+            period="6mo", interval="1d", auto_adjust=True, actions=False
+        ),
+    )
 
 
 def get_yf_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:

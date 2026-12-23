@@ -90,6 +90,7 @@ from collections import defaultdict
 from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
 )
+from trading_radar_shared_market import build_shared_market_snapshot_fetchers
 from trading_radar_market_first import append_live_market_snapshot, restore_live_market_snapshot_block, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
 from trading_radar_quality_repairs import (
     reconcile_stale_tips_claims,
@@ -24220,6 +24221,10 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         after = source_line[match.end():]
         upper = token.upper()
         if upper in corporate_suffix_tokens:
+            # German corporate form "SE & Co. KGaA" is a legal-name suffix,
+            # not the US ticker SE (Sea Limited). Keep the exception narrow.
+            if upper == "SE" and re.match(r"(?i)\s*&\s*Co\.\s*KGaA\b", after):
+                return True
             pair = re.match(r"\s*[,.]?\s*\(\s*([A-Z0-9.^=-]{1,20})\s*\)", after)
             if pair and pair.group(1).upper() != upper and re.search(r"[A-Za-zÄÖÜäöüß]{2}", before):
                 return True
@@ -24515,6 +24520,38 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     exclusion_source = globals().get("_trading_radar_historical_excluded_tickers")
     excluded_tickers = set(exclusion_source() if callable(exclusion_source) else ())
 
+    def repair_corporate_suffix_echoes(line):
+        """Repair the proven SE/Sea Limited collision for source-backed legal names.
+
+        Only names explicitly ending in the German legal form "SE & Co. KGaA"
+        participate. A true Sea Limited (SE) security reference remains intact.
+        """
+        for source_ticker, source_names in source_names_by_ticker.items():
+            for canonical_name in source_names:
+                suffix_match = re.search(r"(?i)\s+SE\s*&\s*Co\.\s*KGaA$", canonical_name)
+                if not suffix_match:
+                    continue
+                stem = canonical_name[:suffix_match.start()].strip()
+                if not stem:
+                    continue
+                corrupted = (
+                    re.escape(stem)
+                    + r"\s+Sea\s+Limited\s*\(\s*SE\s*\)\s*&\s*Co\.\s*KGaA"
+                )
+                line = re.sub(corrupted, canonical_name, line, flags=re.IGNORECASE)
+                duplicate_prefix = (
+                    r"(?i)\b" + re.escape(stem) + r"\s*,\s*"
+                    + re.escape(canonical_name) + r"\b"
+                )
+                line = re.sub(duplicate_prefix, canonical_name, line)
+                nested_pair = (
+                    re.escape(canonical_name) + r"\s*\(\s*"
+                    + re.escape(canonical_name) + r"\s*\(\s*"
+                    + re.escape(source_ticker) + r"\s*\)\s*\)"
+                )
+                line = re.sub(nested_pair, f"{canonical_name} ({source_ticker})", line, flags=re.IGNORECASE)
+        return line
+
     def normalize_prose_line(line):
         # Abschnitts-/Markdown-Ueberschriften sind Struktur und niemals
         # Kandidaten fuer Cache- oder Ticker-Ersetzungen. Das gilt auch fuer
@@ -24527,6 +24564,7 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
                 or re.match(r"^\s*[A-Z][A-Z0-9_]{5,}\s*[:=]", line)
                 or re.match(r"(?i)^\s*OHLCV-(?:Symbole|Symbolstatus)", line)):
             return line
+        line = repair_corporate_suffix_echoes(line)
         if re.match(r"(?i)^\s*(?:JETZT TECHNISCH PRÜFEN|AUF TRIGGER WARTEN|EREIGNIS ABWARTEN|NICHT HANDELBAR|VERWERFEN\s*/\s*INVALIDIERT)\s*:", line):
             return line
         # Bare machine markers are structure, not securities. Without this
@@ -25640,18 +25678,31 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
                 r"(?i)Quelle|Datenstand|FRED|Yahoo Finance", existing_annotation
             ):
                 return match.group(0)
-            if match.group("label").strip().casefold() == "realzins" and not re.search(
+            label = match.group("label")
+            if label.strip().casefold() == "realzins" and not re.search(
                 r"(?i)DFII10", existing_annotation
             ):
-                # A generic real-yield label is bound to DFII10 only when its
-                # existing provenance explicitly identifies that FRED series.
-                return match.group(0)
+                # One narrowly defined report slot emits the generic label
+                # "Realzins" for the macro package's sole current real-yield
+                # series. Bind it only inside the explicit Zinsen/Dollar bullet,
+                # and only after the numeric value has matched the verified
+                # REAL DFII10 source above. Do not infer this mapping elsewhere.
+                line_start = fragment.rfind("\n", 0, match.start()) + 1
+                line_end = fragment.find("\n", match.end())
+                if line_end < 0:
+                    line_end = len(fragment)
+                if not re.search(
+                    r"(?i)^\s*[-*•]\s*Zinsen\s*/\s*Dollar\s*:",
+                    fragment[line_start:line_end],
+                ):
+                    return match.group(0)
+                label = "Realzins (10Y TIPS)"
             # The annotation parser consumes balanced one-level nested
             # parentheses and repeated adjacent citations. Replace the whole
             # chain with one canonical DFII10 provenance, leaving the number
             # byte-for-byte unchanged.
             return (
-                match.group("label") + match.group("connector")
+                label + match.group("connector")
                 + match.group("value") + " % " + annotation
             )
         return claim_pattern.sub(replace_claim, fragment)
@@ -28519,7 +28570,10 @@ def speichere_ergebnis(text, eingabedateien=None):
         # früheren, unprovenanzierten Zwischenstand doppelt dokumentiert.
         live_market_snapshot_source_block = None
         try:
-            text, market_snapshot_findings = append_live_market_snapshot(text)
+            text, market_snapshot_findings = append_live_market_snapshot(
+                text,
+                **build_shared_market_snapshot_fetchers(),
+            )
             _snapshot_before_quality_suppression = text
             text, _index_quality_findings = suppress_market_index_quality_conflicts(text, makro_text)
             if text != _snapshot_before_quality_suppression:
