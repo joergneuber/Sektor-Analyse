@@ -42,7 +42,7 @@ def test_market_breadth_a_plus_c_reports_sma50_coverage_and_xnys_cohorts():
         as_of_time=_clock_for(data),
     )
     assert findings == []
-    assert "Marktbreite Sektor-ETFs über eigenem SMA50: 11 von 11 gültigen ETFs über SMA50" in result
+    assert "SMA50-Sektorbreite: 11/11 gültige ETFs über SMA50" in result
     assert "Coverage 11/11" in result
     assert "5S aktuell 11 von 11 gültigen Kohorten-ETFs" in result and "Δ +0/11" in result and "10S aktuell 11 von 11 gültigen Kohorten-ETFs" in result
     assert "XNYS-Referenzstichtag 2026-" in result
@@ -99,8 +99,8 @@ def test_current_breadth_uses_individual_valid_etfs_and_reports_coverage():
     )
     assert not findings
     assert "Coverage 10/11" in result
-    assert "10 von 10 gültigen ETFs über SMA50" in result
-    assert "gemeinsamer abgeschlossener Datenstichtag" in result
+    assert "10/10 gültige ETFs über SMA50" in result
+    assert "XNYS-Stichtag=" in result
 
 
 def test_current_breadth_does_not_forward_fill_missing_current_etf_close():
@@ -119,7 +119,7 @@ def test_current_breadth_does_not_forward_fill_missing_current_etf_close():
     assert not findings
     assert "Coverage 10/11" in result
     assert "Adj-Close-Coverage 10/11" in result
-    assert "gemeinsamer abgeschlossener Datenstichtag 2026-07-02" in result
+    assert "XNYS-Stichtag=2026-07-02" in result
 
 
 def test_breadth_deltas_use_identical_valid_cohort_at_each_xnys_endpoint():
@@ -135,7 +135,7 @@ def test_breadth_deltas_use_identical_valid_cohort_at_each_xnys_endpoint():
         fetcher=lambda _: data, as_of_time=_clock_for(data),
     )
     assert not findings
-    breadth = next(line for line in result.splitlines() if "Marktbreite Sektor-ETFs über eigenem SMA50" in line)
+    breadth = next(line for line in result.splitlines() if "SMA50-Sektorbreite" in line)
     assert "5S aktuell 10 von 10 gültigen Kohorten-ETFs" in breadth and "Δ +0/10" in breadth
     assert "10S aktuell 11 von 11 gültigen Kohorten-ETFs" in breadth and "Δ +0/11" in breadth
 
@@ -165,7 +165,7 @@ def test_empty_historical_cohort_is_unknown_and_reports_zero_of_eleven():
         as_of_time=f"{index[-1].date().isoformat()}T23:00:00+00:00",
     )
     assert findings == []
-    breadth = next(line for line in result.splitlines() if "Marktbreite Sektor-ETFs über eigenem SMA50" in line)
+    breadth = next(line for line in result.splitlines() if "SMA50-Sektorbreite" in line)
     assert "5S NICHT VERFÜGBAR" in breadth and "Kohorte 0/11" in breadth
     assert "10S NICHT VERFÜGBAR" in breadth and "Kohorte 0/11" in breadth
 
@@ -195,7 +195,7 @@ def test_single_etf_historical_cohort_is_valid_without_minimum_size():
         as_of_time=f"{index[-1].date().isoformat()}T23:00:00+00:00",
     )
     assert findings == []
-    breadth = next(line for line in result.splitlines() if "Marktbreite Sektor-ETFs über eigenem SMA50" in line)
+    breadth = next(line for line in result.splitlines() if "SMA50-Sektorbreite" in line)
     assert "5S aktuell 0 von 1 gültigen Kohorten-ETFs" in breadth and "identische Kohorte 1/11" in breadth
     assert "10S aktuell 0 von 1 gültigen Kohorten-ETFs" in breadth and "identische Kohorte 1/11" in breadth
 
@@ -232,7 +232,7 @@ def test_breadth_delta_reports_count_and_percentage_points_without_thresholds():
     assert findings == []
     breadth = next(
         line for line in result.splitlines()
-        if "Marktbreite Sektor-ETFs über eigenem SMA50" in line
+        if "SMA50-Sektorbreite" in line
     )
     assert "5S aktuell 0 von 11 gültigen Kohorten-ETFs (0.0%)" in breadth and "Referenz 8 von 11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
     assert "10S aktuell 0 von 11 gültigen Kohorten-ETFs (0.0%)" in breadth and "Referenz 8 von 11 (72.7%)" in breadth and "Δ -8/11 (-72.7 Prozentpunkte" in breadth
@@ -256,7 +256,7 @@ def test_live_snapshot_repeat_keeps_one_canonical_breadth_fact_and_one_snapshot(
     assert not f1 and not f2
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
     assert second.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END") == 1
-    assert second.count("Quantitative Marktbreite:") == 1
+    assert second.count("SMA50-Sektorbreite:") == 1
     assert "Coverage 11/11" in second
 
 
@@ -398,7 +398,7 @@ def test_current_new_york_date_is_excluded_before_regular_session_close():
         fetcher=lambda _: _with_adj_close(data), as_of_time=now,
     )
     assert not findings
-    assert f"gemeinsamer abgeschlossener Datenstichtag; Veränderung" not in result or prior[-1].date().isoformat() in result
+    assert "XNYS-Stichtag=" in result
     assert f"Datenstichtag: {prior[-1].date().isoformat()}" in result
     assert f"Datenstichtag: {current_day[-1].date().isoformat()}" not in result
 
@@ -486,7 +486,7 @@ def test_nyse_breadth_and_vix_dxy_keep_independent_completed_cutoffs():
     assert findings == []
     # XNYS has completed its close plus the 15-minute publication buffer.
     assert (
-        f"gemeinsamer abgeschlossener Datenstichtag {current.date().isoformat()}"
+        f"Marktregime-Datenstichtag: {prior_last.date().isoformat()}"
         in result
     )
     # VIX/DXY use their own later common close boundary; at 16:15 ET the
@@ -581,7 +581,7 @@ def _time_test_data_with_current_session(session_date, *, prior_end=None, period
 
 
 def _assert_common_cutoff(result, expected_date):
-    assert f"gemeinsamer abgeschlossener Datenstichtag {expected_date}" in result
+    assert f"XNYS-Stichtag={expected_date}" in result
 
 
 def _block_exchange_calendars_import(monkeypatch):
@@ -613,7 +613,7 @@ def test_xnys_holiday_uses_last_completed_real_session_not_holiday_date():
     )
     assert not findings
     _assert_common_cutoff(result, "2026-07-02")
-    assert "gemeinsamer abgeschlossener Datenstichtag 2026-07-03" not in result
+    assert "XNYS-Stichtag=2026-07-03" not in result
 
 
 @pytest.mark.parametrize("weekend_date", ["2026-06-06", "2026-06-07"])
@@ -629,7 +629,7 @@ def test_xnys_weekend_uses_friday_as_last_completed_session(weekend_date):
     )
     assert not findings
     _assert_common_cutoff(result, "2026-06-05")
-    assert f"gemeinsamer abgeschlossener Datenstichtag {weekend_date}" not in result
+    assert f"XNYS-Stichtag={weekend_date}" not in result
 
 
 @pytest.mark.parametrize("clock", ["2026-06-05 16:14", "2026-06-05 16:15"])
@@ -827,7 +827,7 @@ def test_breadth_summary_labels_current_coverage_and_reference_cutoffs_explicitl
         as_of_time=pd.Timestamp("2026-06-05 23:15", tz="America/New_York"),
     )
     assert findings == []
-    assert "11 von 11 gültigen ETFs über SMA50" in result
+    assert "11/11 gültige ETFs über SMA50" in result
     assert "Coverage 11/11" in result
     assert f"am XNYS-Stichtag {current.date().isoformat()}" in result
     from trading_radar_market_first import _xnys_reference_session_dates

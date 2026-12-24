@@ -25,11 +25,6 @@ PRODUCTION_FILES = (
     "short_scanner.py",
     "positionen_tracker.py",
 )
-TOTAL_RETURN_FILES = (
-    "trading_radar_market_first.py",
-    "trading_radar_shared_market.py",
-)
-
 
 class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
     @unittest.skipUnless(ALPACA_SDK_AVAILABLE, "alpaca-py is not installed in this local environment")
@@ -78,75 +73,21 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
         finally:
             _ALPACA_TIMEFRAME_MODULE.TimeFrame = previous_timeframe
 
-    def test_each_total_return_request_is_explicitly_all_adjusted(self):
-        for relative_path in TOTAL_RETURN_FILES:
-            with self.subTest(relative_path=relative_path):
-                source = (ROOT / relative_path).read_text(encoding="utf-8")
-                tree = ast.parse(source, filename=relative_path)
-                requests = []
-                for node in ast.walk(tree):
-                    if not isinstance(node, ast.Call):
-                        continue
-                    func = node.func
-                    is_stock_bars = (
-                        isinstance(func, ast.Name) and func.id == "StockBarsRequest"
-                    ) or (
-                        isinstance(func, ast.Attribute) and func.attr == "StockBarsRequest"
-                    )
-                    if is_stock_bars:
-                        requests.append(node)
-
-                self.assertEqual(
-                    len(requests), 1,
-                    f"{relative_path}: expected exactly one dedicated total-return request",
-                )
-                adjustment = next(
-                    (kw.value for kw in requests[0].keywords if kw.arg == "adjustment"), None
-                )
-                self.assertIsNotNone(
-                    adjustment, f"{relative_path}:{requests[0].lineno}: adjustment missing"
-                )
-                self.assertIsInstance(adjustment, ast.Attribute)
-                self.assertEqual(adjustment.attr, "ALL", f"{relative_path}:{requests[0].lineno}")
-                self.assertIsInstance(adjustment.value, ast.Name)
-                self.assertEqual(adjustment.value.id, "Adjustment")
-
-    def test_trading_radar_requests_complete_twelve_symbol_adjustment_all_panel(self):
+    def test_trading_radar_uses_one_yahoo_snapshot_without_secondary_sources(self):
         market_source = (ROOT / "trading_radar_market_first.py").read_text(encoding="utf-8")
         shared_source = (ROOT / "trading_radar_shared_market.py").read_text(encoding="utf-8")
-        market_tree = ast.parse(market_source)
-        shared_tree = ast.parse(shared_source)
-
-        panel_symbols = None
-        for node in ast.walk(market_tree):
-            if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == "adjusted_panel_symbols"
-                for target in node.targets
-            ):
-                panel_symbols = ast.literal_eval(node.value)
-                break
-        self.assertEqual(panel_symbols, [
-            "SPY", "XLB", "XLC", "XLE", "XLF", "XLI",
-            "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        ])
-
-        requests = [
-            node for node in ast.walk(shared_tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "StockBarsRequest"
-        ]
-        self.assertEqual(len(requests), 1)
-        keywords = {kw.arg: kw.value for kw in requests[0].keywords}
-        self.assertEqual(ast.unparse(keywords["symbol_or_symbols"]), "list(requested_symbols)")
-        self.assertEqual(ast.unparse(keywords["adjustment"]), "Adjustment.ALL")
-        self.assertEqual(ast.unparse(keywords["start"]), "start")
-        self.assertEqual(ast.unparse(keywords["end"]), "end")
-        self.assertIn("expected_adjusted_session not in adjusted_values.index", market_source)
-        self.assertIn(
-            "all_panel_valid and len(candidate_series) == len(adjusted_panel_symbols)",
-            market_source,
-        )
+        cache_source = (ROOT / "market_cache.py").read_text(encoding="utf-8")
+        self.assertIn("build_shared_market_snapshot_fetcher", market_source)
+        for forbidden in ("history_fetcher", "recent_history_fetcher", "adjusted_history_fetcher", "alpaca_history_fetcher"):
+            self.assertNotIn(forbidden, market_source)
+        for forbidden in ("StockBarsRequest", "from alpaca.", 'period="5d"', "auto_adjust=True"):
+            self.assertNotIn(forbidden, market_source)
+        for forbidden in ("StockBarsRequest", "from alpaca.", 'period="5d"'):
+            self.assertNotIn(forbidden, shared_source)
+        self.assertIn("get_yf_market_histories", shared_source)
+        self.assertIn('period="max"', cache_source)
+        self.assertNotIn("recent5d", cache_source)
+        self.assertNotIn('period="5d"', cache_source)
 
     def test_every_productive_stock_bars_request_is_explicitly_split_adjusted(self):
         checked = 0
@@ -181,8 +122,7 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
         expected = {
             "analyse.py", "market_data.py", "short_scanner.py",
             "positionen_tracker.py", "provider_coverage_us.py",
-            "diagnose_us_split_adjustment.py", "trading_radar_market_first.py",
-            "trading_radar_shared_market.py",
+            "diagnose_us_split_adjustment.py",
         }
         found = set()
         count = 0
@@ -203,7 +143,7 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
                     found.add(path.relative_to(ROOT).as_posix())
                     count += 1
         self.assertEqual(found, expected)
-        self.assertEqual(count, 12)
+        self.assertEqual(count, 10)
 
     def test_diagnostic_provider_paths_keep_their_explicit_conventions(self):
         provider = (ROOT / "provider_coverage_us.py").read_text(encoding="utf-8")

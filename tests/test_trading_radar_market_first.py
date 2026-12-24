@@ -347,7 +347,7 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     assert "Marktbreite-Proxy: 11 von 11 gültigen Sektor-ETFs über eigenem SMA50" in result
     assert "Coverage 11/11" in result
     canonical_rows = [line for line in result.splitlines() if "SMA50-Sektorbreite:" in line]
-    assert len(canonical_rows) == 2  # same observation in snapshot and Market-First field
+    assert len(canonical_rows) == 1  # one canonical observation in the Market-First field
     import re
     observations = [
         re.search(r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", line).group(1)
@@ -4089,53 +4089,6 @@ def test_m02_does_not_retry_missing_spot_dxy_from_canonical_snapshot():
     assert single_calls == [tuple(symbols)]
 
 
-def test_live_market_snapshot_retries_missing_bulk_index_and_adjusted_sector_symbols_individually():
-    import pandas as pd
-    from trading_radar_market_first import append_live_market_snapshot
-
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    index = pd.bdate_range("2026-08-01", "2026-12-15")
-    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
-    complete = pd.DataFrame(
-        {col: [100.0 + i * 0.1 for i in range(len(index))] for col in columns},
-        index=index,
-    )
-    # Simulate Yahoo bulk-download partial omissions while the per-symbol
-    # endpoints still return valid observations for the exact expected date.
-    missing = ["^GSPC", "^IXIC", "^RUT", "XLB", "XLC", "SPY"]
-    bulk = complete.drop(columns=[(symbol, field) for symbol in missing for field in ("Close", "Adj Close")])
-    calls = []
-
-    def fetcher(requested):
-        calls.append(tuple(requested))
-        if len(requested) == 1:
-            symbol = requested[0]
-            return complete.loc[:, [(symbol, "Close"), (symbol, "Adj Close")]]
-        return bulk
-
-    report = (
-        "### 1. Trading-Radar\nMarktregime: neutral.\n"
-        "Dollar/Liquidität/Volatilität: Daten werden geprüft.\n"
-        "### 2. Thesen-Update\nKeine neue These.\n"
-        "### 4. Assetklassenvergleich\nVergleich.\n"
-        "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-    result, findings = append_live_market_snapshot(
-        report, fetcher=fetcher,
-        history_fetcher=lambda symbol: complete.xs(symbol, axis=1, level=0),
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00"
-    )
-    assert findings == []
-    matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
-    assert "S&P 500 (^GSPC) 1M +" in matrix
-    assert "XLB) 1M-RS +" in matrix
-    assert "1M NICHT VERFÜGBAR" not in matrix
-
-
 def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success():
     """Bulk VIX/DXY success must use the same override registry as retries."""
     import pandas as pd
@@ -4596,9 +4549,9 @@ Relative-Stärke-Matrix.
     assert "Datum: 2027-01-27" in normalized
 
 
-def test_live_snapshot_recovers_stale_bulk_with_exact_session_ticker_history():
-    """A stale bulk response must not erase a fresh per-ticker Yahoo history bar."""
+def test_production_default_uses_shared_yahoo_max_snapshot_once(monkeypatch):
     import pandas as pd
+    import market_cache
     from trading_radar_market_first import append_live_market_snapshot
 
     symbols = [
@@ -4607,102 +4560,17 @@ def test_live_snapshot_recovers_stale_bulk_with_exact_session_ticker_history():
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
     index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    stale_index = index[:-1]
-    bulk_columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
-    bulk = pd.DataFrame(
-        {
-            column: [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(stale_index))]
-            for j, column in enumerate(bulk_columns)
-        },
-        index=stale_index,
-    )
-    histories = {
-        symbol: pd.DataFrame(
-            {
-                "Close": [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(index))],
-                "Adj Close": [100.0 + i * (0.15 + (j * 0.001)) for i in range(len(index))],
-            },
-            index=index,
-        )
-        for j, symbol in enumerate(symbols)
-    }
-    requested = []
-    report = (
-        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
-        "Dollar/Liquidität/Volatilität: alte Werte.\n"
-        "2. Thesen-Update\nThesen.\n"
-        "4. Assetklassenvergleich\nVergleich.\n"
-        "5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-
-    result, findings = append_live_market_snapshot(
-        report,
-        fetcher=lambda _symbols: bulk,
-        history_fetcher=lambda symbol: requested.append(symbol) or histories[symbol],
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
-    )
-
-    assert findings == []
-    assert "- Index S&P 500 (^GSPC): letzter Schluss" in result
-    assert "- Dollar-Proxy DXY (DX-Y.NYB):" in result
-    assert "SMA50: 11/11" in result
-    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
-    for ticker in ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"):
-        row = next(line for line in matrix.splitlines() if f"({ticker})" in line)
-        assert "3M-RS NICHT VERFÜGBAR" not in row, (ticker, row)
-    assert "^GSPC" in requested and "SPY" in requested
-    assert all(ticker in requested for ticker in ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"))
-
-
-def test_production_default_yfinance_fetcher_uses_single_max_bulk_request(monkeypatch):
-    import sys
-    import types
-    import pandas as pd
-    from trading_radar_market_first import append_live_market_snapshot
-
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    stale_index = index[:-1]
     columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
     bulk = pd.DataFrame(
-        {column: [100.0 + i * (0.15 + j * 0.001) for i in range(len(stale_index))]
-         for j, column in enumerate(columns)},
-        index=stale_index,
+        {column: [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))]
+         for j, column in enumerate(columns)}, index=index,
     )
-    histories = {
-        symbol: pd.DataFrame(
-            {
-                "Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))],
-                "Adj Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))],
-            },
-            index=index,
-        )
-        for j, symbol in enumerate(symbols)
-    }
-    history_calls = []
-
-    class FakeTicker:
-        def __init__(self, symbol):
-            self.symbol = symbol
-
-        def history(self, **kwargs):
-            history_calls.append((self.symbol, kwargs))
-            return histories[self.symbol]
-
-    download_calls = []
-    def fake_download(**kwargs):
-        download_calls.append(kwargs)
-        return bulk
-    fake_yfinance = types.SimpleNamespace(
-        download=fake_download,
-        Ticker=FakeTicker,
-    )
-    monkeypatch.setitem(sys.modules, "yfinance", fake_yfinance)
-
+    histories = {symbol: bulk.xs(symbol, axis=1, level=0).copy() for symbol in symbols}
+    calls = []
+    def fake_histories(requested):
+        calls.append(tuple(requested))
+        return histories
+    monkeypatch.setattr(market_cache, "get_yf_market_histories", fake_histories)
     report = (
         "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
         "Dollar/Liquidität/Volatilität: alte Werte.\n"
@@ -4713,15 +4581,10 @@ def test_production_default_yfinance_fetcher_uses_single_max_bulk_request(monkey
     result, findings = append_live_market_snapshot(
         report, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
     )
-
     assert findings == []
-    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
-    assert "SMA50: 11/11" not in result
-    assert history_calls == []
-    assert len(download_calls) == 1
-    assert download_calls[0]["period"] == "max"
-    assert download_calls[0]["auto_adjust"] is False
-
+    assert len(calls) == 1
+    assert calls[0] == tuple(symbols)
+    assert "Marktdaten-Snapshot: Quelle=Yahoo Finance" in result
 
 def test_live_snapshot_never_promotes_stale_single_ticker_history():
     import pandas as pd
@@ -4737,21 +4600,10 @@ def test_live_snapshot_never_promotes_stale_single_ticker_history():
          for j, column in enumerate(columns)},
         index=index[:-1],
     )
-    stale_histories = {
-        symbol: pd.DataFrame(
-            {
-                "Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index) - 1)],
-                "Adj Close": [100.0 + i * (0.15 + j * 0.001) for i in range(len(index) - 1)],
-            },
-            index=index[:-1],
-        )
-        for j, symbol in enumerate(symbols)
-    }
     report = "1. Trading-Radar\nIndizes/Marktbreite: alt.\n2. Thesen-Update\nThesen.\n4. Assetklassenvergleich\nVergleich.\n5. Technische Kandidaten\nKeine.\n"
     result, _findings = append_live_market_snapshot(
         report,
         fetcher=lambda _symbols: stale,
-        history_fetcher=lambda symbol: stale_histories[symbol],
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
     assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
@@ -4812,216 +4664,12 @@ def _market_snapshot_fixture(symbols, index, *, missing_adj_last=()):
     return data
 
 
-def test_market_snapshot_merges_recent_yahoo_history_only_after_overlap_matches():
-    import pandas as pd
+def test_market_snapshot_api_exposes_no_secondary_provider_callbacks():
+    import inspect
     from trading_radar_market_first import append_live_market_snapshot
+    parameters = set(inspect.signature(append_live_market_snapshot).parameters)
+    assert parameters == {"report_text", "fetcher", "as_of_time"}
 
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    stale_index = index[:-1]
-    bulk = _market_snapshot_fixture(symbols, stale_index)
-    full_histories = {
-        symbol: _market_snapshot_fixture([symbol], index).xs(symbol, axis=1, level=0)
-        for symbol in symbols
-    }
-    long_histories = {symbol: frame.loc[stale_index] for symbol, frame in full_histories.items()}
-    recent_histories = {symbol: frame.loc[index[-5:]] for symbol, frame in full_histories.items()}
-    report = (
-        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
-        "Dollar/Liquidität/Volatilität: alte Werte.\n"
-        "2. Thesen-Update\nThesen.\n"
-        "3. Ereignisradar\nKeine Ereignisse.\n"
-        "4. Assetklassenvergleich\nVergleich.\n"
-        "5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-
-    result, findings = append_live_market_snapshot(
-        report, fetcher=lambda _symbols: bulk,
-        history_fetcher=lambda symbol: long_histories[symbol],
-        recent_history_fetcher=lambda symbol: recent_histories[symbol],
-        adjusted_history_fetcher=lambda symbol: long_histories[symbol],
-        alpaca_history_fetcher=lambda *_args: None,
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
-    )
-
-    assert findings == []
-    assert "SMA50: 11/11" in result
-    # ^GSPC must not be completed from a second Yahoo endpoint (5d).
-    # Its stale max-history observation remains unavailable for the exact
-    # session; other symbols may still use the established recent merge.
-    assert "Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
-    assert "S&P 500 (^GSPC)" in result.split("Relative-Stärke-Matrix", 1)[1]
-
-
-def test_market_snapshot_uses_complete_alpaca_adjustment_all_panel_when_yahoo_adjusted_close_is_stale(monkeypatch):
-    import pandas as pd
-    from types import SimpleNamespace
-    import ohlcv_quality_gate as quality_gate
-    from trading_radar_market_first import append_live_market_snapshot
-
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
-    stale_index = index[:-1]
-    stale_histories = {
-        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
-        for symbol in symbols
-    }
-
-    alpaca_index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    tuples = [(symbol, timestamp) for symbol in adjusted_symbols for timestamp in alpaca_index]
-    alpaca_index_multi = pd.MultiIndex.from_tuples(tuples, names=["symbol", "timestamp"])
-    alpaca_raw = pd.DataFrame(
-        {
-            "open": [100.0 + i * 0.12 for i in range(len(tuples))],
-            "high": [101.0 + i * 0.12 for i in range(len(tuples))],
-            "low": [99.0 + i * 0.12 for i in range(len(tuples))],
-            "close": [100.5 + i * 0.12 for i in range(len(tuples))],
-            "volume": [100000.0] * len(tuples),
-        },
-        index=alpaca_index_multi,
-    )
-    monkeypatch.setattr(
-        quality_gate, "apply_ohlcv_quality_gate",
-        lambda frame, ticker, **kwargs: (frame, SimpleNamespace(quality_status="PASS")),
-    )
-    report = (
-        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
-        "Dollar/Liquidität/Volatilität: alte Werte.\n"
-        "2. Thesen-Update\nThesen.\n"
-        "3. Ereignisradar\nKeine Ereignisse.\n"
-        "4. Assetklassenvergleich\nVergleich.\n"
-        "5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-
-    result, findings = append_live_market_snapshot(
-        report, fetcher=lambda _symbols: bulk,
-        history_fetcher=lambda symbol: stale_histories[symbol],
-        recent_history_fetcher=lambda symbol: stale_histories[symbol],
-        adjusted_history_fetcher=lambda symbol: stale_histories[symbol],
-        alpaca_history_fetcher=lambda _symbols, _start, _end: alpaca_raw,
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
-    )
-
-    assert findings == []
-    assert "ALPACA-ADJUSTED-PANEL PASS symbols=12" in result or "SMA50: 11/11" in result
-    assert "SMA50: 11/11" in result
-    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
-    assert "3M-RS NICHT VERFÜGBAR" not in matrix
-    assert "Quelle: Alpaca Adjustment.ALL" in matrix
-
-
-def test_market_snapshot_uses_yahoo_auto_adjust_close_only_as_verified_adjusted_close():
-    import pandas as pd
-    from trading_radar_market_first import append_live_market_snapshot
-
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    stale_index = index[:-1]
-    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
-    stale_histories = {
-        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
-        for symbol in symbols
-    }
-    auto_adjust_histories = {
-        symbol: _market_snapshot_fixture([symbol], index).xs(symbol, axis=1, level=0)[["Close"]]
-        for symbol in adjusted_symbols
-    }
-    report = (
-        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
-        "Dollar/Liquidität/Volatilität: alte Werte.\n"
-        "2. Thesen-Update\nThesen.\n"
-        "3. Ereignisradar\nKeine Ereignisse.\n"
-        "4. Assetklassenvergleich\nVergleich.\n"
-        "5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-
-    result, findings = append_live_market_snapshot(
-        report, fetcher=lambda _symbols: bulk,
-        history_fetcher=lambda symbol: stale_histories[symbol],
-        recent_history_fetcher=lambda symbol: stale_histories[symbol],
-        adjusted_history_fetcher=lambda symbol: auto_adjust_histories[symbol],
-        alpaca_history_fetcher=lambda *_args: None,
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
-    )
-
-    assert findings == []
-    assert "SMA50: 11/11" in result
-    assert "SPY/Sektor-ETFs: Yahoo Finance Adj Close / auto_adjust=True Close" in result
-    matrix = result.split("Relative-Stärke-Matrix", 1)[1]
-    assert "Quelle: Yahoo Finance auto_adjust=True Close" in matrix
-    assert "3M-RS NICHT VERFÜGBAR" not in matrix
-
-
-def test_market_snapshot_rejects_partial_alpaca_adjusted_panel_without_mixing_providers(monkeypatch):
-    import pandas as pd
-    from types import SimpleNamespace
-    import ohlcv_quality_gate as quality_gate
-    from trading_radar_market_first import append_live_market_snapshot
-
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
-    adjusted_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
-    stale_index = index[:-1]
-    bulk = _market_snapshot_fixture(symbols, index, missing_adj_last=adjusted_symbols)
-    stale_histories = {
-        symbol: _market_snapshot_fixture([symbol], stale_index).xs(symbol, axis=1, level=0)
-        for symbol in symbols
-    }
-    partial_symbols = adjusted_symbols[:-1]
-    tuples = [(symbol, timestamp) for symbol in partial_symbols for timestamp in index]
-    partial_index = pd.MultiIndex.from_tuples(tuples, names=["symbol", "timestamp"])
-    partial_alpaca = pd.DataFrame(
-        {
-            "open": [100.0] * len(tuples), "high": [101.0] * len(tuples),
-            "low": [99.0] * len(tuples), "close": [100.5] * len(tuples),
-            "volume": [100000.0] * len(tuples),
-        }, index=partial_index,
-    )
-    monkeypatch.setattr(
-        quality_gate, "apply_ohlcv_quality_gate",
-        lambda frame, ticker, **kwargs: (frame, SimpleNamespace(quality_status="PASS")),
-    )
-    report = (
-        "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
-        "Dollar/Liquidität/Volatilität: alte Werte.\n"
-        "2. Thesen-Update\nThesen.\n"
-        "3. Ereignisradar\nKeine Ereignisse.\n"
-        "4. Assetklassenvergleich\nVergleich.\n"
-        "5. Technische Kandidaten\nKeine Kandidaten.\n"
-    )
-
-    result, findings = append_live_market_snapshot(
-        report, fetcher=lambda _symbols: bulk,
-        history_fetcher=lambda symbol: stale_histories[symbol],
-        recent_history_fetcher=lambda symbol: stale_histories[symbol],
-        adjusted_history_fetcher=lambda symbol: stale_histories[symbol],
-        alpaca_history_fetcher=lambda *_args: partial_alpaca,
-        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
-    )
-
-    assert findings == []
-    assert "SMA50: 0/0" in result
-    assert "Quelle SPY/Sektor-ETFs: Alpaca Adjustment.ALL" not in result
-    assert "3M-RS NICHT VERFÜGBAR" in result.split("Relative-Stärke-Matrix", 1)[1]
 
 
 def test_live_snapshot_replacement_supports_public_five_part_section_two_heading():
@@ -5157,25 +4805,10 @@ def test_individual_yahoo_history_conflict_stops_all_later_fallbacks():
     )
     conflict_frame.attrs["market_data_conflicts"] = ["max/5d close conflict"]
     fetch_calls = []
-    history_calls = []
-    recent_calls = []
-    adjusted_calls = []
 
     def fetcher(requested):
         fetch_calls.append(tuple(requested) if isinstance(requested, list) else requested)
         return data
-
-    def history_fetcher(symbol):
-        history_calls.append(symbol)
-        return conflict_frame if symbol == "^GSPC" else None
-
-    def recent_history_fetcher(symbol):
-        recent_calls.append(symbol)
-        return None
-
-    def adjusted_history_fetcher(symbol):
-        adjusted_calls.append(symbol)
-        return None
 
     report = (
         "1. Trading-Radar\nMarktregime: konstruktiv.\nIndizes/Marktbreite: 8/11.\n"
@@ -5184,16 +4817,10 @@ def test_individual_yahoo_history_conflict_stops_all_later_fallbacks():
     result, findings = append_live_market_snapshot(
         report,
         fetcher=fetcher,
-        history_fetcher=history_fetcher,
-        recent_history_fetcher=recent_history_fetcher,
-        adjusted_history_fetcher=adjusted_history_fetcher,
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
 
     assert not findings
-    assert history_calls == ["^GSPC"]
-    assert recent_calls == []
-    assert adjusted_calls == []
     assert len(fetch_calls) == 1
     assert "Status: PARTIAL_OR_UNAVAILABLE" in result or "SOURCE_CONFLICT" in result
     assert "S&P 500 (^GSPC) 1M NICHT VERFÜGBAR" in result
@@ -5233,7 +4860,7 @@ def test_partial_sector_breadth_uses_one_observation_and_discloses_missing_cover
     )
 
     canonical_rows = [line for line in result.splitlines() if "SMA50-Sektorbreite:" in line]
-    assert len(canonical_rows) == 3
+    assert len(canonical_rows) == 2
     import re
     observations = [
         re.search(r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", line).group(1)
