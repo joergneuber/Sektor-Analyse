@@ -79,16 +79,17 @@ def test_market_api_stale_refresh_stays_on_raw_market_path_not_ohlcv_gate(monkey
     assert calls == [("SPY", {"include_persistent_ohlcv": False})]
 
 
-def test_shared_fetcher_bundle_uses_shared_cache_for_long_recent_and_adjusted_history(monkeypatch):
+def test_shared_fetcher_bundle_exposes_only_one_canonical_yahoo_history(monkeypatch):
     from trading_radar_shared_market import build_shared_market_snapshot_fetchers
     calls = []
-    monkeypatch.setattr(market_cache, "get_yf_market_histories", lambda symbols: (calls.append(("long", symbols)) or {symbols[0]: pd.DataFrame({"Close": [1.0]})}))
-    monkeypatch.setattr(market_cache, "get_yf_recent_market_history", lambda symbol: (calls.append(("recent", symbol)) or pd.DataFrame({"Close": [1.0]})))
-    monkeypatch.setattr(market_cache, "get_yf_adjusted_market_history", lambda symbol: (calls.append(("adjusted", symbol)) or pd.DataFrame({"Close": [1.0]})))
+    frame = pd.DataFrame({"Close": [1.0], "Adj Close": [0.9]})
+    monkeypatch.setattr(
+        market_cache, "get_yf_market_histories",
+        lambda symbols: (calls.append(symbols) or {symbols[0]: frame}),
+    )
 
     fetchers = build_shared_market_snapshot_fetchers()
-    assert set(fetchers) == {"fetcher", "history_fetcher", "recent_history_fetcher", "adjusted_history_fetcher", "alpaca_history_fetcher"}
-    fetchers["history_fetcher"]("SPY")
-    fetchers["recent_history_fetcher"]("SPY")
-    fetchers["adjusted_history_fetcher"]("SPY")
-    assert calls == [("long", ["SPY"]), ("recent", "SPY"), ("adjusted", "SPY")]
+    assert set(fetchers) == {"fetcher"}
+    result = fetchers["fetcher"](["SPY"])
+    assert ("Close", "SPY") in result.columns or ("SPY", "Close") in result.columns
+    assert calls == [["SPY"]]

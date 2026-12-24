@@ -1881,7 +1881,7 @@ def test_ipo_bootstrap_uses_listing_date_instead_of_invalid_max_period(monkeypat
     assert captured["tickers"] == "ANT"
 
 
-def test_incremental_download_retries_stale_bulk_with_yahoo_single_ticker_history(monkeypatch):
+def test_incremental_download_does_not_retry_stale_bulk_through_second_yahoo_endpoint(monkeypatch):
     import sys
     import types
     import historical_ohlcv as ho
@@ -1919,10 +1919,8 @@ def test_incremental_download_retries_stale_bulk_with_yahoo_single_ticker_histor
         ["PPFD.SG"], start="2026-11-01", end="2026-11-06", repair=False
     )
 
-    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-05")
-    assert calls and calls[0][0] == "PPFD.SG"
-    assert calls[0][1]["auto_adjust"] is False
-    assert calls[0][1]["start"] == "2026-11-01"
+    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")
+    assert calls == []
 
 
 def test_incremental_yahoo_fallback_does_not_replace_with_stale_history(monkeypatch):
@@ -1952,12 +1950,12 @@ def test_incremental_yahoo_fallback_does_not_replace_with_stale_history(monkeypa
     monkeypatch.setattr(oq, "_last_completed_session_date", lambda ticker: "2026-11-05")
     result = ho._download_batch(["PPFD.SG"], start="2026-11-01", end="2026-11-06", repair=False)
 
-    assert calls == ["PPFD.SG", "PPFD.SG", "PPFD.SG"]
+    assert calls == []
     assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")
 
 
 
-def test_incremental_download_retries_yahoo_five_day_chart_after_stale_start_end(monkeypatch):
+def test_incremental_download_does_not_retry_yahoo_five_day_chart_after_stale_start_end(monkeypatch):
     import sys
     import types
     import historical_ohlcv as ho
@@ -1997,16 +1995,14 @@ def test_incremental_download_retries_yahoo_five_day_chart_after_stale_start_end
         ["PPFD.SG"], start="2026-11-01", end="2026-11-06", repair=False
     )
 
-    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-05")
+    assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")
     assert list(result["PPFD.SG"].index) == [
-        pd.Timestamp("2026-11-03"), pd.Timestamp("2026-11-04"), pd.Timestamp("2026-11-05")
+        pd.Timestamp("2026-11-03"), pd.Timestamp("2026-11-04")
     ]
-    assert len(calls) == 2
-    assert calls[0].get("start") == "2026-11-01"
-    assert calls[1].get("period") == "5d"
+    assert calls == []
 
 
-def test_incremental_download_rejects_newer_yahoo_history_with_conflicting_overlap(monkeypatch):
+def test_incremental_download_keeps_single_bulk_observation_without_second_history(monkeypatch):
     import sys
     import types
     import historical_ohlcv as ho
@@ -2046,7 +2042,7 @@ def test_incremental_download_rejects_newer_yahoo_history_with_conflicting_overl
     assert float(result["PPFD.SG"].loc["2026-11-04", "Close"]) == 11.0
 
 
-def test_incremental_download_rejects_recent_history_without_comparable_close_overlap(monkeypatch):
+def test_incremental_download_does_not_request_unverifiable_recent_history(monkeypatch):
     import sys
     import types
     import historical_ohlcv as ho
@@ -2084,4 +2080,4 @@ def test_incremental_download_rejects_recent_history_without_comparable_close_ov
     )
 
     assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")
-    assert len(calls) == 3
+    assert calls == []

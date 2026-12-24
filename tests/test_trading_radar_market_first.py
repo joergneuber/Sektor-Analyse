@@ -3996,7 +3996,7 @@ def test_compact_thesis_echo_is_rendered_as_one_canonical_readable_record():
     assert validate_thesis_ids_match_report(normalized, {"theses": [thesis]}) == []
 
 
-def test_m02_retries_missing_vix_from_bulk_download_as_single_ticker():
+def test_m02_does_not_retry_missing_vix_from_canonical_snapshot():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
 
@@ -4035,14 +4035,13 @@ def test_m02_retries_missing_vix_from_bulk_download_as_single_ticker():
     )
 
     assert findings == []
-    assert ("^VIX",) in single_calls
+    assert single_calls == [tuple(symbols)]
     vix_line = next(line for line in result.splitlines() if line.startswith("- Volatilität VIX:"))
-    assert "27.90" in vix_line
-    assert "Quelle: Yahoo Finance (^VIX)" in vix_line
-    assert f"Datenstichtag: {index[-1].date().isoformat()}" in vix_line
+    assert "NICHT VERFÜGBAR" in vix_line
+    assert "27.90" not in vix_line
 
 
-def test_m02_retries_missing_spot_dxy_from_bulk_download_as_single_ticker():
+def test_m02_does_not_retry_missing_spot_dxy_from_canonical_snapshot():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
 
@@ -4085,11 +4084,9 @@ def test_m02_retries_missing_spot_dxy_from_bulk_download_as_single_ticker():
     )
 
     assert findings == []
-    assert ("DX-Y.NYB",) in single_calls
-    dollar_line = next(line for line in result.splitlines() if line.startswith("- Dollar-Proxy DXY"))
-    assert "108.90" in dollar_line
-    assert "Quelle: Yahoo Finance (DX-Y.NYB)" in dollar_line
-    assert f"Datenstichtag: {index[-1].date().isoformat()}" in dollar_line
+    assert single_calls == [tuple(symbols)]
+    assert "108.90" not in result
+    assert single_calls == [tuple(symbols)]
 
 
 def test_live_market_snapshot_retries_missing_bulk_index_and_adjusted_sector_symbols_individually():
@@ -4177,6 +4174,9 @@ def test_live_market_snapshot_uses_shared_series_overrides_for_bulk_risk_success
     assert calls == [tuple(symbols)]
     assert "VIX:" in result and "29.60" in result
     assert "DXY: 105.96" in result
+    assert __import__("re").search(
+        r"Marktdaten-Snapshot:.*SHA256=[0-9a-f]{64}", result
+    )
 
 
 def _five_part_market_first_report(candidate_group="NICHT HANDELBAR", trigger_value="NICHT VERFÜGBAR (kein objektiv prüfbarer Trigger in der Quelle)"):
@@ -4340,7 +4340,7 @@ Daten."""
     assert not any("keine einzeln abgrenzbaren Thesen-Datensätze" in finding for finding in findings), findings
 
 
-def test_live_snapshot_retries_tnx_individually_for_the_same_xnys_session():
+def test_live_snapshot_does_not_retry_tnx_outside_canonical_snapshot():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
 
@@ -4376,10 +4376,10 @@ def test_live_snapshot_retries_tnx_individually_for_the_same_xnys_session():
         report, fetcher=fetcher,
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
-    assert ("^TNX",) in calls
-    assert "- US-10J-Rendite (^TNX): 4.98%" in result
-    assert "Datenstichtag: 2026-12-15" in result
-    assert not any("TNX" in item for item in findings)
+    assert calls == [tuple(symbols)]
+    assert "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR." in result
+    assert "4.98%" not in result
+    assert findings == []
 
 
 def test_live_snapshot_never_uses_stale_tnx_when_common_risk_session_is_missing():
@@ -4485,7 +4485,7 @@ def test_live_market_snapshot_restore_reinserts_a_removed_original_block_without
     assert restored.count("TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START") == 1
 
 
-def test_live_snapshot_retries_tnx_with_scalar_yahoo_request_when_list_shape_omits_symbol():
+def test_live_snapshot_does_not_retry_tnx_with_scalar_yahoo_request():
     import pandas as pd
     from trading_radar_market_first import append_live_market_snapshot
 
@@ -4521,10 +4521,10 @@ def test_live_snapshot_retries_tnx_with_scalar_yahoo_request_when_list_shape_omi
         report, fetcher=fetcher,
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
     )
-    assert ["^TNX"] in calls
-    assert "- US-10J-Rendite (^TNX): 4.98%" in result
-    assert "Datenstichtag: 2026-12-18" in result
-    assert not any("TNX" in item for item in findings)
+    assert calls == [symbols]
+    assert "- US-10J-Rendite (^TNX): NICHT VERFÜGBAR." in result
+    assert "4.98%" not in result
+    assert findings == []
 
 
 def test_macro_phase_gate_binds_generic_realzins_to_fred_dfii10_provenance():
@@ -4654,7 +4654,7 @@ def test_live_snapshot_recovers_stale_bulk_with_exact_session_ticker_history():
     assert all(ticker in requested for ticker in ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"))
 
 
-def test_production_default_yfinance_fetcher_uses_ticker_history_fallback(monkeypatch):
+def test_production_default_yfinance_fetcher_uses_single_max_bulk_request(monkeypatch):
     import sys
     import types
     import pandas as pd
@@ -4693,8 +4693,12 @@ def test_production_default_yfinance_fetcher_uses_ticker_history_fallback(monkey
             history_calls.append((self.symbol, kwargs))
             return histories[self.symbol]
 
+    download_calls = []
+    def fake_download(**kwargs):
+        download_calls.append(kwargs)
+        return bulk
     fake_yfinance = types.SimpleNamespace(
-        download=lambda **kwargs: bulk,
+        download=fake_download,
         Ticker=FakeTicker,
     )
     monkeypatch.setitem(sys.modules, "yfinance", fake_yfinance)
@@ -4711,12 +4715,12 @@ def test_production_default_yfinance_fetcher_uses_ticker_history_fallback(monkey
     )
 
     assert findings == []
-    assert "- Index S&P 500 (^GSPC): letzter Schluss" in result
-    assert "SMA50: 11/11" in result
-    assert all(ticker in {call[0] for call in history_calls} for ticker in (
-        "^GSPC", "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"
-    ))
-    assert all(call[1].get("auto_adjust") is False for call in history_calls)
+    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
+    assert "SMA50: 11/11" not in result
+    assert history_calls == []
+    assert len(download_calls) == 1
+    assert download_calls[0]["period"] == "max"
+    assert download_calls[0]["auto_adjust"] is False
 
 
 def test_live_snapshot_never_promotes_stale_single_ticker_history():
