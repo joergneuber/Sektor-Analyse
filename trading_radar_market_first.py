@@ -1495,14 +1495,15 @@ def append_live_market_snapshot(
 ) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
 
-    If Yahoo's bulk download is stale or incomplete, retry missing symbols via
-    independent long-range and recent single-symbol Ticker.history requests.
-    Recent bars are merged only when overlapping closes agree exactly within
-    floating-point tolerance. Sector RS/breadth remain adjusted-close-only; an
-    auto_adjust=True Yahoo Close is accepted only as the provider's adjusted
-    close representation, never as an unadjusted Close substitute.
+    One canonical Yahoo max-history snapshot supplies both Close and Adj Close.
+    Missing/stale exact-session observations remain unavailable; no secondary
+    Yahoo endpoint or provider fallback is queried or merged.
+    Sector RS/breadth remain adjusted-close-only; missing Adj Close stays
+    unavailable and is never replaced with unadjusted Close.
     """
     import pandas as pd
+    import hashlib
+    import json
     # Capture one immutable clock for every symbol, cutoff decision and report stamp.
     snapshot_clock = pd.Timestamp.now(tz="UTC") if as_of_time is None else pd.Timestamp(as_of_time)
     if snapshot_clock.tzinfo is None:
@@ -1549,35 +1550,13 @@ def append_live_market_snapshot(
         except ImportError:
             return report_text, ["Markt-Snapshot nicht erstellt: yfinance nicht installiert"]
         def fetcher(symbols):
-            # Request raw and adjusted closes separately. The market contract
-            # below uses Adj Close explicitly; legacy display series prefer
-            # Adj Close to preserve the former auto_adjust=True semantics.
-            return yf.download(tickers=symbols, period="6mo", interval="1d",
-                               auto_adjust=False, group_by="ticker", progress=False, threads=True)
-        if history_fetcher is None:
-            def history_fetcher(symbol):
-                # ^GSPC uses one canonical Yahoo endpoint and full history;
-                # other instruments retain the established 6mo lookback.
-                period = "max" if symbol == "^GSPC" else "6mo"
-                return yf.Ticker(symbol).history(
-                    period=period, interval="1d", auto_adjust=False, actions=False
-                )
-        if recent_history_fetcher is None:
-            def recent_history_fetcher(symbol):
-                # Yahoo's 5d chart edge can publish a current bar while its
-                # multi-month endpoint remains stale. It is never used alone:
-                # overlap with the long history must agree before merging.
-                return yf.Ticker(symbol).history(
-                    period="5d", interval="1d", auto_adjust=False, actions=False
-                )
-        if adjusted_history_fetcher is None:
-            def adjusted_history_fetcher(symbol):
-                # yfinance auto_adjust=True exposes total-return-adjusted
-                # prices in Close and omits Adj Close. This is a genuine
-                # adjusted-close representation, not a raw Close fallback.
-                return yf.Ticker(symbol).history(
-                    period="6mo", interval="1d", auto_adjust=True, actions=False
-                )
+            # One canonical Yahoo response supplies raw Close and Adj Close
+            # together. No parallel 5d, 6mo, or auto_adjust=True request may
+            # replace or merge observations from this snapshot.
+            return yf.download(
+                tickers=symbols, period="max", interval="1d",
+                auto_adjust=False, group_by="ticker", progress=False, threads=True,
+            )
         if alpaca_history_fetcher is None:
             def alpaca_history_fetcher(requested_symbols, start, end):
                 # Reuse the project's existing Alpaca integration. Adjustment.ALL
@@ -1611,9 +1590,38 @@ def append_live_market_snapshot(
     if data is None or getattr(data, "empty", True):
         return report_text, ["Markt-Snapshot fehlgeschlagen: keine Kursdaten geliefert"]
 
+    # Freeze and fingerprint the exact source payload before any report
+    # calculations. The hash includes the requested/accepted/rejected symbol
+    # contract and both independently defined session cutoffs.
+    data = data.copy(deep=True)
+    snapshot_payload = {
+        "source": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_market_source", "Yahoo Finance"
+        ),
+        "requested": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_market_symbols_requested", symbols
+        ),
+        "accepted": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_market_symbols_accepted", []
+        ),
+        "rejected": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_market_symbols_rejected", []
+        ),
+        "xnys_session": session_cutoff.isoformat(),
+        "risk_session": risk_session_cutoff.isoformat(),
+        "data": data.sort_index().sort_index(axis=1).to_json(
+            orient="split", date_format="iso", double_precision=15
+        ),
+    }
+    snapshot_sha256 = hashlib.sha256(
+        json.dumps(snapshot_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()
+    data.attrs["trading_radar_market_snapshot_sha256"] = snapshot_sha256
+    data.attrs["trading_radar_market_snapshot_assembled_at_utc"] = snapshot_clock.isoformat()
+
     # A provider conflict is a hard rejection, not a missing-data retry signal.
     # Preserve the shared adapter's reason map so single-symbol Yahoo endpoints
-    # cannot silently bypass a previously detected max/5d conflict.
+    # cannot silently bypass a previously detected source-quality conflict.
     market_rejections = {}
     for item in (getattr(data, "attrs", {}) or {}).get(
         "trading_radar_market_symbols_rejected", []
@@ -1678,6 +1686,14 @@ def append_live_market_snapshot(
                        "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
     }
 
+    # When the shared canonical snapshot is supplied, do not issue any
+    # individual Yahoo retries: a missing exact-session observation stays
+    # unavailable instead of triggering a second endpoint/request path.
+    allow_individual_provider_retry = any(
+        callback is not None
+        for callback in (history_fetcher, recent_history_fetcher, adjusted_history_fetcher)
+    )
+
     _UNADJUSTED_CLOSE_SYMBOLS = {
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP"
     }
@@ -1728,15 +1744,18 @@ def append_live_market_snapshot(
             )
             return bool(conflicts)
 
-        # ^GSPC uses one canonical Yahoo max-history path. A legacy
-        # max/5d marker is not an independent-source conflict and must not
-        # suppress a fresh read from that same canonical path.
+        # A legacy cache marker from the former dual-endpoint comparison is
+        # not treated as fresh evidence. The production shared adapter no
+        # longer supplies any secondary history callbacks.
         if market_rejections.get(symbol) == "SOURCE_CONFLICT" and symbol != "^GSPC":
             print(
                 f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
                 "(SOURCE_CONFLICT; keine Einzelabruf-Umgehung)."
             )
             return None
+        if not allow_individual_provider_retry:
+            return None
+
         long_values = None
         if history_fetcher is not None:
             try:
@@ -2072,8 +2091,18 @@ def append_live_market_snapshot(
         if "Yahoo Finance auto_adjust=True Close" in source_values
         else "Yahoo Finance Adj Close"
     )
-    lines = ["", "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
-             f"- Datenstand UTC: {now}"]
+    lines = [
+        "",
+        "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
+        f"- Datenstand UTC: {now}",
+        (
+            f"- Marktdaten-Snapshot: Quelle=Yahoo Finance; "
+            f"Abruf-UTC={snapshot_clock.isoformat()}; "
+            f"XNYS-Stichtag={session_cutoff.isoformat()}; "
+            f"VIX/DXY-Stichtag={risk_session_cutoff.isoformat()}; "
+            f"SHA256={snapshot_sha256}"
+        ),
+    ]
     for symbol, label in (("^GSPC", "S&P 500"), ("^IXIC", "Nasdaq Composite"), ("^RUT", "Russell 2000")):
         close = latest(symbol, require_session=True)
         r1 = pct(symbol, 21, require_session=True)

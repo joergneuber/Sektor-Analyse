@@ -12,8 +12,9 @@ from typing import Callable
 def build_shared_market_snapshot_fetcher() -> Callable:
     """Return a fetcher compatible with ``append_live_market_snapshot``.
 
-    A symbol carrying a Yahoo max/5d source-conflict marker is omitted rather
-    than silently selected. Missing/invalid symbols remain missing and are
+    Every symbol is supplied by the single canonical Yahoo max-history
+    snapshot. No 5d, auto-adjusted, individual-history, or Alpaca fallback is
+    wired into the production Trading Radar. Missing/invalid symbols remain missing and are
     rejected by the downstream exact-session and coverage gates.
     """
     def fetcher(symbols):
@@ -59,46 +60,12 @@ def build_shared_market_snapshot_fetcher() -> Callable:
 
 
 def build_shared_market_snapshot_fetchers() -> dict[str, Callable]:
-    """Build all cache-backed Yahoo fetchers accepted by the Market-First API."""
-    def history_fetcher(symbol):
-        import market_cache
-        return market_cache.get_yf_market_histories([symbol]).get(symbol)
+    """Expose only the canonical shared Yahoo snapshot fetcher.
 
-    def recent_history_fetcher(symbol):
-        import market_cache
-        return market_cache.get_yf_recent_market_history(symbol)
+    The legacy Market-First API accepts several optional provider callbacks.
+    They are intentionally not supplied: doing so previously enabled separate
+    Yahoo 5d/auto-adjusted requests and an Alpaca adjusted-panel fallback,
+    creating multiple competing observations for the same report run.
+    """
+    return {"fetcher": build_shared_market_snapshot_fetcher()}
 
-    def adjusted_history_fetcher(symbol):
-        import market_cache
-        return market_cache.get_yf_adjusted_market_history(symbol)
-
-    return {
-        "fetcher": build_shared_market_snapshot_fetcher(),
-        "history_fetcher": history_fetcher,
-        "recent_history_fetcher": recent_history_fetcher,
-        "adjusted_history_fetcher": adjusted_history_fetcher,
-        "alpaca_history_fetcher": build_alpaca_adjusted_panel_fetcher(),
-    }
-
-
-def build_alpaca_adjusted_panel_fetcher() -> Callable:
-    """Return the existing optional, complete-panel Alpaca Adjustment.ALL fetcher."""
-    def fetcher(requested_symbols, start, end):
-        import os
-        from alpaca.data.enums import Adjustment
-        from alpaca.data.historical import StockHistoricalDataClient
-        from alpaca.data.requests import StockBarsRequest
-        from alpaca.data.timeframe import TimeFrame
-
-        api_key = os.getenv("ALPACA_KEY") or os.getenv("APCA_API_KEY_ID")
-        api_secret = os.getenv("ALPACA_SECRET") or os.getenv("APCA_API_SECRET_KEY")
-        if not api_key or not api_secret:
-            raise RuntimeError("Alpaca-Zugangsdaten fehlen")
-        client = StockHistoricalDataClient(api_key, api_secret)
-        request = StockBarsRequest(
-            symbol_or_symbols=list(requested_symbols), start=start, end=end,
-            timeframe=TimeFrame.Day, adjustment=Adjustment.ALL,
-        )
-        bars = client.get_stock_bars(request)
-        return getattr(bars, "df", None)
-    return fetcher

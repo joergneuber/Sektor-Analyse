@@ -140,7 +140,7 @@ def lade_geschlossene_historie_google() -> pd.DataFrame:
             "Historien-Import aus Tab 2 'Geschlossene Positionen' fehlgeschlagen."
         ) from exc
 
-from market_cache import get_yf_history, get_yf_history_from_yahoo, get_or_fetch_series
+from market_cache import get_yf_history, get_yf_history_from_yahoo, get_or_fetch_series, get_yf_market_histories
 from pi_cycle_bottom import get_pi_cycle_bottom_text, calculate_pi_cycle_bottom
 from bitcoin_50w_sma import get_bitcoin_50w_sma_text, calculate_bitcoin_50w_sma
 
@@ -1501,10 +1501,11 @@ def get_eurusd_wechselkurs():
     selbst ist die relevante Information). Reiner Kontext-Indikator, KEINE
     Setup-Quelle, KEINE Abwertungsgrundlage."""
     try:
-        hist = yf.Ticker("EURUSD=X").history(period="5d")
-        if not hist.empty:
-            from ohlcv_quality_gate import quality_checked_frame
-            hist = quality_checked_frame(hist, "EURUSD=X", window_sessions=5)
+        hist = get_yf_market_histories(["EURUSD=X"]).get("EURUSD=X")
+        if hist is None or hist.empty:
+            return "EUR/USD-Wechselkurs: Daten unvollständig"
+        from ohlcv_quality_gate import quality_checked_frame
+        hist = quality_checked_frame(hist, "EURUSD=X", window_sessions=5)
         if hist.empty:
             return "EUR/USD-Wechselkurs: Daten unvollständig"
         kurs = hist["Close"].iloc[-1]

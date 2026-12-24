@@ -29,7 +29,7 @@ from typing import Callable
 
 import pandas as pd
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 CACHE_TTL_MINUTES = float(os.environ.get("NMM_MARKET_CACHE_TTL_MINUTES", "20"))
 CACHE_FILE = Path(os.environ.get("NMM_MARKET_CACHE_FILE", "market_cache.json"))
 LOCK_FILE = CACHE_FILE.with_suffix(CACHE_FILE.suffix + ".lock")
@@ -314,24 +314,17 @@ def _get_yf_histories_raw(
     # die bestehende Fallback-Kette zu verlieren.
     cache_entries = _load_cache().get("entries", {})
     for ticker in unique:
-        if ticker.strip().upper() == "^GSPC":
-            result[ticker] = _get_yf_history_raw(
-                ticker, include_persistent_ohlcv=False
-            )
-            continue
-        # A known source conflict outranks both the persistent history and a
-        # possibly expired dataframe cache. It remains blocking until a fresh
-        # max/5d comparison explicitly clears the marker.
+        # Legacy conflict markers are retained as a safety check for manually
+        # injected/corrupt cache entries. Cache schema v2 invalidates all markers
+        # created by the former dual-endpoint comparison.
         cache_entry = cache_entries.get(f"yf:{ticker}", {})
         cached_conflicts = (
             cache_entry.get("market_data_conflicts", [])
             if isinstance(cache_entry, dict) else []
         )
         if isinstance(cached_conflicts, list) and cached_conflicts:
-            # Do not let a conflict marker become permanent merely because the
-            # batch path skips the ticker. Re-run the max/5d comparison; the
-            # raw loader keeps the marker blocking unless every recorded
-            # conflict date is explicitly re-observed and reconciled.
+            # Revalidate legacy conflict metadata only through the canonical
+            # max-only path; never query or compare a second Yahoo endpoint.
             try:
                 refreshed = (
                     _get_yf_history_raw(ticker, include_persistent_ohlcv=include_persistent_ohlcv)
@@ -377,11 +370,9 @@ def _get_yf_histories_raw(
             missing.append(ticker)
 
     # Freshness guard: Ein frischer Cache-Eintrag kann trotzdem einen zu alten
-    # letzten Schluss enthalten (z. B. Yahoo-Edge-Cache bei einzelnen EU-Tickern).
-    # Wenn der letzte Close mindestens vor dem letzten normalen BDay liegt, wird
-    # genau fuer diesen Ticker die bestehende max+5d-Refreshlogik verwendet.
-    # Damit bleibt die zentrale Cache-Architektur erhalten, waehrend veraltete
-    # Einzelreihen nicht stillschweigend als aktuell gelten.
+    # letzten Schluss enthalten. In diesem Fall wird ausschließlich derselbe
+    # kanonische max-Datenpfad erneut abgefragt; es gibt keinen Kurzfenster-
+    # Endpunkt und keine Zusammenführung konkurrierender Yahoo-Antworten.
     try:
         expected_last_completed = pd.Timestamp.today().normalize() - pd.offsets.BDay(1)
         lagging = []
@@ -396,8 +387,8 @@ def _get_yf_histories_raw(
                 lagging.append(ticker)
         for ticker in lagging:
             # Market analytics must not silently route through the optional
-            # OHLCV SQLite store or its quality gate. Use the same raw Yahoo
-            # max/5d conflict-checked loader in that mode.
+            # OHLCV SQLite store or its quality gate. Reuse the canonical Yahoo
+            # max-only loader in that mode.
             refreshed = (
                 get_yf_history(ticker)
                 if include_persistent_ohlcv
@@ -608,274 +599,44 @@ def _clear_yf_cache_conflict(ticker: str) -> bool:
 def _get_yf_history_raw(
     ticker: str, *, include_persistent_ohlcv: bool = True
 ) -> pd.DataFrame:
-    """Gemeinsame yfinance-Historie pro Ticker; immer period='max'.
+    """Return one canonical daily history without Yahoo max/5d reconciliation.
 
-    FALLBACK GEGEN VERALTETE 'max'-ANTWORTEN (NEU, Anlass: Auswertung vom
-    18.08.2026, in der period='max' fuer S&P 500, Nasdaq, Dow Jones, DAX,
-    EuroStoxx50, STOXX 600, Russell 2000 UND VIX gleichzeitig einen 4 Tage
-    alten Datenstand lieferte - also nicht nur ein Einzelfall bei einem
-    exotischen Ticker, sondern ein breiteres, bekanntes yfinance-Verhalten:
-    der 'max'-Endpunkt haengt manchmal an einem verzoegerten Yahoo-Edge-
-    Cache. Ein zusaetzlicher, kurzer period='5d'-Request trifft haeufig
-    einen anderen, frischeren Yahoo-Endpunkt. Vor dem Merge werden saemtliche
-    ueberlappenden Tages-Schlusskurse verglichen. Widersprueche sperren den
-    Ticker als Datenqualitaetskonflikt; nur konsistente neuere Zeilen werden
-    ergaenzt. Schlaegt der Kurzabruf fehl oder liefert er nichts Neueres,
-    bleibt die bisherige 'max'-Historie erhalten."""
+    The optional persistent OHLCV store remains the first local source for
+    scanner callers that explicitly allow it. Otherwise Yahoo ``period=max``
+    is fetched once and cached. A second Yahoo 5d endpoint is never compared,
+    merged, or used to overwrite the canonical observation.
+    """
     import yfinance as yf
 
-    # S&P 500 has one canonical Yahoo observation path. Do not compare
-    # Yahoo's max and 5d endpoints: they are two delivery paths of the same
-    # provider, not independent confirmation. Also bypass the optional
-    # persistent OHLCV store so stale/conflicted historical snapshots cannot
-    # override the canonical Yahoo series.
-    if str(ticker or "").strip().upper() == "^GSPC":
+    symbol = str(ticker or "").strip().upper()
+    persistent = (
+        _load_persistent_historical(symbol)
+        if include_persistent_ohlcv and symbol != "^GSPC" else pd.DataFrame()
+    )
+    if persistent is not None and not persistent.empty:
+        frame = persistent.copy()
+        print(f"INFO: YF-PERSISTENT-HIT {symbol} rows={len(frame)}")
+    else:
         frame = get_or_fetch_dataframe(
-            "yf:^GSPC",
-            lambda: yf.Ticker("^GSPC").history(
+            f"yf:{symbol}",
+            lambda: yf.Ticker(symbol).history(
                 period="max", interval="1d", auto_adjust=False, actions=False
             ),
         )
-        if frame is None or frame.empty or "Close" not in frame.columns:
-            return pd.DataFrame()
-        frame = _normalise_datetime_index(frame)
-        frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
-        frame = frame.dropna(subset=["Close"])
-        if frame.empty:
-            return pd.DataFrame()
-        _clear_yf_cache_conflict("^GSPC")
-        return frame
 
-    persistent = (
-        _load_persistent_historical(ticker)
-        if include_persistent_ohlcv else pd.DataFrame()
-    )
-    if persistent is not None and not persistent.empty:
-        # Die persistente DB ist der historische Primärstand; der bestehende
-        # 5d-Freshness-Fallback bleibt unverändert und darf nur neuere Zeilen
-        # ergänzen. Bei DB-Ausfall greift automatisch die bisherige Logik.
-        df_max = persistent.copy()
-        print(f"INFO: YF-PERSISTENT-HIT {ticker} rows={len(df_max)}")
-    else:
-        df_max = get_or_fetch_dataframe(
-            f"yf:{ticker}",
-            lambda: yf.Ticker(ticker).history(period="max"),
-        )
+    if frame is None or frame.empty or "Close" not in frame.columns:
+        return pd.DataFrame()
+    frame = _normalise_datetime_index(frame)
+    frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
+    frame = frame.dropna(subset=["Close"])
+    if frame.empty:
+        return pd.DataFrame()
 
-    try:
-        df_recent = get_or_fetch_dataframe(
-            f"yf:{ticker}:recent5d",
-            lambda: yf.Ticker(ticker).history(period="5d"),
-        )
-        # SQLite/persistente Historie und yfinance koennen unterschiedliche
-        # Zeitzonen-Konventionen liefern. Vor jedem Datumsvergleich und vor
-        # dem spaeteren concat() muessen beide Tagesindizes dieselbe Form haben.
-        df_max = _normalise_datetime_index(df_max)
-        df_recent = _normalise_datetime_index(df_recent)
-    except Exception as exc:
-        print(f"WARNUNG-MARKET-CACHE: Kurzabruf (5d) fuer {ticker} fehlgeschlagen "
-              f"({type(exc).__name__}: {exc}) - bleibe bei 'max'-Historie.")
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if existing_conflicts:
-            df_max = df_max.copy()
-            df_max.attrs["market_data_conflicts"] = existing_conflicts
-        return df_max
-
-    if df_recent is None or df_recent.empty:
-        print(f"DEBUG-YF-FALLBACK: {ticker} -> period='5d'-Kurzabruf lief, "
-              f"lieferte aber leere Daten - bleibe bei 'max'-Historie.")
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if existing_conflicts:
-            df_max = df_max.copy()
-            df_max.attrs["market_data_conflicts"] = existing_conflicts
-        return df_max
-    if df_max is None or df_max.empty:
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if existing_conflicts:
-            blocked = pd.DataFrame()
-            blocked.attrs["market_data_conflicts"] = existing_conflicts
-            return blocked
-        return df_recent
-
-    # Fuer den Frischevergleich zaehlt ausschliesslich der letzte gueltige
-    # Close-Wert. index.max() allein kann taeuschen, wenn Yahoo fuer neuere
-    # Datumszeilen zwar Index-Eintraege, aber nur NaN in Close liefert.
-    def _letzter_gueltiger_close_index(df):
-        if df is None or df.empty or "Close" not in df.columns:
-            return None
-        close = pd.to_numeric(df["Close"], errors="coerce").dropna()
-        if close.empty:
-            return None
-        return close.index.max()
-
-    # DIAGNOSE-ONLY: Vor jeder Return-Stelle die letzten 5 Zeilen beider
-    # Abrufe zeigen. Damit sehen wir auch die Faelle, in denen der Fallback
-    # wegen "nicht neuer" Daten vor dem bisherigen Diagnosepunkt zurueckkehrt.
-    def _debug_letzte_zeilen(label, df):
-        try:
-            if df is None or df.empty:
-                print(f"DEBUG-INDEX-RAW: {ticker} / {label} -> LEER")
-                return
-            if "Close" not in df.columns:
-                print(f"DEBUG-INDEX-RAW: {ticker} / {label} -> KEINE-CLOSE-SPALTE; "
-                      f"columns={list(df.columns)!r}")
-                return
-            _tmp = df.copy()
-            _tmp["Close"] = pd.to_numeric(_tmp["Close"], errors="coerce")
-            _tmp = _tmp.tail(5)
-            _parts = []
-            for _idx, _row in _tmp.iterrows():
-                _date = pd.Timestamp(_idx).strftime("%d.%m.%Y")
-                _parts.append(f"{_date} Close={_row['Close']!r}")
-            print(f"DEBUG-INDEX-RAW: {ticker} / {label} -> " + " | ".join(_parts))
-        except Exception as _dbg_exc:
-            print(f"DEBUG-INDEX-RAW: {ticker} / {label} -> Diagnosefehler: {_dbg_exc}")
-
-    _debug_letzte_zeilen("max", df_max)
-    _debug_letzte_zeilen("5d", df_recent)
-
-    # Vor dem Freshness-Merge muessen alle ueberlappenden Tages-Schlusskurse
-    # uebereinstimmen. Ein neueres Datum im 5d-Abruf ist kein Beleg dafuer,
-    # dass abweichende Werte fuer bereits vorhandene Handelstage korrekt sind.
-    max_close = pd.to_numeric(df_max.get("Close"), errors="coerce")
-    recent_close = pd.to_numeric(df_recent.get("Close"), errors="coerce")
-    if isinstance(max_close, pd.Series) and isinstance(recent_close, pd.Series):
-        max_close = max_close.dropna()
-        recent_close = recent_close.dropna()
-        max_close = max_close.groupby(level=0).last()
-        recent_close = recent_close.groupby(level=0).last()
-        overlap = pd.concat(
-            [max_close.rename("max_close"), recent_close.rename("recent_close")],
-            axis=1,
-            join="inner",
-        ).dropna()
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if overlap.empty:
-            if existing_conflicts:
-                df_max = df_max.copy()
-                df_max.attrs["market_data_conflicts"] = existing_conflicts
-                print(
-                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} bleibt gesperrt; "
-                    "keine ueberlappenden Tage zur erneuten Verifikation."
-                )
-                return df_max
-        else:
-            delta = (overlap["max_close"] - overlap["recent_close"]).abs()
-            tolerance = 1e-8 + 1e-8 * overlap["max_close"].abs()
-            mismatches = overlap.loc[delta > tolerance]
-            current_conflicts = [
-                {
-                    "date": pd.Timestamp(index).date().isoformat(),
-                    "max_close": float(row["max_close"]),
-                    "recent5d_close": float(row["recent_close"]),
-                }
-                for index, row in mismatches.iterrows()
-            ]
-            overlap_dates = {
-                pd.Timestamp(index).date().isoformat() for index in overlap.index
-            }
-            # A prior conflict is resolved only when that exact date appears
-            # again in both feeds and now agrees. Agreement on a different,
-            # newer overlapping day is not evidence about the old conflict.
-            unresolved_prior = [
-                item for item in existing_conflicts
-                if not isinstance(item, dict)
-                or not item.get("date")
-                or str(item.get("date")) not in overlap_dates
-            ]
-            conflicts_by_date = {
-                str(item.get("date")): item
-                for item in unresolved_prior if isinstance(item, dict) and item.get("date")
-            }
-            for item in current_conflicts:
-                conflicts_by_date[item["date"]] = item
-            unresolved_conflicts = list(conflicts_by_date.values())
-            unresolved_conflicts.extend(
-                item for item in unresolved_prior
-                if not isinstance(item, dict) or not item.get("date")
-            )
-            if unresolved_conflicts:
-                df_max = df_max.copy()
-                df_max.attrs["market_data_conflicts"] = unresolved_conflicts
-                _write_yf_dataframe_cache(
-                    ticker, df_max, market_data_conflicts=unresolved_conflicts
-                )
-                print(
-                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} "
-                    f"nicht vollstaendig aufgeloeste Quellenkonflikte: "
-                    f"{unresolved_conflicts}"
-                )
-                return df_max
-            if existing_conflicts and not _clear_yf_cache_conflict(ticker):
-                df_max = df_max.copy()
-                df_max.attrs["market_data_conflicts"] = existing_conflicts
-                print(
-                    f"WARNUNG-YF-CLOSE-CONFLICT: {ticker} bleibt gesperrt; "
-                    "Konfliktmarker konnte nicht sicher entfernt werden."
-                )
-                return df_max
-    else:
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if existing_conflicts:
-            df_max = df_max.copy()
-            df_max.attrs["market_data_conflicts"] = existing_conflicts
-            return df_max
-
-    max_letztes_datum = _letzter_gueltiger_close_index(df_max)
-    recent_letztes_datum = _letzter_gueltiger_close_index(df_recent)
-
-    if max_letztes_datum is None:
-        if recent_letztes_datum is None:
-            print(f"DEBUG-YF-FALLBACK: {ticker} -> weder 'max' noch '5d' "
-                  f"enthaelt einen gueltigen Close - gebe leeres Ergebnis zurueck.")
-            existing_conflicts = _cached_yf_conflicts(ticker)
-            if existing_conflicts:
-                blocked = pd.DataFrame()
-                blocked.attrs["market_data_conflicts"] = existing_conflicts
-                return blocked
-            return pd.DataFrame()
-        print(f"DEBUG-YF-FALLBACK: {ticker} -> 'max' hat keinen gueltigen Close; "
-              f"verwende '5d' bis {recent_letztes_datum.date()}.")
-        existing_conflicts = _cached_yf_conflicts(ticker)
-        if existing_conflicts:
-            blocked = pd.DataFrame()
-            blocked.attrs["market_data_conflicts"] = existing_conflicts
-            return blocked
-        _write_yf_dataframe_cache(ticker, df_recent)
-        return df_recent
-
-    if recent_letztes_datum is None or recent_letztes_datum <= max_letztes_datum:
-        recent_text = recent_letztes_datum.date() if recent_letztes_datum is not None else "n/a"
-        print(f"DEBUG-YF-FALLBACK: {ticker} -> letzter gueltiger Close: "
-              f"'max'={max_letztes_datum.date()}, '5d'={recent_text} - "
-              f"keine neueren Kursdaten, bleibe bei 'max'-Historie.")
-        return df_max
-
-    print(f"DEBUG-YF-FALLBACK: {ticker} -> letzter gueltiger Close: "
-          f"'max'={max_letztes_datum.date()}, '5d'={recent_letztes_datum.date()} - "
-          f"fuehre nur echte neuere Kursdaten zusammen.")
-
-    # Nur gueltige Close-Zeilen aus dem 5d-Abruf koennen die max-Historie
-    # ergaenzen/ueberschreiben. Leere NaN-Zeilen duerfen niemals einen
-    # vorhandenen gueltigen Kurs aus der langen Historie ersetzen.
-    recent_valid = df_recent.copy()
-    recent_valid["Close"] = pd.to_numeric(recent_valid["Close"], errors="coerce")
-    recent_valid = recent_valid.dropna(subset=["Close"])
-
-    if recent_valid.empty:
-        return df_max
-
-    kombiniert = pd.concat([df_max, recent_valid])
-    kombiniert = kombiniert[~kombiniert.index.duplicated(keep="last")]
-    kombiniert = kombiniert.sort_index()
-
-    # Der frischere, zusammengefuehrte Stand wird wieder unter dem gemeinsamen
-    # yf:<ticker>-Key gespeichert. Damit profitiert auch der nachfolgende
-    # Prozess (insbesondere makro_szenario.py) vom 5d-Frische-Fallback und
-    # verwendet nicht erneut den zuvor veralteten max-Stand.
-    _write_yf_dataframe_cache(ticker, kombiniert)
-    return kombiniert
-
+    # Legacy conflict markers described differences between two Yahoo
+    # delivery endpoints. They are invalid under the single-source contract.
+    frame.attrs.pop("market_data_conflicts", None)
+    _clear_yf_cache_conflict(symbol)
+    return frame
 
 
 def get_yf_history(
@@ -1021,12 +782,12 @@ def get_yf_market_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
     """Return shared Yahoo market histories without the OHLCV persistence/gate path.
 
     This is for market-index, volatility, yield and total-return ETF analytics.
-    It reuses the process-shared ``yf:<ticker>`` cache and the existing Yahoo
-    max/5d overlap-conflict check, but deliberately does not read the optional
+    It reuses the process-shared ``yf:<ticker>`` cache and one canonical Yahoo
+    ``period=max`` response per symbol; no max/5d comparison is performed.
+    It deliberately does not read the optional
     historical OHLCV SQLite database and does not invoke ``ohlcv_quality_gate``.
     Consumers must apply their own market-session, adjusted-close and source
-    provenance contracts. Conflicted symbols remain marked in ``DataFrame.attrs``
-    and must not be used as observations.
+    provenance contracts. Missing/invalid symbols remain missing.
     """
     result = _get_yf_histories_raw(tickers, include_persistent_ohlcv=False)
     for ticker, frame in result.items():
@@ -1043,38 +804,17 @@ def get_yf_market_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
     return result
 
 
-def get_yf_recent_market_history(ticker: str) -> pd.DataFrame:
-    """Return Yahoo's short raw daily history through the shared market cache."""
-    import yfinance as yf
-    symbol = str(ticker or "").strip().upper()
-    return get_or_fetch_dataframe(
-        f"yf:{symbol}:recent5d",
-        lambda: yf.Ticker(symbol).history(
-            period="5d", interval="1d", auto_adjust=False, actions=False
-        ),
-    )
-
-
-def get_yf_adjusted_market_history(ticker: str) -> pd.DataFrame:
-    """Return Yahoo's auto-adjusted daily history through a distinct shared key.
-
-    This is a market-data representation only. It does not read the OHLCV
-    SQLite store or apply the OHLCV quality gate. Callers must still validate
-    the expected market session and minimum history length.
-    """
-    import yfinance as yf
-    symbol = str(ticker or "").strip().upper()
-    return get_or_fetch_dataframe(
-        f"yf_adj:{symbol}",
-        lambda: yf.Ticker(symbol).history(
-            period="6mo", interval="1d", auto_adjust=True, actions=False
-        ),
-    )
-
-
 def get_yf_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Batch-Pendant zu get_yf_history mit identischer Quality-Prüfung."""
-    return _quality_checked_histories(_get_yf_histories_raw(tickers))
+    """Batch Yahoo histories for market analytics under the single-source contract.
+
+    Unlike the position/scanner ``get_yf_history`` path, this batch API does
+    not consult the persistent OHLCV store and never compares/merges Yahoo
+    ``max`` with ``5d``. It uses the same canonical Yahoo max-history path as
+    the Trading-Radar live snapshot, then applies the existing quality gate.
+    """
+    return _quality_checked_histories(
+        _get_yf_histories_raw(tickers, include_persistent_ohlcv=False)
+    )
 
 def clear_stale_cache() -> None:
     """Entfernt abgelaufene Eintraege; Fehler werden bewusst ignoriert."""
