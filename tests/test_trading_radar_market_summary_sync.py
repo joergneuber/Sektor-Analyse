@@ -1011,3 +1011,46 @@ DXY bei 105.00.
     assert "letzten Schlusskurs von 6984.58" not in updated
     assert "ISM Manufacturing PMI 55.4" in updated
     assert "Datenstichtag: 2026-12-22" in index_line
+
+
+def test_live_market_summary_rebuilds_breadth_with_same_run_xnys_provenance():
+    report = """1. Gesamtmarkt und Marktregime
+Indizes/Marktbreite: Alte Marktbreite 4/11; Datenstichtag: 2026-12-16.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [UNVERÄNDERT] Berichtsbasis geprüft.
+Stärkste Belege: ISM Manufacturing PMI 55.4.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Datenstand UTC: 2026-12-24T14:46:51+00:00
+- Gemeinsamer abgeschlossener Datenstichtag 2026-12-23 (XNYS)
+- Index S&P 500 (^GSPC): letzter Schluss 7413.02; 1M +2.10%; 3M +3.20%; Datenstichtag: 2026-12-23.
+- Volatilität VIX: 15.68 | Datenstichtag: 2026-12-23.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.37 | Datenstichtag: 2026-12-23.
+- Marktbreite Sektor-ETFs über eigenem SMA50: SMA50-Sektorbreite: 5/11 gültige ETFs über SMA50; Universum=11; Coverage=11/11; Quelle=Yahoo Finance Adj Close; SMA50: 5/11; 00 (XNYS)-Stichtag=2026-12-23; Status=COMPLETE; nicht abgedeckt=KEINE.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix (Adj Close; 1M=21, 3M=63):
+Gemeinsamer Datenstichtag: 2026-12-23T00:00:00+00:00 (XNYS)
+Indizes (absolute Adj-Close-Performance):
+- S&P 500 (^GSPC) 1M NICHT VERFÜGBAR (Datenlücke: YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR (Datenlücke: YF_SOURCE_CLOSE_CONFLICT); Datenstichtag: 2026-12-23; Quelle: Yahoo Finance (^GSPC); Status: DATA_QUALITY_CONFLICT
+Regionen (absolute Adj-Close-Performance):
+- USA (SPY) 1M +2.01%; 3M -3.96%; Datenstichtag: 2026-12-23; Quelle: Yahoo Finance Adj Close
+Sektoren (SPY-relative Verhältnis-RS):
+- Energie-ETF (XLE) 1M-RS +1.43%; 3M-RS +3.04% (Quelle: Yahoo Finance Adj Close; Datenstichtag: 2026-12-23)
+3. Thesen, Szenarien und Vorschau
+These.
+4. Technische Kandidaten und Trading
+Kandidaten.
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+    updated, findings = _NS["_trading_radar_five_part_live_market_summary_synchronisieren"](report)
+    line = next(item for item in updated.splitlines() if item.startswith("Indizes/Marktbreite:"))
+    assert findings == []
+    assert "Marktbreite SMA50 5/11 (45.5%" in line
+    assert "Universum=11" in line
+    assert "Coverage=11/11" in line
+    assert "Quelle=Yahoo Finance Adj Close" in line
+    assert "Status=COMPLETE" in line
+    assert "Datenstichtag: 2026-12-23" in line
+    assert "4/11" not in line

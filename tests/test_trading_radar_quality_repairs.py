@@ -2,6 +2,9 @@ from trading_radar_quality_repairs import (
     reconcile_stale_tips_claims,
     remove_executive_duplicate_fragments,
     suppress_market_index_quality_conflicts,
+    synchronize_authoritative_tips_claims,
+    normalize_market_breadth_stichtag_claims,
+    deduplicate_finality_findings,
 )
 
 MACRO = """Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
@@ -91,8 +94,10 @@ Indizes (absolute Adj-Close-Performance):
     assert "Russell 2000 (^RUT): NICHT VERFÜGBAR" in result
     assert "letzter Schluss 25017.28" not in result
     assert "letzter Schluss 2695.66" not in result
-    assert "- Nasdaq (^IXIC) 1M" not in result
-    assert "- Russell 2000 (Russell 2000 Index (^RUT)) 1M" not in result
+    assert "- Nasdaq Composite (^IXIC) 1M NICHT VERFÜGBAR (Datenlücke: YF_SOURCE_CLOSE_CONFLICT" in result
+    assert "- Russell 2000 (^RUT) 1M NICHT VERFÜGBAR (Datenlücke: YF_SOURCE_CLOSE_CONFLICT" in result
+    assert "3M NICHT VERFÜGBAR" in result
+    assert "Indizes (absolute Adj-Close-Performance):" in result
     assert "25017.28 (1M" not in result
     assert "2695.66 (1M" not in result
     assert suppress_market_index_quality_conflicts(result, MACRO) == (result, [])
@@ -149,3 +154,47 @@ Indizes und Marktbreite: Nasdaq Composite Index (^IXIC) bei 25017.28 (Quelle: Ya
 """
     macro = "Nasdaq Composite: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^IXIC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=2026-12-21"
     assert suppress_market_index_quality_conflicts(report, macro) == (report, [])
+
+
+def test_authoritative_tips_sync_updates_current_shorthand_and_inline_dfii10_date():
+    macro = (
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations"
+    )
+    report = """Marktregime-Datenstichtag: 2026-12-23
+Hauptthese: restriktive Realzinsen (2.81%) prägen das Marktumfeld.
+Stützende Evidenz: Realzins 2.81% (FRED: DFII10, 2026-12-16).
+Weitere Zins- und Renditeindikatoren: Die 10Y TIPS Realrendite liegt bei 2.81%.
+Historischer Vergleich: Realzins 2.80%.
+"""
+    repaired, findings = synchronize_authoritative_tips_claims(report, macro)
+    assert findings == []
+    assert "Realzinsen (2.86 %) (Quelle: FRED DFII10, Datenstand: 2026-12-22)" in repaired
+    assert "Realzins 2.86 % (FRED: DFII10, Datenstand: 2026-12-22)" in repaired
+    assert "10Y TIPS Realrendite liegt bei 2.86 %" in repaired
+    assert "Historischer Vergleich: Realzins 2.80%." in repaired
+
+
+def test_breadth_malformed_xnys_labels_are_normalized_without_changing_values():
+    raw = (
+        "5S aktuell 5 von 11 am 00 (XNYS)-Stichtag=2026-12-23; "
+        "Referenz 2 von 11 am 00 (XNYS)-Referenzstichtag=2026-12-16."
+    )
+    fixed = normalize_market_breadth_stichtag_claims(raw)
+    assert "am XNYS-Stichtag 2026-12-23" in fixed
+    assert "am XNYS-Referenzstichtag 2026-12-16" in fixed
+    assert "5 von 11" in fixed and "2 von 11" in fixed
+    assert normalize_market_breadth_stichtag_claims(fixed) == fixed
+
+
+def test_finality_finding_dedup_groups_hyphenated_sp500_root_and_keeps_all_paths():
+    findings = [
+        "Finaler Fünf-Abschnitt-Vertrag: Live-Markt-Konsistenz: S&P-500-Schlussstand fehlt.",
+        "Letzte gespeicherte Vertragsprüfung: Live-Markt-Konsistenz: S&P-500-Schlussstand fehlt.",
+        "Finales Fünfteil-Gate: Live-Markt-Konsistenz: S&P-500-Schlussstand fehlt.",
+    ]
+    grouped = deduplicate_finality_findings(findings)
+    assert len(grouped) == 1
+    assert "ROOT=SP500_SNAPSHOT/S&P500/UNDATED" in grouped[0]
+    assert "Fundstellen (3)" in grouped[0]
+    assert all(item in grouped[0] for item in findings)
