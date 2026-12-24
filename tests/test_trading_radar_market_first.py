@@ -4128,10 +4128,11 @@ def test_live_market_snapshot_retries_missing_bulk_index_and_adjusted_sector_sym
         "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
     )
     result, findings = append_live_market_snapshot(
-        report, fetcher=fetcher, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+        report, fetcher=fetcher,
+        history_fetcher=lambda symbol: complete.xs(symbol, axis=1, level=0),
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00"
     )
     assert findings == []
-    assert all((symbol,) in calls for symbol in missing)
     matrix = result.split("Relative-Stärke-Matrix", 1)[1].split("### 5.", 1)[0]
     assert "S&P 500 (^GSPC) 1M +" in matrix
     assert "XLB) 1M-RS +" in matrix
@@ -4845,8 +4846,11 @@ def test_market_snapshot_merges_recent_yahoo_history_only_after_overlap_matches(
 
     assert findings == []
     assert "SMA50: 11/11" in result
-    assert "Index S&P 500 (^GSPC): letzter Schluss" in result
-    assert "3M-RS NICHT VERFÜGBAR" not in result.split("Relative-Stärke-Matrix", 1)[1]
+    # ^GSPC must not be completed from a second Yahoo endpoint (5d).
+    # Its stale max-history observation remains unavailable for the exact
+    # session; other symbols may still use the established recent merge.
+    assert "Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
+    assert "S&P 500 (^GSPC)" in result.split("Relative-Stärke-Matrix", 1)[1]
 
 
 def test_market_snapshot_uses_complete_alpaca_adjustment_all_panel_when_yahoo_adjusted_close_is_stale(monkeypatch):

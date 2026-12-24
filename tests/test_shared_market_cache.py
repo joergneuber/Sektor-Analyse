@@ -525,3 +525,42 @@ def test_new_conflict_does_not_discard_an_older_unverified_conflict(tmp_path, mo
     conflicts = raw.attrs["market_data_conflicts"]
     assert {item["date"] for item in conflicts} == {"2026-12-07", "2026-12-08"}
     assert mc._cached_yf_conflicts("SI=F") == conflicts
+
+
+def test_sp500_uses_one_canonical_yahoo_max_request(monkeypatch):
+    import sys
+    import types
+    import pandas as pd
+    import market_cache as mc
+
+    calls = []
+    idx = pd.date_range("2026-12-21", periods=3, freq="B")
+    frame = pd.DataFrame(
+        {"Open": [1.0, 2.0, 3.0], "High": [1.1, 2.1, 3.1],
+         "Low": [0.9, 1.9, 2.9], "Close": [1.0, 2.0, 3.0],
+         "Volume": [10, 20, 30]}, index=idx
+    )
+
+    class FakeTicker:
+        def __init__(self, symbol):
+            assert symbol == "^GSPC"
+
+        def history(self, **kwargs):
+            calls.append(kwargs)
+            return frame.copy()
+
+    monkeypatch.setitem(
+        sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker)
+    )
+    monkeypatch.setattr(mc, "_load_persistent_historical",
+                        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("persistent DB used")))
+    monkeypatch.setattr(mc, "get_or_fetch_dataframe",
+                        lambda _key, fetcher: fetcher())
+    monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
+
+    result = mc._get_yf_history_raw("^GSPC")
+    assert not result.empty
+    assert len(calls) == 1
+    assert calls[0]["period"] == "max"
+    assert calls[0]["interval"] == "1d"
+    assert calls[0]["auto_adjust"] is False
