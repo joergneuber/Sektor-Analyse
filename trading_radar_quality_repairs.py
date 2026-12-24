@@ -16,8 +16,10 @@ _TIPS_CLAIM_RE = _re.compile(
     r"10Y[- ]TIPS[- ]Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
     r"TIPS[- ]Realrendite\s*10Y))"
     r"(?P<annotation>(?:\s*\([^)]*(?:FRED\s*:\s*DFII10|10Y\s*TIPS)[^)]*\))*)"
-    r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
+    r"(?P<connector>\s*(?:(?:liegt|steht|notiert|beträgt|betraegt)\s+)?(?:bei|von|:|=)\s*|\s*)"
+    r"(?P<open>\(?\s*)"
     r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+    r"(?P<close>\s*\)?)"
 )
 
 
@@ -362,7 +364,7 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         name_alternatives = {
             "^IXIC": r"Nasdaq\s+Composite(?:\s+Index)?",
             "^RUT": r"Russell\s+2000(?:\s+Index)?",
-            "^GSPC": r"S&P\s*500(?:\s+Index)?",
+            "^GSPC": r"S&P[-\s]*500(?:\s+Index)?",
             "^GDAXI": r"DAX(?:\s+Index)?",
             "^STOXX50E": r"EuroStoxx\s+50(?:\s+Index)?",
         }
@@ -390,9 +392,65 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         # Numeric absolute-performance row in the relative-strength matrix.
         matrix_pattern = (
             rf"(?im)^[ \t]*-[ \t]*[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
-            rf"[^\r\n]*\b1M\s+[+-]?\d+(?:[.,]\d+)?%[^\r\n]*(?:\r?\n|$)"
+            rf"[^\r\n]*(?:\r?\n|$)"
         )
-        text = _re.sub(matrix_pattern, "", text)
+        matrix_heading_match = _re.search(
+            r"(?im)^\s*Relative-Stärke-Matrix\b[^\r\n]*(?:\r?\n|$)",
+            text,
+        )
+        matrix_end_match = (
+            _re.search(
+                r"(?im)^\s*(?:3\s*[.)·]\s*Thesen, Szenarien und Vorschau|"
+                r"3\s*[.)·]\s*Thesen-Update)\b",
+                text[matrix_heading_match.end():],
+            )
+            if matrix_heading_match else None
+        )
+        matrix_end = (
+            matrix_heading_match.end() + matrix_end_match.start()
+            if matrix_heading_match and matrix_end_match else len(text)
+        )
+        matrix_text = (
+            text[matrix_heading_match.start():matrix_end]
+            if matrix_heading_match else ""
+        )
+        matrix_matches = list(_re.finditer(matrix_pattern, matrix_text))
+        gap_row = (
+            f"- {label} ({ticker}) 1M NICHT VERFÜGBAR "
+            f"(Datenlücke: {item['reason']}; Konfliktdaten: {item['dates']}); "
+            f"3M NICHT VERFÜGBAR "
+            f"(Datenlücke: {item['reason']}; Konfliktdaten: {item['dates']}); "
+            f"Datenstichtag: {report_market_date.isoformat()}; "
+            f"Quelle: Yahoo Finance ({ticker}); Status: DATA_QUALITY_CONFLICT; "
+            f"Grund: {item['reason']}."
+        )
+        if matrix_heading_match:
+            if matrix_matches:
+                first = matrix_matches[0]
+                matrix_text = (
+                    matrix_text[:first.start()] + gap_row
+                    + ("\n" if first.group(0).endswith("\n") else "")
+                    + matrix_text[first.end():]
+                )
+                remaining = list(_re.finditer(matrix_pattern, matrix_text))
+                for duplicate in reversed(remaining[1:]):
+                    matrix_text = matrix_text[:duplicate.start()] + matrix_text[duplicate.end():]
+            else:
+                index_heading = _re.search(
+                    r"(?im)^\s*Indizes\s*\(absolute Adj-Close-Performance\)\s*:?\s*(?:\r?\n|$)",
+                    matrix_text,
+                )
+                if index_heading:
+                    matrix_text = (
+                        matrix_text[:index_heading.end()] + gap_row + "\n"
+                        + matrix_text[index_heading.end():]
+                    )
+                else:
+                    findings.append(
+                        f"{label} ({ticker}): explizite Index-Datenlücke konnte im Matrixblock nicht verankert werden."
+                    )
+        if matrix_heading_match:
+            text = text[:matrix_heading_match.start()] + matrix_text + text[matrix_end:]
 
         # Delta rows must not publish a numeric Nachher value for a blocked ticker.
         lines = []
@@ -663,12 +721,12 @@ def synchronize_authoritative_sector_rs_claims(report_text: str) -> str:
 
 
 def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> tuple[str, list[str]]:
-    """Bind every current 10Y-TIPS/DFII10 claim to the authoritative REAL FRED value.
+    """Bind current TIPS/DFII10 claims and delta Nachher values to REAL FRED.
 
-    Explicit historical/predecessor statements are preserved. Current claims are
-    corrected even if the old report omitted a local source/date line; provenance
-    is added directly beside the value. Missing/invalid macro provenance or an
-    incompatible report cutoff fails closed.
+    Explicit historical observations and Vorher values remain unchanged. Current
+    claims before a Vorher marker are updated independently, including shorthand
+    executive prose that omits the series name but refers to the report's single
+    authoritative 10Y-TIPS/DFII10 observation.
     """
     if not isinstance(report_text, str) or not report_text:
         return report_text, []
@@ -694,12 +752,25 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
 
     updated = []
     for line in report_text.splitlines(keepends=True):
-        if _re.search(r"(?i)\bhistorisch(?:e[nrsm]?)?\b|\bVorher\s*:", line):
+        if _re.search(r"(?i)\bhistorisch(?:e[nrsm]?)?\b", line):
             updated.append(line)
             continue
-        if not _TIPS_CLAIM_RE.search(line) or not _re.search(r"(?i)\b(?:TIPS|DFII10)\b", line):
+
+        # A delta line has two values with different semantics. Only the
+        # current claim and Nachher value move; the predecessor Vorher stays.
+        predecessor = _re.search(r"(?i)\bVorher\s*:", line)
+        current_part = line[:predecessor.start()] if predecessor else line
+        delta_part = line[predecessor.start():] if predecessor else ""
+        if not _TIPS_CLAIM_RE.search(current_part):
             updated.append(line)
             continue
+        if (
+            not _re.search(r"(?i)\b(?:TIPS|DFII10)\b", current_part)
+            and _re.search(r"(?i)\b(?:2Y|5Y|7Y|20Y|30Y)\b", current_part)
+        ):
+            updated.append(line)
+            continue
+
         line_changed = False
 
         def replace_claim(match):
@@ -707,14 +778,13 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
             line_changed = True
             return (
                 match.group("label") + match.group("annotation")
-                + match.group("connector") + f"{new_value:.2f} %"
+                + match.group("connector") + match.group("open")
+                + f"{new_value:.2f} %" + match.group("close")
             )
 
-        new_line = _TIPS_CLAIM_RE.sub(replace_claim, line)
+        new_line = _TIPS_CLAIM_RE.sub(replace_claim, current_part)
         if line_changed:
-            # Update only explicit TIPS observation metadata. If the same line
-            # also carries sector RS, the later RS synchronizer binds its own
-            # Datenstichtag back to the canonical sector matrix.
+            # Update explicit observation metadata, never a sector-RS date.
             new_line = _re.sub(
                 r"(?i)(Datenstand\s*[:=]\s*)\d{4}-\d{2}-\d{2}",
                 lambda m: m.group(1) + new_date.isoformat(),
@@ -726,29 +796,45 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
                     lambda m: m.group(1) + new_date.isoformat(),
                     new_line,
                 )
+                has_tips_date = bool(_re.search(
+                    r"(?i)\bDatenstand\s*[:=]\s*" + _re.escape(new_date.isoformat()),
+                    new_line,
+                ))
+                if not has_tips_date:
+                    new_line = _re.sub(
+                        r"(?i)((?:Quelle\s*:\s*)?FRED\s*:?\s*DFII10)"
+                        r"(?:\s*,\s*(?:Datenstand\s*:\s*)?20\d{2}-\d{2}-\d{2})?",
+                        lambda m: m.group(1) + ", Datenstand: " + new_date.isoformat(),
+                        new_line,
+                        count=1,
+                    )
+
             has_fred_source = bool(_re.search(
-                r"(?i)\bQuelle\s*:\s*FRED\s*:?\s*DFII10\b",
+                r"(?i)(?:Quelle\s*:\s*)?FRED\s*:?\s*DFII10\b",
                 new_line,
             ))
-            has_tips_date = bool(_re.search(
-                r"(?i)\bDatenstand\s*[:=]\s*" + _re.escape(new_date.isoformat()),
-                new_line,
-            ))
-            if has_fred_source and not has_tips_date:
-                new_line = _re.sub(
-                    r"(?i)(Quelle\s*:\s*FRED\s*:?\s*DFII10\b)",
-                    lambda m: m.group(1) + f", Datenstand: {new_date.isoformat()}",
-                    new_line,
+            if not has_fred_source:
+                provenance = f" (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})"
+                claim_match = _TIPS_CLAIM_RE.search(new_line)
+                if claim_match and claim_match.group("close").strip():
+                    insert_at = claim_match.end()
+                    new_line = new_line[:insert_at] + provenance + new_line[insert_at:]
+                else:
+                    new_line = _re.sub(
+                        rf"({new_value:.2f}\s*%)",
+                        rf"\1{provenance}",
+                        new_line,
+                        count=1,
+                    )
+
+            if predecessor:
+                delta_part = _re.sub(
+                    r"(?i)(Nachher\s*:\s*)[+-]?\d+(?:[.,]\d+)?\s*%",
+                    lambda m: m.group(1) + f"{new_value:.2f} %",
+                    delta_part,
                     count=1,
                 )
-            elif not has_fred_source:
-                new_line = _re.sub(
-                    rf"({new_value:.2f}\s*%)",
-                    rf"\1 (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})",
-                    new_line,
-                    count=1,
-                )
-        updated.append(new_line)
+        updated.append(new_line + delta_part)
     return "".join(updated), []
 
 
@@ -761,8 +847,10 @@ def deduplicate_finality_findings(findings) -> list[str]:
             continue
         normalized = _re.sub(
             r"(?i)^(?:finales?\s+report-gate|finales?\s+fünfteil-gate|"
+            r"finaler?\s+fünf[- ]abschnitt[- ]vertrag|"
+            r"letzte\s+gespeicherte\s+vertragsprüfung|"
             r"finale\s+tips-provenienz|market-first|berichtskonsistenz|"
-            r"finale\s+berichtskonsistenz|read-back[^:]*|vorbericht-gate)\s*:\s*",
+            r"finale\s+berichtskonsistenz|live[- ]markt[- ]konsistenz|read-back[^:]*|vorbericht-gate)\s*:\s*",
             "",
             original,
         )
@@ -774,7 +862,7 @@ def deduplicate_finality_findings(findings) -> list[str]:
             code = "M04_INDEX_MATRIX"
         elif _re.search(r"(?i)M-11-SEKTOR-RS|Sektor-RS|Relative-Stärke", normalized):
             code = "SECTOR_RS"
-        elif _re.search(r"(?i)S&P\s*500|\^GSPC", normalized):
+        elif _re.search(r"(?i)S&P[-\s]*500|\^GSPC", normalized):
             code = "SP500_SNAPSHOT"
         elif _re.search(r"(?i)Marktbreite|SMA50", normalized):
             code = "MARKET_BREADTH"
@@ -782,10 +870,12 @@ def deduplicate_finality_findings(findings) -> list[str]:
             code_match = _re.search(r"(?i)\b(M-\d{2}(?:-[A-Z]+)?|[A-Z][A-Z0-9_]+(?:_[A-Z0-9]+)*)\b", normalized)
             code = code_match.group(1).upper() if code_match else _re.sub(r"[^a-z0-9]+", "_", normalized.casefold()).strip("_")[:48]
         entity_match = _re.search(
-            r"(?i)(\^GSPC|\^IXIC|\^RUT|DX-Y\.NYB|DFII10|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|S&P\s*500|DXY|MARKTBREITE)",
+            r"(?i)(\^GSPC|\^IXIC|\^RUT|DX-Y\.NYB|DFII10|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|S&P[-\s]*500|DXY|MARKTBREITE)",
             normalized,
         )
         entity = _re.sub(r"\s+", "", entity_match.group(1).upper()) if entity_match else "GLOBAL"
+        if entity.startswith("S&P"):
+            entity = "S&P500"
         date_match = _re.search(
             r"\b(?P<iso>20\d{2}-\d{2}-\d{2})\b|"
             r"\b(?P<local>\d{2}\.\d{2}\.20\d{2})\b",
@@ -816,6 +906,23 @@ def deduplicate_finality_findings(findings) -> list[str]:
             )
         result.append(root)
     return result
+
+
+def normalize_market_breadth_stichtag_claims(report_text: str) -> str:
+    """Repair only malformed XNYS current/reference date labels."""
+    if not isinstance(report_text, str) or not report_text:
+        return report_text
+    report_text = _re.sub(
+        r"(?i)\b00\s*\(XNYS\)-Stichtag\s*=?\s*",
+        "XNYS-Stichtag ",
+        report_text,
+    )
+    report_text = _re.sub(
+        r"(?i)\b00\s*\(XNYS\)-Referenzstichtag\s*=?\s*",
+        "XNYS-Referenzstichtag ",
+        report_text,
+    )
+    return report_text
 
 
 def build_dxy_validator_input_audit(text: str) -> dict[str, object]:

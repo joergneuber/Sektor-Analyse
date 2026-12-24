@@ -98,6 +98,7 @@ from trading_radar_quality_repairs import (
     suppress_market_index_quality_conflicts,
     synchronize_authoritative_tips_claims,
     synchronize_authoritative_sector_rs_claims,
+    normalize_market_breadth_stichtag_claims,
     deduplicate_finality_findings,
     build_dxy_validator_input_audit,
 )
@@ -22458,6 +22459,10 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             breadth_date_match = re.search(
                 r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
                 snapshot,
+            ) or re.search(
+                r"(?im)^\s*-\s*Marktbreite[^\r\n]*?"
+                r"(?:00\s*\(XNYS\)-Stichtag|XNYS-Stichtag)\s*=?\s*(20\d{2}-\d{2}-\d{2})",
+                snapshot,
             )
             snapshot_breadth_date = breadth_date_match.group(1) if breadth_date_match else None
         else:
@@ -22951,15 +22956,36 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 f"(1M {metric['one']:+.2f}%, 3M {metric['three']:+.2f}%; "
                 f"Datenstichtag: {regime_date or 'NICHT VERFÜGBAR'})"
             )
-    if index_parts:
+    if index_parts or snapshot_breadth is not None:
         if snapshot_breadth is not None:
             breadth_num, breadth_den = snapshot_breadth
             breadth_pct_text = (
                 Decimal(breadth_num) * Decimal(100) / Decimal(breadth_den)
             ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            breadth_row = next(
+                (line for line in snapshot.splitlines()
+                 if re.search(r"(?i)^\s*-\s*Marktbreite Sektor-ETFs", line)),
+                "",
+            )
+            universe_match = re.search(r"(?i)Universum\s*=\s*(\d+)", breadth_row)
+            coverage_match = re.search(r"(?i)Coverage\s*=\s*(\d+\s*/\s*\d+)", breadth_row)
+            source_match = re.search(r"(?i)Quelle\s*=\s*([^;]+)", breadth_row)
+            status_match = re.search(r"(?i)Status\s*=\s*([A-Z_]+)", breadth_row)
+            if any((universe_match, coverage_match, source_match, status_match)):
+                breadth_meta = (
+                    f"Universum={universe_match.group(1) if universe_match else 'NICHT VERFÜGBAR'}; "
+                    f"Coverage={coverage_match.group(1).replace(' ', '') if coverage_match else 'NICHT VERFÜGBAR'}; "
+                    f"Quelle={source_match.group(1).strip() if source_match else 'NICHT VERFÜGBAR'}; "
+                    f"Status={status_match.group(1) if status_match else 'NICHT VERFÜGBAR'}"
+                )
+                breadth_details = f"{breadth_pct_text:.1f}%; {breadth_meta}"
+            else:
+                # Legacy snapshot compatibility: do not fabricate provenance
+                # fields that the source snapshot did not provide.
+                breadth_details = f"{breadth_pct_text:.1f}%"
             index_parts.append(
-                f"Marktbreite SMA50 {breadth_num}/{breadth_den} ({breadth_pct_text:.1f}%; "
-                f"Datenstichtag: {regime_date or 'NICHT VERFÜGBAR'})"
+                f"Marktbreite SMA50 {breadth_num}/{breadth_den} ({breadth_details}; "
+                f"Datenstichtag: {snapshot_breadth_date or 'NICHT VERFÜGBAR'})"
             )
         canonical_fields.append(("Indizes/Marktbreite", "Indizes/Marktbreite: " + "; ".join(index_parts)))
 
@@ -28664,6 +28690,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                 for item in authoritative_tips_findings
             )
             text = synchronize_authoritative_sector_rs_claims(text)
+            text = normalize_market_breadth_stichtag_claims(text)
             # Run the thesis-field promotion only after the canonical structured
             # payload is guaranteed to exist, and before strict validation or
             # register persistence consumes the readable report.
