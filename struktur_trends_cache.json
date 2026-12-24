@@ -1,7 +1,7 @@
 {
   "cache_version": "1.4",
   "cache_created_at": null,
-  "cache_updated_at": "2026-12-24T04:47:45+00:00",
+  "cache_updated_at": "2026-12-24T14:23:50+00:00",
   "OECD_STAN": {
     "value_added": {
       "source": "OECD",
@@ -11,8 +11,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:47+00:00",
-      "last_successful_update": "2026-12-24T04:46:47+00:00",
+      "retrieved_at": "2026-12-24T14:22:56+00:00",
+      "last_successful_update": "2026-12-24T14:22:56+00:00",
       "data": {
         "FRA|C20_21": {
           "reference_area": "FRA",
@@ -18796,8 +18796,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:47+00:00",
-      "last_successful_update": "2026-12-24T04:46:47+00:00",
+      "retrieved_at": "2026-12-24T14:22:56+00:00",
+      "last_successful_update": "2026-12-24T14:22:56+00:00",
       "data": {
         "FRA|C20_21": {
           "reference_area": "FRA",
@@ -36020,8 +36020,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "data": {
         "FRA|C20_21": {
           "reference_area": "FRA",
@@ -65850,8 +65850,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "series_count": 10,
       "observation_count": 498,
       "data": {
@@ -71406,8 +71406,8 @@
       "status": "REAL",
       "unit": null,
       "data_period": "2024",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "series_count": 10,
       "observation_count": 235,
       "data": {
@@ -74072,8 +74072,8 @@
       "status": "REAL",
       "unit": "USD billion",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "data": {
         "2025": {
           "value": 581.7,
@@ -74095,8 +74095,8 @@
       "status": "REAL",
       "unit": "percent of surveyed organizations",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "data": {
         "2025": {
           "value": 88.0,
@@ -74118,8 +74118,8 @@
       "status": "REAL",
       "unit": "million H100-equivalents",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:46:48+00:00",
-      "last_successful_update": "2026-12-24T04:46:48+00:00",
+      "retrieved_at": "2026-12-24T14:22:57+00:00",
+      "last_successful_update": "2026-12-24T14:22:57+00:00",
       "data": {
         "2025": {
           "value": 17.1,
@@ -74143,8 +74143,8 @@
       "status": "REAL",
       "unit": "GWH",
       "data_period": "2026-10",
-      "retrieved_at": "2026-12-24T04:46:50+00:00",
-      "last_successful_update": "2026-12-24T04:46:50+00:00",
+      "retrieved_at": "2026-12-24T14:22:58+00:00",
+      "last_successful_update": "2026-12-24T14:22:58+00:00",
       "data": {
         "DE": {
           "reference_area": "DE",
@@ -76913,8 +76913,8 @@
       "status": "REAL",
       "unit": "GWH",
       "data_period": "2026-10",
-      "retrieved_at": "2026-12-24T04:46:56+00:00",
-      "last_successful_update": "2026-12-24T04:46:56+00:00",
+      "retrieved_at": "2026-12-24T14:23:02+00:00",
+      "last_successful_update": "2026-12-24T14:23:02+00:00",
       "data": {
         "DE": {
           "reference_area": "DE",
@@ -95141,8 +95141,8 @@
       "status": "REAL",
       "unit": "constant 2024 USD",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:47:45+00:00",
-      "last_successful_update": "2026-12-24T04:47:45+00:00",
+      "retrieved_at": "2026-12-24T14:23:50+00:00",
+      "last_successful_update": "2026-12-24T14:23:50+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
@@ -129742,8 +129742,8 @@
       "status": "REAL",
       "unit": "% GDP",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:47:45+00:00",
-      "last_successful_update": "2026-12-24T04:47:45+00:00",
+      "retrieved_at": "2026-12-24T14:23:50+00:00",
+      "last_successful_update": "2026-12-24T14:23:50+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
@@ -164762,8 +164762,8 @@
       "status": "REAL",
       "unit": "% government expenditure",
       "data_period": "2025",
-      "retrieved_at": "2026-12-24T04:47:45+00:00",
-      "last_successful_update": "2026-12-24T04:47:45+00:00",
+      "retrieved_at": "2026-12-24T14:23:50+00:00",
+      "last_successful_update": "2026-12-24T14:23:50+00:00",
       "data": {
         "Algeria": {
           "reference_area": "Algeria",
