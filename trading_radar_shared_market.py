@@ -62,10 +62,9 @@ def build_shared_market_snapshot_fetcher() -> Callable:
 def build_shared_market_snapshot_fetchers() -> dict[str, Callable]:
     """Expose only the canonical shared Yahoo snapshot fetcher.
 
-    The legacy Market-First API accepts several optional provider callbacks.
-    They are intentionally not supplied: doing so previously enabled separate
-    Yahoo 5d/auto-adjusted requests and an Alpaca adjusted-panel fallback,
-    creating multiple competing observations for the same report run.
+    Market-First exposes only this one fetcher. Separate Yahoo chart windows,
+    auto-adjusted requests and Alpaca adjusted-panel fallbacks are not part of
+    the production snapshot contract.
     """
     return {"fetcher": build_shared_market_snapshot_fetcher()}
 

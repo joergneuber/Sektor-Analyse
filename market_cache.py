@@ -491,8 +491,8 @@ def _write_yf_dataframe_cache(
 ) -> None:
     """Schreibt eine vollstaendige Ticker-Historie atomar in den Shared-Cache.
 
-    Erkannte Konflikte zwischen Provider-Abrufen werden als Cache-Metadaten
-    mitgefuehrt, damit nachfolgende Prozesse denselben Ticker ebenfalls sperren.
+    Das optionale Konfliktfeld wird nur zur Rueckwaertskompatibilitaet mit
+    alten Cache-Eintraegen akzeptiert; neue Single-Source-Abrufe erzeugen es nicht.
     """
     if df is None or df.empty:
         return
@@ -544,8 +544,8 @@ def _normalise_datetime_index(df: pd.DataFrame) -> pd.DataFrame:
     waehrend yfinance je nach Endpoint/Version timezone-aware Indizes liefern
     kann. Fuer Tagesdaten ist die lokale Kalenderdatum-Information relevant;
     deshalb wird die Zeitzone entfernt, ohne den Zeitpunkt nach UTC zu
-    verschieben. So koennen historische DB und 5d-Frischeabruf sicher
-    verglichen und zusammengefuehrt werden.
+    verschieben. Alle Vergleiche erfolgen innerhalb derselben kanonischen
+    Yahoo-max-Historie.
     """
     if df is None or df.empty:
         return df

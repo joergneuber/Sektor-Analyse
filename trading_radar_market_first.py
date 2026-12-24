@@ -1489,15 +1489,12 @@ def restore_live_market_snapshot_block(report_text: str, snapshot_block: str) ->
 
 
 def append_live_market_snapshot(
-    report_text: str, *, fetcher=None, history_fetcher=None,
-    recent_history_fetcher=None, adjusted_history_fetcher=None,
-    alpaca_history_fetcher=None, as_of_time=None
+    report_text: str, *, fetcher=None, as_of_time=None
 ) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
 
     One canonical Yahoo max-history snapshot supplies both Close and Adj Close.
-    Missing/stale exact-session observations remain unavailable; no secondary
-    Yahoo endpoint or provider fallback is queried or merged.
+    Missing observations remain unavailable; no retry or provider fallback exists.
     Sector RS/breadth remain adjusted-close-only; missing Adj Close stays
     unavailable and is never replaced with unadjusted Close.
     """
@@ -1546,38 +1543,13 @@ def append_live_market_snapshot(
     risk_session_cutoff = common_risk_session
     if fetcher is None:
         try:
-            import yfinance as yf
-        except ImportError:
-            return report_text, ["Markt-Snapshot nicht erstellt: yfinance nicht installiert"]
-        def fetcher(symbols):
-            # One canonical Yahoo response supplies raw Close and Adj Close
-            # together. No parallel 5d, 6mo, or auto_adjust=True request may
-            # replace or merge observations from this snapshot.
-            return yf.download(
-                tickers=symbols, period="max", interval="1d",
-                auto_adjust=False, group_by="ticker", progress=False, threads=True,
-            )
-        if alpaca_history_fetcher is None:
-            def alpaca_history_fetcher(requested_symbols, start, end):
-                # Reuse the project's existing Alpaca integration. Adjustment.ALL
-                # supplies split- and dividend-adjusted OHLCV for total-return RS.
-                import os
-                from alpaca.data.enums import Adjustment
-                from alpaca.data.historical import StockHistoricalDataClient
-                from alpaca.data.requests import StockBarsRequest
-                from alpaca.data.timeframe import TimeFrame
-
-                api_key = os.getenv("ALPACA_KEY") or os.getenv("APCA_API_KEY_ID")
-                api_secret = os.getenv("ALPACA_SECRET") or os.getenv("APCA_API_SECRET_KEY")
-                if not api_key or not api_secret:
-                    raise RuntimeError("Alpaca-Zugangsdaten fehlen")
-                client = StockHistoricalDataClient(api_key, api_secret)
-                request = StockBarsRequest(
-                    symbol_or_symbols=list(requested_symbols), start=start, end=end,
-                    timeframe=TimeFrame.Day, adjustment=Adjustment.ALL,
-                )
-                bars = client.get_stock_bars(request)
-                return getattr(bars, "df", None)
+            from trading_radar_shared_market import build_shared_market_snapshot_fetcher
+            fetcher = build_shared_market_snapshot_fetcher()
+        except Exception as exc:
+            return report_text, [
+                "Markt-Snapshot nicht erstellt: gemeinsamer Yahoo-Snapshot-Adapter "
+                f"nicht verfügbar ({type(exc).__name__}: {exc})"
+            ]
     symbols = [
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
@@ -1619,9 +1591,8 @@ def append_live_market_snapshot(
     data.attrs["trading_radar_market_snapshot_sha256"] = snapshot_sha256
     data.attrs["trading_radar_market_snapshot_assembled_at_utc"] = snapshot_clock.isoformat()
 
-    # A provider conflict is a hard rejection, not a missing-data retry signal.
-    # Preserve the shared adapter's reason map so single-symbol Yahoo endpoints
-    # cannot silently bypass a previously detected source-quality conflict.
+    # Preserve the shared adapter's rejection map. A rejected symbol stays
+    # unavailable in every report field; no per-symbol retry may bypass it.
     market_rejections = {}
     for item in (getattr(data, "attrs", {}) or {}).get(
         "trading_radar_market_symbols_rejected", []
@@ -1632,10 +1603,10 @@ def append_live_market_snapshot(
             continue
         market_rejections[str(rejected_symbol).strip()] = str(rejected_reason).strip() or "REJECTED"
 
-    def _series_for_fields(symbol, fields, source_data=None):
-        """Extract one ticker series from bulk or single-symbol yfinance frames."""
+    def _series_for_fields(symbol, fields):
+        """Extract one ticker series from the immutable shared Yahoo snapshot."""
         try:
-            frame = data if source_data is None else source_data
+            frame = data
             values = None
             if isinstance(frame.columns, pd.MultiIndex):
                 for field in fields:
@@ -1670,242 +1641,26 @@ def append_live_market_snapshot(
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
 
-    # A bulk yfinance request can omit otherwise available index tickers (or
-    # return an incomplete per-ticker block). Retry only missing risk symbols
-    # individually. This is a retrieval fallback, not a date fallback: every
-    # accepted observation must still exist on the independently calculated
-    # common VIX/ICE risk session below.
-    # Per-symbol overrides hold individually retried Yahoo responses. The
-    # bulk endpoint can return a partially populated MultiIndex frame without
-    # raising an exception; retrying only VIX/DXY left indices and ETFs stale
-    # or empty even when their individual endpoints were available.
-    series_overrides = {}
+    # Exactly one immutable Yahoo max-history payload is authoritative for this
+    # run. No per-symbol retries, 5d requests, auto-adjust requests or other
+    # providers may supplement or replace observations from this payload.
     series_source_by_symbol = {
         symbol: "Yahoo Finance Adj Close"
         for symbol in ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI",
                        "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
     }
 
-    # When the shared canonical snapshot is supplied, do not issue any
-    # individual Yahoo retries: a missing exact-session observation stays
-    # unavailable instead of triggering a second endpoint/request path.
-    allow_individual_provider_retry = any(
-        callback is not None
-        for callback in (history_fetcher, recent_history_fetcher, adjusted_history_fetcher)
-    )
-
     _UNADJUSTED_CLOSE_SYMBOLS = {
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP"
     }
 
     def series_for(symbol):
-        # Broad indices, volatility and dollar/yield instruments have no
-        # dividend-adjusted total-return meaning; use their actual Close first.
-        # Equity ETFs keep Adj Close first.
-        if symbol in series_overrides:
-            return series_overrides[symbol]
-        fields = ("Close", "Adj Close") if symbol in _UNADJUSTED_CLOSE_SYMBOLS else ("Adj Close", "Close")
+        fields = (
+            ("Close", "Adj Close")
+            if symbol in _UNADJUSTED_CLOSE_SYMBOLS
+            else ("Adj Close", "Close")
+        )
         return _series_for_fields(symbol, fields)
-
-    def _merge_verified_recent(long_values, recent_values, symbol):
-        if long_values is None or long_values.empty or recent_values is None or recent_values.empty:
-            return None
-        left = pd.to_numeric(long_values, errors="coerce").dropna()
-        right = pd.to_numeric(recent_values, errors="coerce").dropna()
-        overlap = left.index.intersection(right.index)
-        if overlap.empty:
-            print(f"WARNUNG: YF-SNAPSHOT-RECENT-REJECT {symbol} (keine überlappenden Sitzungen).")
-            return None
-        left_overlap = left.reindex(overlap).astype(float)
-        right_overlap = right.reindex(overlap).astype(float)
-        tolerance = 1e-8 + 1e-8 * left_overlap.abs()
-        if ((left_overlap - right_overlap).abs() > tolerance).any():
-            print(f"WARNUNG: YF-SNAPSHOT-RECENT-REJECT {symbol} (Close-Konflikt im Überlappungsfenster).")
-            return None
-        merged = pd.concat([left, right[~right.index.isin(left.index)]]).sort_index()
-        merged = merged[~merged.index.duplicated(keep="last")]
-        print(
-            f"INFO: YF-SNAPSHOT-RECENT-MERGE {symbol} "
-            f"overlap={len(overlap)} latest={merged.index.max().date()}"
-        )
-        return merged
-
-    def _retry_symbol_individually(symbol, fields, expected_date):
-        """Retry one ticker only when its required observation is absent in bulk data.
-
-        Yahoo's multi-ticker endpoint and single-ticker endpoint can return
-        different response shapes. Try both documented request forms, but
-        accept only the exact independently selected session; a stale bar is
-        never promoted to current evidence.
-        """
-        def _source_conflict(frame):
-            conflicts = list(
-                (getattr(frame, "attrs", {}) or {}).get("market_data_conflicts", []) or []
-            )
-            return bool(conflicts)
-
-        # A legacy cache marker from the former dual-endpoint comparison is
-        # not treated as fresh evidence. The production shared adapter no
-        # longer supplies any secondary history callbacks.
-        if market_rejections.get(symbol) == "SOURCE_CONFLICT" and symbol != "^GSPC":
-            print(
-                f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
-                "(SOURCE_CONFLICT; keine Einzelabruf-Umgehung)."
-            )
-            return None
-        if not allow_individual_provider_retry:
-            return None
-
-        long_values = None
-        if history_fetcher is not None:
-            try:
-                single_data = history_fetcher(symbol)
-            except Exception:
-                single_data = None
-            if single_data is not None and not getattr(single_data, "empty", True):
-                if _source_conflict(single_data):
-                    print(
-                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
-                        "(SOURCE_CONFLICT im History-Fallback; keine weitere Quelle)."
-                    )
-                    return None
-                long_values = _series_for_fields(symbol, fields, source_data=single_data)
-                if long_values is not None and not long_values.empty and pd.Timestamp(expected_date) in long_values.index:
-                    series_overrides[symbol] = long_values
-                    if fields == ("Adj Close",) and symbol in series_source_by_symbol:
-                        series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
-                    print(
-                        f"INFO: YF-SNAPSHOT-HISTORY-FALLBACK {symbol} "
-                        f"Datenstand={pd.Timestamp(expected_date).date()}"
-                    )
-                    return long_values
-
-        # S&P 500 is deliberately single-path: never compare or merge a
-        # second Yahoo endpoint (5d) with its canonical max-history series.
-        if symbol == "^GSPC":
-            return None
-
-        # Retry the short Yahoo chart endpoint when long history is stale.
-        # Only a verified overlap permits the two provider responses to merge.
-        if recent_history_fetcher is not None:
-            try:
-                recent_data = recent_history_fetcher(symbol)
-            except Exception:
-                recent_data = None
-            if recent_data is not None and not getattr(recent_data, "empty", True):
-                if _source_conflict(recent_data):
-                    print(
-                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
-                        "(SOURCE_CONFLICT im Recent-History-Fallback; keine weitere Quelle)."
-                    )
-                    return None
-                recent_values = _series_for_fields(symbol, fields, source_data=recent_data)
-                merged = _merge_verified_recent(long_values, recent_values, symbol)
-                if merged is not None and pd.Timestamp(expected_date) in merged.index:
-                    series_overrides[symbol] = merged
-                    if fields == ("Adj Close",) and symbol in series_source_by_symbol:
-                        series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
-                    return merged
-
-        # For strict adjusted-close instruments, yfinance's auto_adjust=True
-        # Close is itself dividend/split adjusted. It is an adjusted-price
-        # representation and never a raw Close substitution.
-        if fields == ("Adj Close",) and adjusted_history_fetcher is not None:
-            try:
-                adjusted_data = adjusted_history_fetcher(symbol)
-            except Exception:
-                adjusted_data = None
-            if adjusted_data is not None and not getattr(adjusted_data, "empty", True):
-                if _source_conflict(adjusted_data):
-                    print(
-                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
-                        "(SOURCE_CONFLICT im Adjusted-History-Fallback; keine weitere Quelle)."
-                    )
-                    return None
-                adjusted_values = _series_for_fields(symbol, ("Close",), source_data=adjusted_data)
-                if (adjusted_values is not None and not adjusted_values.empty
-                        and pd.Timestamp(expected_date) in adjusted_values.index
-                        and len(adjusted_values) >= 64):
-                    series_overrides[symbol] = adjusted_values
-                    if symbol in series_source_by_symbol:
-                        series_source_by_symbol[symbol] = "Yahoo Finance auto_adjust=True Close"
-                    print(
-                        f"INFO: YF-SNAPSHOT-AUTO-ADJUST-FALLBACK {symbol} "
-                        f"Datenstand={pd.Timestamp(expected_date).date()} rows={len(adjusted_values)}"
-                    )
-                    return adjusted_values
-
-        # Preserve the existing download endpoint retries as a second recovery
-        # path. Both paths remain subject to the exact same expected-session
-        # check; neither may promote a stale observation to current evidence.
-        for request in ([symbol], symbol):
-            try:
-                single_data = fetcher(request)
-            except Exception:
-                continue
-            if single_data is None or getattr(single_data, "empty", True):
-                continue
-            if _source_conflict(single_data):
-                print(
-                    f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
-                    "(SOURCE_CONFLICT im Einzelabruf; keine weitere Quelle)."
-                )
-                return None
-            values = _series_for_fields(symbol, fields, source_data=single_data)
-            if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
-                continue
-            series_overrides[symbol] = values
-            if fields == ("Adj Close",) and symbol in series_source_by_symbol:
-                series_source_by_symbol[symbol] = "Yahoo Finance Adj Close"
-            return values
-        return None
-
-    def _retry_risk_symbol_individually(symbol):
-        # Risk indices/futures use the unadjusted daily close.
-        return _retry_symbol_individually(
-            symbol, ("Close", "Adj Close"), risk_session_cutoff
-        )
-
-    # VIX is mandatory. For the dollar leg, retain the established priority:
-    # spot DXY, then explicitly labelled UUP ETF proxy.
-    bulk_vix = _series_for_fields("^VIX", ("Close", "Adj Close"))
-    if bulk_vix is not None and pd.Timestamp(risk_session_cutoff) in bulk_vix.index:
-        series_overrides["^VIX"] = bulk_vix
-    else:
-        _retry_risk_symbol_individually("^VIX")
-    # Treasury-yield evidence is part of the same risk-session snapshot as
-    # VIX and spot DXY. Retry it independently when the bulk response omits
-    # that exact session; never publish the last stale observation as current.
-    bulk_tnx = _series_for_fields("^TNX", ("Close", "Adj Close"))
-    if bulk_tnx is not None and pd.Timestamp(risk_session_cutoff) in bulk_tnx.index:
-        series_overrides["^TNX"] = bulk_tnx
-    else:
-        _retry_risk_symbol_individually("^TNX")
-
-    for risk_symbol in ("DX-Y.NYB", "UUP"):
-        bulk_dollar = _series_for_fields(risk_symbol, ("Close", "Adj Close"))
-        if bulk_dollar is not None and pd.Timestamp(risk_session_cutoff) in bulk_dollar.index:
-            series_overrides[risk_symbol] = bulk_dollar
-        else:
-            _retry_risk_symbol_individually(risk_symbol)
-
-    # Retry all equity/index/ETF constituents whose bulk response lacks the
-    # exact completed XNYS observation. Sector breadth and sector RS remain
-    # strictly Adj-Close-only; no raw-Close substitution is introduced.
-    retry_symbols = [
-        "^GSPC", "^IXIC", "^RUT", "SPY", "VGK", "EEM", "EWJ", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
-        "XLU", "XLV", "XLY",
-    ]
-    for symbol in retry_symbols:
-        adjusted_only = symbol.startswith("X") or symbol == "SPY"
-        if symbol in _UNADJUSTED_CLOSE_SYMBOLS:
-            required_fields = ("Close", "Adj Close")
-        else:
-            required_fields = ("Adj Close",) if adjusted_only else ("Adj Close", "Close")
-        bulk_values = _series_for_fields(symbol, required_fields)
-        if bulk_values is None or bulk_values.empty or pd.Timestamp(session_cutoff) not in bulk_values.index:
-            _retry_symbol_individually(symbol, required_fields, session_cutoff)
 
     _xnys_session_dates_cache = None
 
@@ -1913,11 +1668,7 @@ def append_live_market_snapshot(
         # Strict contract: never substitute raw Close for a missing Adj Close.
         # Only actual XNYS sessions are eligible for sector RS and breadth.
         nonlocal _xnys_session_dates_cache
-        values = (
-            series_overrides[symbol]
-            if symbol in series_overrides
-            else _series_for_fields(symbol, ("Adj Close",))
-        )
+        values = _series_for_fields(symbol, ("Adj Close",))
         if values is None:
             return None
         numeric = pd.to_numeric(values, errors="coerce")
@@ -1952,96 +1703,6 @@ def append_live_market_snapshot(
             [value.date() in _xnys_session_dates_cache for value in numeric.index]
         ]
         return numeric if not numeric.empty else None
-
-    adjusted_panel_symbols = [
-        "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP",
-        "XLRE", "XLU", "XLV", "XLY",
-    ]
-    adjusted_panel_missing = []
-    expected_adjusted_session = pd.Timestamp(session_cutoff).normalize()
-    for symbol in adjusted_panel_symbols:
-        adjusted_values = adjusted_series_for(symbol)
-        if adjusted_values is None or expected_adjusted_session not in adjusted_values.index:
-            adjusted_panel_missing.append(symbol)
-    if adjusted_panel_missing and alpaca_history_fetcher is not None:
-        try:
-            alpaca_raw = alpaca_history_fetcher(
-                adjusted_panel_symbols,
-                snapshot_clock - pd.Timedelta(days=370),
-                snapshot_clock + pd.Timedelta(days=1),
-            )
-            if isinstance(alpaca_raw, pd.DataFrame) and not alpaca_raw.empty:
-                try:
-                    from ohlcv_quality_gate import (
-                        apply_ohlcv_quality_gate, DEFAULT_REGISTRY, DEFAULT_GAP_REGISTRY,
-                    )
-                except Exception:
-                    apply_ohlcv_quality_gate = None
-                candidate_series = {}
-                all_panel_valid = apply_ohlcv_quality_gate is not None
-                for symbol in adjusted_panel_symbols:
-                    try:
-                        frame = alpaca_raw
-                        if isinstance(frame.index, pd.MultiIndex):
-                            names = list(frame.index.names)
-                            symbol_level = names.index("symbol") if "symbol" in names else 0
-                            frame = frame.xs(symbol, level=symbol_level, drop_level=True).copy()
-                        frame = frame.rename(columns={
-                            "open": "Open", "high": "High", "low": "Low",
-                            "close": "Close", "volume": "Volume",
-                        })
-                        frame.index = pd.to_datetime(frame.index, errors="coerce")
-                        frame = frame.loc[~frame.index.isna()].sort_index()
-                        frame = frame.loc[~frame.index.duplicated(keep="last")]
-                        gated, quality = apply_ohlcv_quality_gate(
-                            frame, symbol, registry_path=DEFAULT_REGISTRY,
-                            gap_registry_path=DEFAULT_GAP_REGISTRY,
-                            window_sessions=252, preserve_expected_sessions=True,
-                            instrument_type="ETF", instrument_name=symbol,
-                        )
-                        status = str(getattr(quality, "quality_status", "INCOMPLETE")).upper()
-                        close_column = "Close" if "Close" in gated.columns else "close"
-                        close = pd.to_numeric(gated[close_column], errors="coerce").dropna()
-                        close_index = pd.DatetimeIndex(pd.to_datetime(close.index, errors="coerce"))
-                        if close_index.tz is not None:
-                            close_index = close_index.tz_convert("UTC").tz_localize(None)
-                        close.index = close_index.normalize()
-                        close = close.loc[~close.index.isna()].sort_index()
-                        expected = pd.Timestamp(session_cutoff).normalize()
-                        if (status not in {"PASS", "PASS_WITH_EXCLUSIONS"}
-                                or expected not in close.index or len(close) < 64):
-                            all_panel_valid = False
-                            print(
-                                f"WARNUNG: ALPACA-ADJUSTED-PANEL {symbol} gesperrt "
-                                f"(quality={status}, expected={expected.date()}, rows={len(close)})."
-                            )
-                            break
-                        candidate_series[symbol] = close.astype(float)
-                    except Exception as exc:
-                        all_panel_valid = False
-                        print(
-                            f"WARNUNG: ALPACA-ADJUSTED-PANEL {symbol} fehlgeschlagen "
-                            f"({type(exc).__name__}: {exc})."
-                        )
-                        break
-                if all_panel_valid and len(candidate_series) == len(adjusted_panel_symbols):
-                    for symbol, values in candidate_series.items():
-                        series_overrides[symbol] = values
-                        series_source_by_symbol[symbol] = "Alpaca Adjustment.ALL"
-                    print(
-                        "INFO: ALPACA-ADJUSTED-PANEL PASS "
-                        f"symbols={len(candidate_series)} session={session_cutoff.isoformat()}"
-                    )
-                else:
-                    print(
-                        "WARNUNG: ALPACA-ADJUSTED-PANEL verworfen; "
-                        "kein vollstaendiger, qualitaetsgepruefter 12er-Satz."
-                    )
-        except Exception as exc:
-            print(
-                f"WARNUNG: ALPACA-ADJUSTED-PANEL nicht verfuegbar "
-                f"({type(exc).__name__}: {exc})."
-            )
 
     def latest(symbol, *, require_session=False, cutoff=None):
         values = series_for(symbol)
@@ -2083,14 +1744,7 @@ def append_live_market_snapshot(
         return f"{value:+.2f}{suffix}" if value is not None else "NICHT VERFÜGBAR"
 
     now = snapshot_clock.replace(microsecond=0).isoformat()
-    source_values = set(series_source_by_symbol.values())
-    adjusted_source_summary = (
-        "Alpaca Adjustment.ALL (vollständiger 12er-Satz)"
-        if source_values == {"Alpaca Adjustment.ALL"}
-        else "Yahoo Finance Adj Close / auto_adjust=True Close"
-        if "Yahoo Finance auto_adjust=True Close" in source_values
-        else "Yahoo Finance Adj Close"
-    )
+    adjusted_source_summary = "Yahoo Finance Adj Close (ein Snapshot)"
     lines = [
         "",
         "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
@@ -2288,11 +1942,6 @@ def append_live_market_snapshot(
         f"({current_above / current_valid * 100.0:.1f}%)"
         if current_valid else "NICHT VERFÜGBAR (keine gültigen ETFs)"
     )
-    lines.append(
-        "- Marktbreite Sektor-ETFs über eigenem SMA50: "
-        + breadth_observation_text
-        + " 5S-/10S-Dynamik: " + breadth_delta_text(5) + "; " + breadth_delta_text(10)
-    )
     if current_valid < len(sector_etfs):
         lines.append(
             f"- WARNUNG Marktbreite: Adj-Close-Coverage {current_valid}/11 am aktuellen "
@@ -2381,7 +2030,10 @@ def append_live_market_snapshot(
     for item in lines:
         if item.startswith(("- Index ", "- Volatilität VIX:", "- Dollar-Proxy DXY:", "- Anleihe-ETF ")):
             canonical_market_items.append(item.lstrip("- ").rstrip(". "))
-    canonical_market_items.append(breadth_observation_text)
+    canonical_market_items.append(
+        breadth_observation_text + " 5S-/10S-Dynamik: "
+        + breadth_delta_text(5) + "; " + breadth_delta_text(10)
+    )
     canonical_market_field = "; ".join(canonical_market_items)
 
     def _rebuild_market_field(match):
