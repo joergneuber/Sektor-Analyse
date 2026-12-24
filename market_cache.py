@@ -314,6 +314,11 @@ def _get_yf_histories_raw(
     # die bestehende Fallback-Kette zu verlieren.
     cache_entries = _load_cache().get("entries", {})
     for ticker in unique:
+        if ticker.strip().upper() == "^GSPC":
+            result[ticker] = _get_yf_history_raw(
+                ticker, include_persistent_ohlcv=False
+            )
+            continue
         # A known source conflict outranks both the persistent history and a
         # possibly expired dataframe cache. It remains blocking until a fresh
         # max/5d comparison explicitly clears the marker.
@@ -618,6 +623,28 @@ def _get_yf_history_raw(
     ergaenzt. Schlaegt der Kurzabruf fehl oder liefert er nichts Neueres,
     bleibt die bisherige 'max'-Historie erhalten."""
     import yfinance as yf
+
+    # S&P 500 has one canonical Yahoo observation path. Do not compare
+    # Yahoo's max and 5d endpoints: they are two delivery paths of the same
+    # provider, not independent confirmation. Also bypass the optional
+    # persistent OHLCV store so stale/conflicted historical snapshots cannot
+    # override the canonical Yahoo series.
+    if str(ticker or "").strip().upper() == "^GSPC":
+        frame = get_or_fetch_dataframe(
+            "yf:^GSPC",
+            lambda: yf.Ticker("^GSPC").history(
+                period="max", interval="1d", auto_adjust=False, actions=False
+            ),
+        )
+        if frame is None or frame.empty or "Close" not in frame.columns:
+            return pd.DataFrame()
+        frame = _normalise_datetime_index(frame)
+        frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
+        frame = frame.dropna(subset=["Close"])
+        if frame.empty:
+            return pd.DataFrame()
+        _clear_yf_cache_conflict("^GSPC")
+        return frame
 
     persistent = (
         _load_persistent_historical(ticker)

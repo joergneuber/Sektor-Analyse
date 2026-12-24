@@ -1556,9 +1556,11 @@ def append_live_market_snapshot(
                                auto_adjust=False, group_by="ticker", progress=False, threads=True)
         if history_fetcher is None:
             def history_fetcher(symbol):
-                # Long-range history supplies the 1M/3M/SMA50 lookback.
+                # ^GSPC uses one canonical Yahoo endpoint and full history;
+                # other instruments retain the established 6mo lookback.
+                period = "max" if symbol == "^GSPC" else "6mo"
                 return yf.Ticker(symbol).history(
-                    period="6mo", interval="1d", auto_adjust=False, actions=False
+                    period=period, interval="1d", auto_adjust=False, actions=False
                 )
         if recent_history_fetcher is None:
             def recent_history_fetcher(symbol):
@@ -1726,7 +1728,10 @@ def append_live_market_snapshot(
             )
             return bool(conflicts)
 
-        if market_rejections.get(symbol) == "SOURCE_CONFLICT":
+        # ^GSPC uses one canonical Yahoo max-history path. A legacy
+        # max/5d marker is not an independent-source conflict and must not
+        # suppress a fresh read from that same canonical path.
+        if market_rejections.get(symbol) == "SOURCE_CONFLICT" and symbol != "^GSPC":
             print(
                 f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
                 "(SOURCE_CONFLICT; keine Einzelabruf-Umgehung)."
@@ -1755,6 +1760,11 @@ def append_live_market_snapshot(
                         f"Datenstand={pd.Timestamp(expected_date).date()}"
                     )
                     return long_values
+
+        # S&P 500 is deliberately single-path: never compare or merge a
+        # second Yahoo endpoint (5d) with its canonical max-history series.
+        if symbol == "^GSPC":
+            return None
 
         # Retry the short Yahoo chart endpoint when long history is stale.
         # Only a verified overlap permits the two provider responses to merge.
