@@ -72,12 +72,23 @@ WORKFLOW_COMPONENT_FILES = {
     "Trading-Radar Regression-Freigabe fuer diesen Commit pruefen": (".github/workflows/main.yml",),
     "Trading-Radar Regression-Freigabe fuer diesen Commit pruefen": (".github/workflows/main.yml",),
     "Abhängigkeiten installieren": (".github/workflows/main.yml",),
-    "Alpaca-Split-Adjustment-Vertrag pruefen": ("tests/test_alpaca_split_adjustment_contract.py",),
-    "Trading-Radar Datenvertrag Regressionstest": ("tests/test_trading_radar_data_contract.py",),
+    "Alpaca-Split-Adjustment-Vertrag pruefen": (
+        "tests/test_alpaca_split_adjustment_contract.py",
+        "trading_radar_market_first.py",
+        "trading_radar_shared_market.py",
+    ),
+    "Trading-Radar Datenvertrag Regressionstest": (
+        "tests/test_trading_radar_data_contract.py",
+        "Trading_Radar_Alleinauswertung.py",
+        "trading_radar_quality_repairs.py",
+        ".github/workflows/main.yml",
+    ),
     "Trading-Radar Markt-First-Qualitätsregression": (
         "tests/test_trading_radar_market_first.py",
         "tests/test_trading_radar_market_first_prompt.py",
         "tests/test_trading_radar_production_market_first_integration.py",
+        "trading_radar_market_first.py",
+        "trading_radar_quality_repairs.py",
     ),
     "Trading-Radar technische Fehlerkette – Pflicht-Integrationstest": (
         "tests/test_trading_radar_failure_chain_integration.py",
@@ -107,6 +118,8 @@ WORKFLOW_COMPONENT_FILES = {
     "Trading-Radar Snapshot-/Risiko-Regressionstest": (
         "tests/test_trading_radar_run_evidence.py",
         "tests/test_trading_radar_report_gate.py",
+        "trading_radar_run_evidence.py",
+        "trading_radar_report_gate.py",
     ),
     "Trading-Radar Live-Markt-Konsistenz – Pflicht-Regression vor Hauptlauf": (
         "tests/test_trading_radar_live_snapshot_delta_repair.py",
@@ -144,7 +157,16 @@ WORKFLOW_COMPONENT_FILES = {
     "OHLCV Pending-Queues nach Scannerläufen erneut importieren": ("historical_ohlcv_pending_queue.py",),
     "Finale OHLCV-Synchronisierung, Coverage und Positionsprüfung": ("historical_ohlcv.py",),
     "Finale OHLCV-Datenbank und Universum atomar im Dauerarchiv sichern und verifizieren": ("ohlcv_release_bundle.py", "scripts/get_gh_release_assets.sh", "scripts/restore_ohlcv_release_bundle.sh"),
-    "Trading-Radar erstellen": ("Trading_Radar_Alleinauswertung.py",),
+    "Trading-Radar erstellen": (
+        "Trading_Radar_Alleinauswertung.py",
+        "trading_radar_five_part.py",
+        "trading_radar_market_first.py",
+        "trading_radar_neuauswertung.py",
+        "trading_radar_quality_repairs.py",
+        "trading_radar_report_gate.py",
+        "trading_radar_shared_market.py",
+        "market_cache.py",
+    ),
     "ChatGPT-Fallback-Paket erzeugen": ("chatgpt_fallback_paket.py",),
     "Trading-Radar-Thesenregister-Snapshot und Integritaetsmanifest pruefen": ("trading_radar_thesen_persistence.py",),
     "Trading-Radar Portfolio-/Risiko-Snapshot Ende": ("trading_radar_run_evidence.py",),
@@ -221,6 +243,50 @@ WORKFLOW_INFRASTRUCTURE_STEPS = {"Set up job", "Complete job"}
 TRACE_FINALIZER_STEP_NAME = "Trading-Radar Execution-Trace abschließen"
 TRACE_ARTIFACT_STEP_NAME = "Trading-Radar Laufnachweis als Artifact sichern"
 GITHUB_JOBS_API_TIMEOUT_SECONDS = 20
+
+
+def _dxy_validator_input_payload(root: Path | None = None) -> dict | None:
+    """Load the exact report-gate input and its independent hash/occurrence audit."""
+    directory = Path(root) if root is not None else ROOT
+    input_path = directory / "trading_radar_dxy_validator_input.txt"
+    audit_path = directory / "trading_radar_dxy_validator_input_audit.json"
+    if not input_path.is_file() and not audit_path.is_file():
+        return None
+    missing = [
+        name for name, path in (
+            ("trading_radar_dxy_validator_input.txt", input_path),
+            ("trading_radar_dxy_validator_input_audit.json", audit_path),
+        ) if not path.is_file()
+    ]
+    if missing:
+        return {
+            "status": "INCOMPLETE",
+            "missing_files": missing,
+        }
+    raw = input_path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        input_text = raw.decode("utf-8")
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        return {
+            "status": "INVALID",
+            "byte_length": len(raw),
+            "sha256": digest,
+            "error_type": type(exc).__name__,
+        }
+    audit_hash = audit.get("sha256") if isinstance(audit, dict) else None
+    audit_length = audit.get("byte_length") if isinstance(audit, dict) else None
+    verified = audit_hash == digest and audit_length == len(raw)
+    return {
+        "status": "VERIFIED" if verified else "HASH_MISMATCH",
+        "filename": input_path.name,
+        "byte_length": len(raw),
+        "sha256": digest,
+        "audit": audit,
+        "input_utf8": input_text,
+    }
+
 GITHUB_API_VERSION = "2026-03-10"
 
 
@@ -562,6 +628,15 @@ def finalize_workflow_trace() -> int:
     else:
         trace = candidate_trace if candidate_trace is not None else _build_component_trace(payload, identity)
 
+    # The exact DXY report-gate input is archived inside the already-uploaded
+    # run-evidence artifact. No additional workflow artifact or secret is needed.
+    dxy_validator_input = _dxy_validator_input_payload()
+    if dxy_validator_input is not None:
+        end["dxy_validator_input"] = dxy_validator_input
+        summary["dxy_validator_input"] = dxy_validator_input
+        if isinstance(summary.get("end"), dict):
+            summary["end"]["dxy_validator_input"] = dxy_validator_input
+
     end["component_trace"] = trace
     summary["component_trace"] = trace
     if isinstance(summary.get("end"), dict):
@@ -775,8 +850,15 @@ def _run_identity() -> dict:
                 "trading_radar_neuauswertung.py",
                 "trading_radar_report_gate.py",
                 "trading_radar_market_first.py",
+                "trading_radar_quality_repairs.py",
+                "trading_radar_shared_market.py",
+                "trading_radar_five_part.py",
+                "market_cache.py",
                 "trading_radar_run_evidence.py",
                 "trading_radar_thesen.py",
+                "tests/test_trading_radar_data_contract.py",
+                "tests/test_trading_radar_market_first.py",
+                "tests/test_trading_radar_run_evidence.py",
                 "trading_radar_portfolio_performance.py",
                 "trading_radar_thesen_persistence.py",
                 "trading_radar_placeholders.py",
@@ -1046,6 +1128,11 @@ def validate_final_evidence() -> int:
     required_source_files = {
         "Trading_Radar_Alleinauswertung.py", "trading_radar_neuauswertung.py",
         "trading_radar_report_gate.py", "trading_radar_market_first.py",
+        "trading_radar_quality_repairs.py", "trading_radar_shared_market.py",
+        "trading_radar_five_part.py", "market_cache.py",
+        "tests/test_trading_radar_data_contract.py",
+        "tests/test_trading_radar_market_first.py",
+        "tests/test_trading_radar_run_evidence.py",
         "trading_radar_run_evidence.py", "trading_radar_thesen.py",
         "trading_radar_portfolio_performance.py", "offene_positionen_check.py",
         "historical_ohlcv.py", "historical_ohlcv_pending_queue.py", "einzel_check.py",

@@ -12,10 +12,10 @@ import math as _math
 import re as _re
 
 _TIPS_CLAIM_RE = _re.compile(
-    r"(?i)(?P<label>(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
-    r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
-    r"TIPS[- ]Realrendite\s*10Y|Realzins))"
-    r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
+    r"(?i)(?P<label>(?:Realzins(?:en)?|"
+    r"10Y[- ]TIPS[- ]Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
+    r"TIPS[- ]Realrendite\s*10Y))"
+    r"(?P<annotation>(?:\s*\([^)]*(?:FRED\s*:\s*DFII10|10Y\s*TIPS)[^)]*\))*)"
     r"(?P<connector>\s*(?:bei|von|:|=)\s*)"
     r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
 )
@@ -188,7 +188,10 @@ def reconcile_stale_tips_claims(report_text: str, macro_text: str, previous_repo
                 if abs(value - old_value) > 0.005:
                     return match.group(0)
                 changed = True
-                return match.group("label") + match.group("connector") + new_s + " %"
+                return (
+                    match.group("label") + match.group("annotation")
+                    + match.group("connector") + new_s + " %"
+                )
 
             updated_line = _TIPS_CLAIM_RE.sub(repl, line)
             if changed:
@@ -340,9 +343,20 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         # Live snapshot row.
         snapshot_pattern = (
             rf"(?im)^[ \t]*-[ \t]*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
-            rf"[^\r\n]*?:\s*letzter Schluss[^\r\n]*$"
+            rf"[^\r\n]*$"
         )
-        text = _re.sub(snapshot_pattern, f"- Index {label} ({ticker}): {status}", text)
+        text = _re.sub(
+            snapshot_pattern,
+            (
+                f"- Index {label} ({ticker}): letzter Schluss NICHT VERFÜGBAR; "
+                f"1M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
+                f"3M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
+                f"Datenstichtag: {report_market_date.isoformat()}; "
+                f"Quelle: Yahoo Finance ({ticker}); Status: DATA_QUALITY_CONFLICT; "
+                f"Grund: {item['reason']}; Konfliktdaten: {item['dates']}."
+            ),
+            text,
+        )
 
         # Executive index summary: replace only the ticker's semicolon-delimited claim.
         name_alternatives = {
@@ -410,3 +424,437 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
                 )
                 break
     return text, findings
+
+
+_TICKER_RS_RE = _re.compile(r"(?i)\b(XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY)\b")
+
+
+def _canonical_sector_rs_records(report_text: str) -> dict[str, dict[str, object]]:
+    """Read sector RS values only from the public report's canonical matrix."""
+    source = str(report_text or "")
+    matrix = _re.search(r"(?im)^\s*Relative-Stärke-Matrix\b", source)
+    if not matrix:
+        return {}
+    tail = source[matrix.end():]
+    next_section = _re.search(
+        r"(?im)^\s*(?:3\s*[.)·]\s*Thesen, Szenarien und Vorschau|"
+        r"3\s*[.)·]\s*Thesen-Update)\b",
+        tail,
+    )
+    body = tail[:next_section.start()] if next_section else tail
+    shared_date_match = _re.search(
+        r"(?im)^\s*Gemeinsamer Datenstichtag\s*:\s*"
+        r"(\d{4}-\d{2}-\d{2})",
+        body,
+    )
+    shared_date = shared_date_match.group(1) if shared_date_match else None
+    records: dict[str, dict[str, object]] = {}
+    for line in body.splitlines():
+        ticker_match = _re.search(r"\(([A-Z]{3,4})\)", line)
+        if not ticker_match:
+            continue
+        ticker = ticker_match.group(1).upper()
+        if ticker not in {"XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"}:
+            continue
+        m1 = _re.search(
+            r"(?i)\b1M-RS\s+([+-]?\d+(?:[.,]\d+)?|NICHT VERFÜGBAR)",
+            line,
+        )
+        m3 = _re.search(
+            r"(?i)\b3M-RS\s+([+-]?\d+(?:[.,]\d+)?|NICHT VERFÜGBAR)",
+            line,
+        )
+        if not (m1 and m3):
+            continue
+        date_match = _re.search(r"(?i)Datenstichtag\s*:\s*(\d{4}-\d{2}-\d{2})", line)
+        date_value = date_match.group(1) if date_match else shared_date
+        source_match = _re.search(r"(?i)Quelle\s*:\s*([^;|)]+)", line)
+        source_value = source_match.group(1).strip() if source_match else None
+        def numeric(value):
+            if value is None or value.upper().startswith("NICHT"):
+                return None
+            try:
+                return float(value.replace(",", "."))
+            except (TypeError, ValueError, OverflowError):
+                return None
+        records[ticker] = {
+            "1m": numeric(m1.group(1)),
+            "3m": numeric(m3.group(1)),
+            "date": date_value,
+            "source": source_value,
+            "status": "AVAILABLE" if (numeric(m1.group(1)) is not None or numeric(m3.group(1)) is not None) and date_value and source_value else "UNAVAILABLE",
+        }
+    return records
+
+
+def synchronize_authoritative_sector_rs_claims(report_text: str) -> str:
+    """Bind current sector 1M/3M-RS prose to the canonical matrix value/source/date.
+
+    Historical comparisons are retained. Missing or unprovenanced matrix values
+    are never filled from another provider or from an older observation.
+    """
+    if not isinstance(report_text, str) or not report_text:
+        return report_text
+
+    # Separate mixed macro/TIPS and sector-RS evidence lines. Otherwise a
+    # downstream line-oriented audit can incorrectly borrow the TIPS date for
+    # XLP/XLV merely because both metrics shared one prose line.
+    split_lines = []
+    sector_tickers = "XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY"
+    for original in report_text.splitlines(keepends=True):
+        content = original.rstrip("\r\n")
+        ending = original[len(content):]
+        if (
+            _re.search(r"(?i)\b(?:DFII10|10Y[- ]TIPS|TIPS)\b", content)
+            and _re.search(rf"(?i)\b(?:{sector_tickers})\b", content)
+            and _re.search(r"(?i)\b(?:1M|3M)(?:-RS|-Relative-Stärke)\b", content)
+            and not _re.search(r'(?i)"(?:evidence|counter_evidence)"\s*:', content)
+            and not content.lstrip().startswith("{")
+        ):
+            first_sector = _re.search(rf"(?i)\b(?:{sector_tickers})\b", content)
+            split_at = content.rfind(";", 0, first_sector.start()) if first_sector else -1
+            if split_at >= 0:
+                head = content[:split_at].rstrip()
+                tail = content[split_at + 1:].strip()
+                split_lines.append(head + ending)
+                split_lines.append("Sektor-RS-Belege: " + tail + ending)
+                continue
+        split_lines.append(original)
+    report_text = "".join(split_lines)
+
+    records = _canonical_sector_rs_records(report_text)
+    if not records:
+        return report_text
+    matrix_start = _re.search(r"(?im)^\s*Relative-Stärke-Matrix\b", report_text)
+    matrix_end_match = _re.search(
+        r"(?im)^\s*(?:3\s*[.)·]\s*Thesen, Szenarien und Vorschau|"
+        r"3\s*[.)·]\s*Thesen-Update)\b",
+        report_text[matrix_start.end():],
+    ) if matrix_start else None
+    matrix_end = (
+        matrix_start.end() + matrix_end_match.start()
+        if matrix_start and matrix_end_match else
+        (len(report_text) if matrix_start else -1)
+    )
+
+    def bind_provenance(line: str, pattern, source: str, date_value: str) -> str:
+        """Attach provenance to this exact ticker/horizon claim, not another metric."""
+        if not source or not date_value:
+            return line
+        matches = list(pattern.finditer(line))
+        for match in reversed(matches):
+            tail_start = match.end()
+            next_ticker_positions = [
+                found.start()
+                for ticker in records
+                for found in [_re.search(rf"(?i)\b{ticker}\b", line[tail_start:])]
+                if found is not None
+            ]
+            next_ticker = min(next_ticker_positions) + tail_start if next_ticker_positions else None
+            close_position = line.find(")", tail_start)
+            candidates = [len(line)]
+            if next_ticker is not None:
+                candidates.append(next_ticker)
+            if close_position >= 0:
+                candidates.append(close_position)
+            tail_end = min(candidates)
+            tail = line[tail_start:tail_end]
+
+            source_match = _re.search(
+                r"(?i)(Quelle\s*:\s*)([^,;|)]+)",
+                tail,
+            )
+            if source_match:
+                tail = (
+                    tail[:source_match.start(2)] + source
+                    + tail[source_match.end(2):]
+                )
+            date_match = _re.search(
+                r"(?i)(Datenstichtag\s*:\s*)\d{4}-\d{2}-\d{2}",
+                tail,
+            )
+            if date_match:
+                tail = (
+                    tail[:date_match.start()]
+                    + date_match.group(1) + date_value
+                    + tail[date_match.end():]
+                )
+
+            additions = []
+            if not source_match:
+                additions.append(f"Quelle: {source}")
+            if not date_match:
+                additions.append(f"Datenstichtag: {date_value}")
+            if additions:
+                suffix = ", ".join(additions)
+                if tail.strip():
+                    tail = tail.rstrip() + ", " + suffix
+                elif close_position == tail_end:
+                    tail = ", " + suffix
+                else:
+                    tail = " (" + suffix + ")"
+            line = line[:tail_start] + tail + line[tail_end:]
+        return line
+
+    output = []
+    offset = 0
+    for original in report_text.splitlines(keepends=True):
+        content = original.rstrip("\r\n")
+        ending = original[len(content):]
+        line_start = offset
+        offset += len(original)
+        if matrix_start and line_start >= matrix_start.start() and line_start < matrix_end:
+            output.append(original)
+            continue
+        if _re.search(r"(?i)\bhistorisch(?:e[nrsm]?)?\b|\bVorher\s*:", content):
+            output.append(original)
+            continue
+        changed = content
+        for ticker, record in records.items():
+            if not _re.search(rf"(?i)\b{ticker}\b", changed):
+                continue
+            date_value = record.get("date")
+            if not date_value:
+                continue
+            # A numeric value is usable only with a source and an observation date.
+            source_value = record.get("source")
+            for horizon, key in (("1M", "1m"), ("3M", "3m")):
+                value = record[key] if source_value else None
+                value_s = f"{float(value):+.2f}" if value is not None else None
+                metric = rf"{horizon}(?:-Relative-Stärke|-RS|[- ]Relative[- ]Stärke)"
+                patterns = [
+                    _re.compile(
+                        rf"(?i)(\b{ticker}\b[^.;\r\n]{{0,100}}?"
+                        rf"\b{metric}[^.;\r\n]{{0,60}}?(?:bei|:|=)?\s*)"
+                        rf"([+-]?\d+(?:[.,]\d+)?)\s*%"
+                    ),
+                    _re.compile(
+                        rf"(?i)([^.;\r\n]{{0,100}}?\b{metric}[^.;\r\n]{{0,100}}?"
+                        rf"\b{ticker}\b[^.;\r\n]{{0,60}}?(?:bei|:|=)?\s*)"
+                        rf"([+-]?\d+(?:[.,]\d+)?)\s*%"
+                    ),
+                    _re.compile(
+                        rf"(?i)(\b{ticker}\b[^.;\r\n]{{0,45}}?\(\s*)"
+                        rf"([+-]?\d+(?:[.,]\d+)?)\s*%(\s*{horizon}-RS\b)"
+                    ),
+                ]
+                for pattern_index, pattern in enumerate(patterns):
+                    matches = list(pattern.finditer(changed))
+                    if not matches:
+                        continue
+                    if value_s is None:
+                        unavailable = "NICHT VERFÜGBAR (kein gemeinsamer Adj-Close-Stichtag)"
+                        def replace_missing(match):
+                            if pattern_index == 2:
+                                return match.group(1) + unavailable + match.group(3)
+                            return match.group(1) + unavailable
+                        changed = pattern.sub(replace_missing, changed)
+                    else:
+                        def replace_value(match):
+                            if pattern_index == 2:
+                                return match.group(1) + value_s + " %" + match.group(3)
+                            return match.group(1) + value_s + " %"
+                        changed = pattern.sub(replace_value, changed)
+                        changed = bind_provenance(
+                            changed, pattern, str(source_value), str(date_value)
+                        )
+        output.append(changed + ending)
+    return "".join(output)
+
+
+def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> tuple[str, list[str]]:
+    """Bind every current 10Y-TIPS/DFII10 claim to the authoritative REAL FRED value.
+
+    Explicit historical/predecessor statements are preserved. Current claims are
+    corrected even if the old report omitted a local source/date line; provenance
+    is added directly beside the value. Missing/invalid macro provenance or an
+    incompatible report cutoff fails closed.
+    """
+    if not isinstance(report_text, str) or not report_text:
+        return report_text, []
+    if not _TIPS_CLAIM_RE.search(report_text):
+        return report_text, []
+    current = _real_dfii10(macro_text)
+    if not current:
+        return report_text, ["DFII10-Synchronisierung gesperrt: keine eindeutige REAL-FRED-Beobachtung."]
+    new_value, new_date = current
+    cutoff_match = _re.search(
+        r"(?im)^\s*(?:Marktregime-Datenstichtag|Datenstand UTC)\s*:\s*"
+        r"(\d{4}-\d{2}-\d{2})",
+        report_text,
+    )
+    if not cutoff_match:
+        return report_text, ["DFII10-Synchronisierung gesperrt: Berichtsdatenstichtag fehlt."]
+    try:
+        report_cutoff = _dt.date.fromisoformat(cutoff_match.group(1))
+    except ValueError:
+        return report_text, ["DFII10-Synchronisierung gesperrt: Berichtsdatenstichtag ungültig."]
+    if new_date > report_cutoff or (report_cutoff - new_date).days > 7:
+        return report_text, ["DFII10-Synchronisierung gesperrt: Beobachtung passt nicht zum Berichtszeitraum."]
+
+    updated = []
+    for line in report_text.splitlines(keepends=True):
+        if _re.search(r"(?i)\bhistorisch(?:e[nrsm]?)?\b|\bVorher\s*:", line):
+            updated.append(line)
+            continue
+        if not _TIPS_CLAIM_RE.search(line) or not _re.search(r"(?i)\b(?:TIPS|DFII10)\b", line):
+            updated.append(line)
+            continue
+        line_changed = False
+
+        def replace_claim(match):
+            nonlocal line_changed
+            line_changed = True
+            return (
+                match.group("label") + match.group("annotation")
+                + match.group("connector") + f"{new_value:.2f} %"
+            )
+
+        new_line = _TIPS_CLAIM_RE.sub(replace_claim, line)
+        if line_changed:
+            # Update only explicit TIPS observation metadata. If the same line
+            # also carries sector RS, the later RS synchronizer binds its own
+            # Datenstichtag back to the canonical sector matrix.
+            new_line = _re.sub(
+                r"(?i)(Datenstand\s*[:=]\s*)\d{4}-\d{2}-\d{2}",
+                lambda m: m.group(1) + new_date.isoformat(),
+                new_line,
+            )
+            if _re.search(r"(?i)\bDFII10\b", new_line):
+                new_line = _re.sub(
+                    r"(?i)(Datenstichtag\s*:\s*)\d{4}-\d{2}-\d{2}",
+                    lambda m: m.group(1) + new_date.isoformat(),
+                    new_line,
+                )
+            has_fred_source = bool(_re.search(
+                r"(?i)\bQuelle\s*:\s*FRED\s*:?\s*DFII10\b",
+                new_line,
+            ))
+            has_tips_date = bool(_re.search(
+                r"(?i)\bDatenstand\s*[:=]\s*" + _re.escape(new_date.isoformat()),
+                new_line,
+            ))
+            if has_fred_source and not has_tips_date:
+                new_line = _re.sub(
+                    r"(?i)(Quelle\s*:\s*FRED\s*:?\s*DFII10\b)",
+                    lambda m: m.group(1) + f", Datenstand: {new_date.isoformat()}",
+                    new_line,
+                    count=1,
+                )
+            elif not has_fred_source:
+                new_line = _re.sub(
+                    rf"({new_value:.2f}\s*%)",
+                    rf"\1 (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})",
+                    new_line,
+                    count=1,
+                )
+        updated.append(new_line)
+    return "".join(updated), []
+
+
+def deduplicate_finality_findings(findings) -> list[str]:
+    """Group repeated root causes while preserving every original finding string."""
+    grouped: dict[tuple[str, str, str], list[str]] = {}
+    for raw in findings or []:
+        original = str(raw).strip()
+        if not original:
+            continue
+        normalized = _re.sub(
+            r"(?i)^(?:finales?\s+report-gate|finales?\s+fünfteil-gate|"
+            r"finale\s+tips-provenienz|market-first|berichtskonsistenz|"
+            r"finale\s+berichtskonsistenz|read-back[^:]*|vorbericht-gate)\s*:\s*",
+            "",
+            original,
+        )
+        if _re.search(r"(?i)DFII10|TIPS", normalized):
+            code = "TIPS_DFII10"
+        elif _re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", normalized):
+            code = "DXY_CONFLICT"
+        elif _re.search(r"(?i)M-04", normalized):
+            code = "M04_INDEX_MATRIX"
+        elif _re.search(r"(?i)M-11-SEKTOR-RS|Sektor-RS|Relative-Stärke", normalized):
+            code = "SECTOR_RS"
+        elif _re.search(r"(?i)S&P\s*500|\^GSPC", normalized):
+            code = "SP500_SNAPSHOT"
+        elif _re.search(r"(?i)Marktbreite|SMA50", normalized):
+            code = "MARKET_BREADTH"
+        else:
+            code_match = _re.search(r"(?i)\b(M-\d{2}(?:-[A-Z]+)?|[A-Z][A-Z0-9_]+(?:_[A-Z0-9]+)*)\b", normalized)
+            code = code_match.group(1).upper() if code_match else _re.sub(r"[^a-z0-9]+", "_", normalized.casefold()).strip("_")[:48]
+        entity_match = _re.search(
+            r"(?i)(\^GSPC|\^IXIC|\^RUT|DX-Y\.NYB|DFII10|XLB|XLC|XLE|XLF|XLI|XLK|XLP|XLRE|XLU|XLV|XLY|S&P\s*500|DXY|MARKTBREITE)",
+            normalized,
+        )
+        entity = _re.sub(r"\s+", "", entity_match.group(1).upper()) if entity_match else "GLOBAL"
+        date_match = _re.search(
+            r"\b(?P<iso>20\d{2}-\d{2}-\d{2})\b|"
+            r"\b(?P<local>\d{2}\.\d{2}\.20\d{2})\b",
+            normalized,
+        )
+        if date_match and date_match.group("iso"):
+            date_key = date_match.group("iso")
+        elif date_match and date_match.group("local"):
+            try:
+                date_key = _dt.datetime.strptime(date_match.group("local"), "%d.%m.%Y").date().isoformat()
+            except ValueError:
+                date_key = date_match.group("local")
+        else:
+            date_key = "UNDATED"
+        key = (code, entity, date_key)
+        grouped.setdefault(key, [])
+        # Keep duplicate strings too: each validator path is a distinct
+        # occurrence even when the rendered message is byte-identical.
+        grouped[key].append(original)
+    result = []
+    for (code, entity, date_key), occurrences in sorted(grouped.items()):
+        root = occurrences[0]
+        if len(occurrences) > 1:
+            root += (
+                f" | ROOT={code}/{entity}/{date_key} | "
+                f"Fundstellen ({len(occurrences)}): "
+                + " || ".join(occurrences)
+            )
+        result.append(root)
+    return result
+
+
+def build_dxy_validator_input_audit(text: str) -> dict[str, object]:
+    """Return a reproducible audit of the exact string passed to the report gate."""
+    raw = str(text or "").encode("utf-8")
+    observations = []
+    current_section = "Vorspann"
+    for line_number, line in enumerate(str(text or "").splitlines(), 1):
+        heading = _re.match(
+            r"^\s*(?:#{1,6}\s*)?(?P<number>[1-5])[.)·]\s+(?P<title>.+?)\s*$",
+            line,
+        )
+        if heading:
+            current_section = f"{heading.group('number')}. {heading.group('title')}"
+        for match in _re.finditer(
+            r"(?i)(?:US-Dollar-Index\s+)?DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
+            r"\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+            r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+            r"[:=]|\bbei\b)\s*([+-]?\d+(?:[.,]\d+)?)",
+            line,
+        ):
+            date_match = _re.search(
+                r"(?i)(?:Datenstichtag|Datenstand)\s*:\s*(\d{4}-\d{2}-\d{2})",
+                line,
+            )
+            source_match = _re.search(r"(?i)\bQuelle\s*:\s*([^;|)]+)", line)
+            ticker_match = _re.search(r"(?i)\b(DX-Y\.NYB|DX=F)\b", line)
+            observations.append({
+                "section": current_section,
+                "line": line_number,
+                "value": match.group(1),
+                "date": date_match.group(1) if date_match else None,
+                "source": source_match.group(1).strip() if source_match else None,
+                "instrument": ticker_match.group(1).upper() if ticker_match else None,
+                "text": line,
+            })
+    return {
+        "encoding": "utf-8",
+        "byte_length": len(raw),
+        "sha256": __import__("hashlib").sha256(raw).hexdigest(),
+        "dxy_observations": observations,
+    }

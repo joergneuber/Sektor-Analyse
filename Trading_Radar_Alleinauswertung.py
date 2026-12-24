@@ -96,6 +96,10 @@ from trading_radar_quality_repairs import (
     reconcile_stale_tips_claims,
     remove_executive_duplicate_fragments,
     suppress_market_index_quality_conflicts,
+    synchronize_authoritative_tips_claims,
+    synchronize_authoritative_sector_rs_claims,
+    deduplicate_finality_findings,
+    build_dxy_validator_input_audit,
 )
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
@@ -120,6 +124,26 @@ _TRADING_RADAR_FINALITY_FINDINGS = []
 # Only the live production entrypoint enables the public five-part renderer.
 # Direct writer calls in historical tests/fixtures remain legacy-compatible.
 _TRADING_RADAR_FIVE_PART_RENDER_ENABLED = False
+
+
+def _trading_radar_validate_report_with_dxy_audit(report_text: str):
+    """Persist the exact UTF-8 validator input and a source/date occurrence index."""
+    raw = str(report_text or "").encode("utf-8")
+    audit = build_dxy_validator_input_audit(report_text)
+    input_path = Path.cwd() / "trading_radar_dxy_validator_input.txt"
+    audit_path = Path.cwd() / "trading_radar_dxy_validator_input_audit.json"
+    # This file contains report text only; no environment variables or credentials.
+    input_path.write_bytes(raw)
+    audit_path.write_text(
+        json.dumps(audit, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        "TRADING_RADAR_DXY_VALIDATOR_INPUT="
+        f"sha256:{audit['sha256']} bytes:{audit['byte_length']} "
+        f"observations:{len(audit['dxy_observations'])}"
+    )
+    return validate_trading_radar_report(report_text)
 
 
 _SECTION_RE = re.compile(
@@ -28630,6 +28654,16 @@ def speichere_ergebnis(text, eingabedateien=None):
                 validate_radar_report_strict, ensure_structured_thesis_block,
             )
             text, thesis_block_synthesized = ensure_structured_thesis_block(text)
+            # Bind current TIPS and sector RS claims to the report's authoritative
+            # source observations before strict validation and thesis-register persistence.
+            text, authoritative_tips_findings = synchronize_authoritative_tips_claims(
+                text, makro_text
+            )
+            validation_errors.extend(
+                "TIPS/DFII10-Synchronisierung: " + item
+                for item in authoritative_tips_findings
+            )
+            text = synchronize_authoritative_sector_rs_claims(text)
             # Run the thesis-field promotion only after the canonical structured
             # payload is guaranteed to exist, and before strict validation or
             # register persistence consumes the readable report.
@@ -28873,7 +28907,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         )
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
         try:
-            final_report_gate_findings = validate_trading_radar_report(
+            final_report_gate_findings = _trading_radar_validate_report_with_dxy_audit(
                 final_report_gate_input
             )
         except Exception as final_gate_exc:
@@ -28951,6 +28985,14 @@ def speichere_ergebnis(text, eingabedateien=None):
                     for finding in final_index_quality_findings
                 )
                 text = remove_executive_duplicate_fragments(text)
+                text, final_authoritative_tips_findings = synchronize_authoritative_tips_claims(
+                    text, makro_text
+                )
+                validation_errors.extend(
+                    "Finale TIPS/DFII10-Synchronisierung: " + item
+                    for item in final_authoritative_tips_findings
+                )
+                text = synchronize_authoritative_sector_rs_claims(text)
                 _tips_before_stale_carryforward_repair = text
                 text = reconcile_stale_tips_claims(text, makro_text, previous_report_text)
                 if text != _tips_before_stale_carryforward_repair:
@@ -30065,7 +30107,8 @@ if __name__ == "__main__":
                 with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
                     persisted_report_text = report_handle.read()
         report_text = persisted_report_text
-        _TRADING_RADAR_FINALITY_FINDINGS = list(dict.fromkeys(finality_findings))
+        finality_findings = deduplicate_finality_findings(finality_findings)
+        _TRADING_RADAR_FINALITY_FINDINGS = list(finality_findings)
         print(f"TRADING_RADAR_FINALITY_FINDINGS_COUNT={len(finality_findings)}")
         for finding in finality_findings:
             safe_finding = re.sub(r"[\r\n]+", " ", str(finding)).strip()

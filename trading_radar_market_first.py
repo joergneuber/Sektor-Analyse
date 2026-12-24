@@ -1609,6 +1609,19 @@ def append_live_market_snapshot(
     if data is None or getattr(data, "empty", True):
         return report_text, ["Markt-Snapshot fehlgeschlagen: keine Kursdaten geliefert"]
 
+    # A provider conflict is a hard rejection, not a missing-data retry signal.
+    # Preserve the shared adapter's reason map so single-symbol Yahoo endpoints
+    # cannot silently bypass a previously detected max/5d conflict.
+    market_rejections = {}
+    for item in (getattr(data, "attrs", {}) or {}).get(
+        "trading_radar_market_symbols_rejected", []
+    ) or []:
+        try:
+            rejected_symbol, rejected_reason = item
+        except (TypeError, ValueError):
+            continue
+        market_rejections[str(rejected_symbol).strip()] = str(rejected_reason).strip() or "REJECTED"
+
     def _series_for_fields(symbol, fields, source_data=None):
         """Extract one ticker series from bulk or single-symbol yfinance frames."""
         try:
@@ -1707,6 +1720,18 @@ def append_live_market_snapshot(
         accept only the exact independently selected session; a stale bar is
         never promoted to current evidence.
         """
+        def _source_conflict(frame):
+            conflicts = list(
+                (getattr(frame, "attrs", {}) or {}).get("market_data_conflicts", []) or []
+            )
+            return bool(conflicts)
+
+        if market_rejections.get(symbol) == "SOURCE_CONFLICT":
+            print(
+                f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
+                "(SOURCE_CONFLICT; keine Einzelabruf-Umgehung)."
+            )
+            return None
         long_values = None
         if history_fetcher is not None:
             try:
@@ -1714,6 +1739,12 @@ def append_live_market_snapshot(
             except Exception:
                 single_data = None
             if single_data is not None and not getattr(single_data, "empty", True):
+                if _source_conflict(single_data):
+                    print(
+                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
+                        "(SOURCE_CONFLICT im History-Fallback; keine weitere Quelle)."
+                    )
+                    return None
                 long_values = _series_for_fields(symbol, fields, source_data=single_data)
                 if long_values is not None and not long_values.empty and pd.Timestamp(expected_date) in long_values.index:
                     series_overrides[symbol] = long_values
@@ -1733,6 +1764,12 @@ def append_live_market_snapshot(
             except Exception:
                 recent_data = None
             if recent_data is not None and not getattr(recent_data, "empty", True):
+                if _source_conflict(recent_data):
+                    print(
+                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
+                        "(SOURCE_CONFLICT im Recent-History-Fallback; keine weitere Quelle)."
+                    )
+                    return None
                 recent_values = _series_for_fields(symbol, fields, source_data=recent_data)
                 merged = _merge_verified_recent(long_values, recent_values, symbol)
                 if merged is not None and pd.Timestamp(expected_date) in merged.index:
@@ -1750,6 +1787,12 @@ def append_live_market_snapshot(
             except Exception:
                 adjusted_data = None
             if adjusted_data is not None and not getattr(adjusted_data, "empty", True):
+                if _source_conflict(adjusted_data):
+                    print(
+                        f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
+                        "(SOURCE_CONFLICT im Adjusted-History-Fallback; keine weitere Quelle)."
+                    )
+                    return None
                 adjusted_values = _series_for_fields(symbol, ("Close",), source_data=adjusted_data)
                 if (adjusted_values is not None and not adjusted_values.empty
                         and pd.Timestamp(expected_date) in adjusted_values.index
@@ -1773,6 +1816,12 @@ def append_live_market_snapshot(
                 continue
             if single_data is None or getattr(single_data, "empty", True):
                 continue
+            if _source_conflict(single_data):
+                print(
+                    f"WARNUNG: YF-SNAPSHOT-SYMBOL-GESPERRT {symbol} "
+                    "(SOURCE_CONFLICT im Einzelabruf; keine weitere Quelle)."
+                )
+                return None
             values = _series_for_fields(symbol, fields, source_data=single_data)
             if values is None or values.empty or pd.Timestamp(expected_date) not in values.index:
                 continue
@@ -2019,9 +2068,33 @@ def append_live_market_snapshot(
         close = latest(symbol, require_session=True)
         r1 = pct(symbol, 21, require_session=True)
         r3 = pct(symbol, 63, require_session=True)
+        rejected_reason = market_rejections.get(symbol)
+        if rejected_reason == "SOURCE_CONFLICT":
+            reason = "SOURCE_CONFLICT"
+        elif close is None:
+            reason = "NO_EXACT_SESSION_OR_NO_DATA"
+        elif r1 is None or r3 is None:
+            reason = "INSUFFICIENT_VALID_HISTORY"
+        else:
+            reason = "NONE"
+        if rejected_reason == "SOURCE_CONFLICT":
+            reason = "SOURCE_CONFLICT"
+        status = "AVAILABLE" if close is not None and r1 is not None and r3 is not None else (
+            "SOURCE_CONFLICT" if rejected_reason == "SOURCE_CONFLICT" else "PARTIAL_OR_UNAVAILABLE"
+        )
+        close_text = f"{close:.2f}" if close is not None else "NICHT VERFÜGBAR"
+        reason_detail = (
+            "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
+            if reason == "NO_EXACT_SESSION_OR_NO_DATA" else reason
+        )
+        r1_text = f"{r1:+.2f}%" if r1 is not None else f"NICHT VERFÜGBAR (Grund={reason_detail})"
+        r3_text = f"{r3:+.2f}%" if r3 is not None else f"NICHT VERFÜGBAR (Grund={reason_detail})"
         lines.append(
-            f"- Index {label} ({symbol}): letzter Schluss {close:.2f}; 1M {fmt(r1, '%')}; 3M {fmt(r3, '%')} | Quelle: Yahoo Finance ({symbol}); Datenstichtag: {session_cutoff.isoformat()}."
-            if close is not None else f"- Index {label} ({symbol}): NICHT VERFÜGBAR (Quelle: Yahoo Finance ({symbol}); erwarteter Datenstichtag: {session_cutoff.isoformat()})."
+            f"- Index {label} ({symbol}): "
+            f"{'NICHT VERFÜGBAR' if close is None else 'letzter Schluss ' + close_text}; "
+            f"1M {r1_text}; "
+            f"3M {r3_text}; Datenstichtag: {session_cutoff.isoformat()}; "
+            f"Quelle: Yahoo Finance ({symbol}); Status: {status}; Grund: {reason}."
         )
     vix = latest("^VIX", cutoff=risk_session_cutoff)
     dxy = latest("DX-Y.NYB", cutoff=risk_session_cutoff)
@@ -2099,6 +2172,30 @@ def append_live_market_snapshot(
 
     current_valid = len(current_flags)
     current_above = sum(current_flags.values())
+    breadth_sources = sorted({
+        series_source_by_symbol.get(symbol, "Yahoo Finance Adj Close")
+        for symbol in current_flags
+    })
+    breadth_missing_symbols = sorted(set(sector_etfs) - set(current_flags))
+    breadth_observation = {
+        "above": current_above,
+        "valid": current_valid,
+        "universe": len(sector_etfs),
+        "coverage": f"{current_valid}/{len(sector_etfs)}",
+        "date": session_cutoff.isoformat(),
+        "source": " + ".join(breadth_sources) if breadth_sources else "NICHT VERFÜGBAR",
+        "status": "COMPLETE" if current_valid == len(sector_etfs) else (
+            "PARTIAL" if current_valid else "UNAVAILABLE"
+        ),
+        "missing_symbols": breadth_missing_symbols,
+    }
+    breadth_observation_text = (
+        f"SMA50-Sektorbreite: {current_above}/{current_valid} gültige ETFs über SMA50; "
+        f"Universum={len(sector_etfs)}; Coverage={current_valid}/{len(sector_etfs)}; "
+        f"Quelle={breadth_observation['source']}; SMA50: {current_above}/{current_valid}; "
+        f"XNYS-Stichtag={session_cutoff.isoformat()}; Status={breadth_observation['status']}; "
+        f"nicht abgedeckt={','.join(breadth_missing_symbols) if breadth_missing_symbols else 'KEINE'}."
+    )
     breadth_summary = {
         50: {
             "above": current_above,
@@ -2154,11 +2251,8 @@ def append_live_market_snapshot(
     )
     lines.append(
         "- Marktbreite Sektor-ETFs über eigenem SMA50: "
-        + current_ratio_text
-        + f"; Coverage {current_valid}/11; "
-        + breadth_delta_text(5) + "; " + breadth_delta_text(10)
-        + f"; SMA50: {current_above}/{current_valid}; gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()} (XNYS)"
-        + "; Quelle je ETF: siehe Relative-Stärke-Matrix und Laufnachweis."
+        + breadth_observation_text
+        + " 5S-/10S-Dynamik: " + breadth_delta_text(5) + "; " + breadth_delta_text(10)
     )
     if current_valid < len(sector_etfs):
         lines.append(
@@ -2241,34 +2335,36 @@ def append_live_market_snapshot(
             "(kein S&P-500-Schlusskurs exakt am aktuellen XNYS-Stichtag)."
         )
 
-    # Keep the canonical SMA50 fact in the Market-First field for existing validators.
+    # Rebuild Market-First index/risk fields from the same observation records
+    # used by the live snapshot. Do not retain stale model-generated VIX/DXY
+    # dates or duplicate index/breadth prose alongside the canonical snapshot.
+    canonical_market_items = []
+    for item in lines:
+        if item.startswith(("- Index ", "- Volatilität VIX:", "- Dollar-Proxy DXY:", "- Anleihe-ETF ")):
+            canonical_market_items.append(item.lstrip("- ").rstrip(". "))
+    canonical_market_items.append(breadth_observation_text)
+    canonical_market_field = "; ".join(canonical_market_items)
+
+    def _rebuild_market_field(match):
+        body = match.group(2)
+        brief_match = re.search(
+            r"(?is)(Kurzbegründung\s*:\s*.*?)(?=;?\s*(?:Indizes und Marktbreite|Index\s+S&P\s+500|Volatilität VIX|Dollar-Proxy DXY)\b|$)",
+            body,
+        )
+        brief = brief_match.group(1).strip(" ;.") if brief_match else ""
+        value = (brief + "; " if brief else "") + canonical_market_field
+        return match.group(1) + value
+
     report_text = re.sub(
-        r";\s*Quantitative Marktbreite: .*?siehe Live-Marktbelege\.",
-        "",
+        r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes/Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
+        _rebuild_market_field,
         report_text,
-        flags=re.IGNORECASE,
     )
-    legacy = breadth_summary[50]
-    if legacy["total"]:
-        breadth_fact = (
-            f" Quantitative Marktbreite: {legacy['above']} von {legacy['total']} gültigen "
-            f"Sektor-ETFs über ihrem eigenen SMA50; Coverage {legacy['coverage']} "
-            f"(XNYS-Stichtag {legacy['cutoff']}); 5-/10-Sitzungs-Dynamik siehe Live-Marktbelege."
-        )
-        report_text = re.sub(
-            r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes/Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
-            lambda m: m.group(1) + m.group(2).rstrip(". ") + ";" + breadth_fact,
-            report_text,
-            count=1,
-        )
-    else:
-        report_text = re.sub(
-            r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes/Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
-            lambda m: m.group(1) + m.group(2).rstrip(". ")
-            + "; Quantitative Marktbreite: NICHT VERFÜGBAR; Coverage 0/11.",
-            report_text,
-            count=1,
-        )
+    report_text = re.sub(
+        r"(?im)^(\s*(?:[-*•]\s*)?(?:\*\*)?Indizes und Marktbreite(?:\*\*)?\s*:\s*)([^\r\n]*)$",
+        lambda m: m.group(1) + canonical_market_field,
+        report_text,
+    )
     lines.append(
         f"- Quellen: Index-/Risikofelder gemäß Yahoo Finance; SPY/Sektor-ETFs: {adjusted_source_summary} "
         "(total-return-adjusted; Quelle je RS-Zeile)."
@@ -2721,23 +2817,59 @@ def append_live_market_snapshot(
                 ser.loc[ser.index.date <= common_cutoff.date()]
                 if ser is not None and common_cutoff is not None else None
             )
-            if (eligible is None or eligible.empty or common_cutoff is None
-                    or eligible.index[-1].date() != common_cutoff.date() or len(eligible) <= 63):
-                row_text.append(
-                    f"{label} ({sym}) 1M NICHT VERFÜGBAR (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag); "
-                    "3M NICHT VERFÜGBAR (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
-                )
-                continue
-            last = float(eligible.iloc[-1])
-            base1, base3 = float(eligible.iloc[-22]), float(eligible.iloc[-64])
-            if last <= 0 or base1 <= 0 or base3 <= 0:
-                row_text.append(f"{label} ({sym}) 1M NICHT VERFÜGBAR (Datenlücke); 3M NICHT VERFÜGBAR (Datenlücke)")
-                continue
-            r1, r3 = (last/base1-1)*100, (last/base3-1)*100
+            source_label = (
+                f"Yahoo Finance ({sym})" if group == "Indizes"
+                else series_source_by_symbol.get(sym, "Yahoo Finance Adj Close")
+            )
+            rejected_reason = market_rejections.get(sym)
+            r1 = r3 = None
+            reason1 = reason3 = "NONE"
+            if rejected_reason == "SOURCE_CONFLICT":
+                reason1 = reason3 = "SOURCE_CONFLICT"
+            elif (eligible is None or eligible.empty or common_cutoff is None
+                  or eligible.index[-1].date() != common_cutoff.date()):
+                reason1 = reason3 = "NO_EXACT_SESSION_OR_NO_DATA"
+            else:
+                last = float(eligible.iloc[-1])
+                if last <= 0:
+                    reason1 = reason3 = "INVALID_OR_NON_POSITIVE_CLOSE"
+                else:
+                    if len(eligible) <= 21:
+                        reason1 = "INSUFFICIENT_21_PRIOR_SESSIONS"
+                    else:
+                        base1 = float(eligible.iloc[-22])
+                        if base1 <= 0:
+                            reason1 = "INVALID_OR_NON_POSITIVE_1M_BASE_CLOSE"
+                        else:
+                            r1 = (last / base1 - 1) * 100
+                    if len(eligible) <= 63:
+                        reason3 = "INSUFFICIENT_63_PRIOR_SESSIONS"
+                    else:
+                        base3 = float(eligible.iloc[-64])
+                        if base3 <= 0:
+                            reason3 = "INVALID_OR_NON_POSITIVE_3M_BASE_CLOSE"
+                        else:
+                            r3 = (last / base3 - 1) * 100
+            reason1_detail = (
+                "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
+                if reason1 == "NO_EXACT_SESSION_OR_NO_DATA" else reason1
+            )
+            reason3_detail = (
+                "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
+                if reason3 == "NO_EXACT_SESSION_OR_NO_DATA" else reason3
+            )
+            r1_text = f"{r1:+.2f}%" if r1 is not None else f"NICHT VERFÜGBAR (Grund={reason1_detail})"
+            r3_text = f"{r3:+.2f}%" if r3 is not None else f"NICHT VERFÜGBAR (Grund={reason3_detail})"
+            if r1 is not None and r3 is not None:
+                row_status = "AVAILABLE"
+            elif r1 is not None or r3 is not None:
+                row_status = "PARTIAL"
+            else:
+                row_status = "NICHT VERFÜGBAR"
             row_text.append(
-                f"{label} ({sym}) 1M {r1:+.2f}%; 3M {r3:+.2f}% "
-                f"(Quelle: {series_source_by_symbol.get(sym, 'Yahoo Finance Adj Close')}; "
-                f"Datenstichtag: {session_cutoff.isoformat()})"
+                f"{label} ({sym}) 1M {r1_text}; 3M {r3_text}; "
+                f"Datenstichtag: {session_cutoff.isoformat()}; Quelle: {source_label}; "
+                f"Status: {row_status}; Grund: 1M={reason1}; 3M={reason3}"
             )
         matrix_lines.extend(f"- {row}" for row in row_text)
 
