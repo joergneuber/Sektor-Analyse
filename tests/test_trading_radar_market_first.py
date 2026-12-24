@@ -337,7 +337,7 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     data = pd.DataFrame({col: [100 + i * 0.2 for i in range(len(index))] for col in columns}, index=index)
     for symbol in symbols:
         data[(symbol, "Adj Close")] = data[(symbol, "Close")].copy()
-    report = "### 1. Trading-Radar\nMarktregime konstruktiv.\n\n### 2. Thesen-Update\n"
+    report = "### 1. Trading-Radar\nMarktregime konstruktiv.\nIndizes/Marktbreite: Platzhalter.\n\n### 2. Thesen-Update\n"
     result, findings = append_live_market_snapshot(
         report, fetcher=lambda requested: data,
         as_of_time=f"{index[-1].date()}T23:00:00+00:00",
@@ -346,6 +346,14 @@ def test_live_market_snapshot_adds_real_numeric_market_evidence():
     assert "Index S&P 500" in result
     assert "Marktbreite-Proxy: 11 von 11 gültigen Sektor-ETFs über eigenem SMA50" in result
     assert "Coverage 11/11" in result
+    canonical_rows = [line for line in result.splitlines() if "SMA50-Sektorbreite:" in line]
+    assert len(canonical_rows) == 2  # same observation in snapshot and Market-First field
+    import re
+    observations = [
+        re.search(r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", line).group(1)
+        for line in canonical_rows
+    ]
+    assert len(set(observations)) == 1
 
 
 
@@ -384,7 +392,8 @@ def test_legacy_unmarked_snapshot_without_basisszenario_preserves_following_five
     )
     assert findings == []
     assert "Alter Snapshot-Wert" not in result
-    assert "Indizes/Marktbreite: 8/11;" in result
+    assert "Indizes/Marktbreite: Index S&P 500" in result
+    assert "SMA50-Sektorbreite:" in result
     assert "### MAKROPHASE" in result
     assert "Status: GEMISCHT" in result
     assert "Kurzbegründung: widersprüchliche Evidenz." in result
@@ -5061,3 +5070,211 @@ Kandidateninhalt.
     assert second.count("Relative-Stärke-Matrix (Adj Close;") == 1
     assert "3. Thesen, Szenarien und Vorschau" in second
     assert "4. Assetklassenvergleich" in second
+
+
+
+def test_shared_market_source_conflict_is_not_bypassed_by_single_symbol_retry():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
+        "XLU", "XLV", "XLY", "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV",
+        "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
+    values = {}
+    for symbol in symbols:
+        close = [100.0 + i * 0.2 for i in range(len(index))]
+        values[(symbol, "Close")] = close
+        values[(symbol, "Adj Close")] = close
+    data = pd.DataFrame(values, index=index)
+    data.attrs["trading_radar_market_symbols_rejected"] = [("^GSPC", "SOURCE_CONFLICT")]
+    fetch_calls = []
+
+    def fetcher(requested):
+        fetch_calls.append(tuple(requested) if isinstance(requested, list) else requested)
+        return data
+
+    report = (
+        "1. Trading-Radar\nMarktregime: konstruktiv.\n"
+        "Indizes/Marktbreite: 8/11.\n"
+        "2. Thesen-Update\n3. Ereignisradar\n4. Assetklassenvergleich\n5. Technische Kandidaten\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report, fetcher=fetcher, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+    )
+
+    assert not findings
+    assert fetch_calls == [tuple([
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU",
+        "XLV", "XLY", "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO",
+        "UUP", "BTC-USD",
+    ])]
+    assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
+    assert "Status: SOURCE_CONFLICT" in result
+    assert "Grund: SOURCE_CONFLICT" in result
+    assert "1M NICHT VERFÜGBAR" in result and "3M NICHT VERFÜGBAR" in result
+    assert "S&P 500 (^GSPC) 1M NICHT VERFÜGBAR" in result
+    assert "Datenstichtag: 2026-09-18; Quelle: Yahoo Finance (^GSPC); Status: NICHT VERFÜGBAR" in result
+    assert "Nasdaq (^IXIC) 1M " in result and "3M " in result
+    assert "Russell 2000 (^RUT) 1M " in result and "3M " in result
+
+
+
+def test_individual_yahoo_history_conflict_stops_all_later_fallbacks():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
+        "XLU", "XLV", "XLY", "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV",
+        "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    values = {}
+    for symbol in symbols:
+        close = [100.0 + i * 0.2 for i in range(len(index))]
+        values[(symbol, "Close")] = close
+        values[(symbol, "Adj Close")] = close
+    data = pd.DataFrame(values, index=index)
+    conflict_frame = pd.DataFrame(
+        {"Close": [100.0 + i * 0.2 for i in range(len(index))],
+         "Adj Close": [100.0 + i * 0.2 for i in range(len(index))]},
+        index=index,
+    )
+    conflict_frame.attrs["market_data_conflicts"] = ["max/5d close conflict"]
+    fetch_calls = []
+    history_calls = []
+    recent_calls = []
+    adjusted_calls = []
+
+    def fetcher(requested):
+        fetch_calls.append(tuple(requested) if isinstance(requested, list) else requested)
+        return data
+
+    def history_fetcher(symbol):
+        history_calls.append(symbol)
+        return conflict_frame if symbol == "^GSPC" else None
+
+    def recent_history_fetcher(symbol):
+        recent_calls.append(symbol)
+        return None
+
+    def adjusted_history_fetcher(symbol):
+        adjusted_calls.append(symbol)
+        return None
+
+    report = (
+        "1. Trading-Radar\nMarktregime: konstruktiv.\nIndizes/Marktbreite: 8/11.\n"
+        "2. Thesen-Update\n3. Ereignisradar\n4. Assetklassenvergleich\n5. Technische Kandidaten\n"
+    )
+    result, findings = append_live_market_snapshot(
+        report,
+        fetcher=fetcher,
+        history_fetcher=history_fetcher,
+        recent_history_fetcher=recent_history_fetcher,
+        adjusted_history_fetcher=adjusted_history_fetcher,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+
+    assert not findings
+    assert history_calls == ["^GSPC"]
+    assert recent_calls == []
+    assert adjusted_calls == []
+    assert len(fetch_calls) == 1
+    assert "Status: PARTIAL_OR_UNAVAILABLE" in result or "SOURCE_CONFLICT" in result
+    assert "S&P 500 (^GSPC) 1M NICHT VERFÜGBAR" in result
+
+
+
+def test_partial_sector_breadth_uses_one_observation_and_discloses_missing_coverage():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-06-01", periods=80, freq="B")
+    values = {}
+    for symbol in symbols:
+        close = [100.0 + i * 0.2 for i in range(len(index))]
+        values[(symbol, "Close")] = close
+        values[(symbol, "Adj Close")] = close
+    data = pd.DataFrame(values, index=index)
+
+    def fetcher(requested):
+        return data
+
+    report = (
+        "1. Trading-Radar\nMarktregime: konstruktiv.\n"
+        "Indizes/Marktbreite: Kurzbegründung: neutral; Indizes und Marktbreite: "
+        "Volatilität VIX: 15.68 (Datenstichtag: 2026-09-17); "
+        "Dollar-Proxy DXY: 106.25 (Datenstichtag: 2026-09-17).\n"
+        "Indizes und Marktbreite: VIX 15.68 / DXY 106.25 (Datenstichtag: 2026-09-17).\n"
+        "2. Thesen-Update\n3. Ereignisradar\n4. Assetklassenvergleich\n5. Technische Kandidaten\n"
+    )
+    result, _findings = append_live_market_snapshot(
+        report, fetcher=fetcher, as_of_time=f"{index[-1].date()}T23:00:00+00:00"
+    )
+
+    canonical_rows = [line for line in result.splitlines() if "SMA50-Sektorbreite:" in line]
+    assert len(canonical_rows) == 3
+    import re
+    observations = [
+        re.search(r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", line).group(1)
+        for line in canonical_rows
+    ]
+    assert observations[0] == observations[1]
+    observation = observations[0]
+    assert "Universum=11" in observation
+    assert "Coverage=9/11" in observation
+    assert "Status=PARTIAL" in observation
+    assert "nicht abgedeckt=XLC,XLRE" in observation
+    assert "XLC" in result and "XLRE" in result
+    market_field = next(line for line in result.splitlines() if line.startswith("Indizes/Marktbreite:"))
+    assert "Kurzbegründung: neutral" in market_field
+    assert "Datenstichtag: 2026-09-18" in market_field
+    assert "2026-09-17" not in market_field
+    separate_field = next(line for line in result.splitlines() if line.startswith("Indizes und Marktbreite:"))
+    assert "2026-09-18" in separate_field and "2026-09-17" not in separate_field
+
+
+
+def test_index_matrix_reports_one_month_available_when_three_month_history_is_short():
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+
+    symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE",
+        "XLU", "XLV", "XLY", "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV",
+        "USO", "UUP", "BTC-USD",
+    ]
+    index = pd.date_range("2026-07-20", periods=40, freq="B")
+    values = {}
+    for symbol in symbols:
+        close = [100.0 + i * 0.3 for i in range(len(index))]
+        values[(symbol, "Close")] = close
+        values[(symbol, "Adj Close")] = close
+    data = pd.DataFrame(values, index=index)
+
+    result, _findings = append_live_market_snapshot(
+        "1. Trading-Radar\nMarktregime.\nIndizes/Marktbreite: placeholder.\n"
+        "2. Thesen-Update\n3. Ereignisradar\n4. Assetklassenvergleich\n5. Technische Kandidaten\n",
+        fetcher=lambda requested: data,
+        as_of_time=f"{index[-1].date()}T23:00:00+00:00",
+    )
+    sp500_row = next(
+        line for line in result.splitlines()
+        if line.startswith("- S&P 500 (^GSPC) 1M ")
+    )
+    assert "1M +" in sp500_row
+    assert "3M NICHT VERFÜGBAR (Grund=INSUFFICIENT_63_PRIOR_SESSIONS)" in sp500_row
+    assert "Status: PARTIAL" in sp500_row

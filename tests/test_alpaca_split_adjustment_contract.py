@@ -111,6 +111,43 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
                 self.assertIsInstance(adjustment.value, ast.Name)
                 self.assertEqual(adjustment.value.id, "Adjustment")
 
+    def test_trading_radar_requests_complete_twelve_symbol_adjustment_all_panel(self):
+        market_source = (ROOT / "trading_radar_market_first.py").read_text(encoding="utf-8")
+        shared_source = (ROOT / "trading_radar_shared_market.py").read_text(encoding="utf-8")
+        market_tree = ast.parse(market_source)
+        shared_tree = ast.parse(shared_source)
+
+        panel_symbols = None
+        for node in ast.walk(market_tree):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "adjusted_panel_symbols"
+                for target in node.targets
+            ):
+                panel_symbols = ast.literal_eval(node.value)
+                break
+        self.assertEqual(panel_symbols, [
+            "SPY", "XLB", "XLC", "XLE", "XLF", "XLI",
+            "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        ])
+
+        requests = [
+            node for node in ast.walk(shared_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "StockBarsRequest"
+        ]
+        self.assertEqual(len(requests), 1)
+        keywords = {kw.arg: kw.value for kw in requests[0].keywords}
+        self.assertEqual(ast.unparse(keywords["symbol_or_symbols"]), "list(requested_symbols)")
+        self.assertEqual(ast.unparse(keywords["adjustment"]), "Adjustment.ALL")
+        self.assertEqual(ast.unparse(keywords["start"]), "start")
+        self.assertEqual(ast.unparse(keywords["end"]), "end")
+        self.assertIn("expected_adjusted_session not in adjusted_values.index", market_source)
+        self.assertIn(
+            "all_panel_valid and len(candidate_series) == len(adjusted_panel_symbols)",
+            market_source,
+        )
+
     def test_every_productive_stock_bars_request_is_explicitly_split_adjusted(self):
         checked = 0
         for relative_path in PRODUCTION_FILES:

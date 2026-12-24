@@ -2,6 +2,7 @@
 import csv
 import importlib.util
 import json
+import hashlib
 import os
 import tempfile
 import unittest
@@ -79,6 +80,12 @@ class RunEvidenceTests(unittest.TestCase):
         source_files = (
             "Trading_Radar_Alleinauswertung.py", "trading_radar_neuauswertung.py",
             "trading_radar_report_gate.py", "trading_radar_market_first.py",
+            "trading_radar_quality_repairs.py", "trading_radar_shared_market.py",
+            "trading_radar_five_part.py", "market_cache.py",
+            "tests/test_trading_radar_data_contract.py",
+            "tests/test_trading_radar_market_first.py",
+            "tests/test_trading_radar_matrix_corrections.py",
+            "tests/test_trading_radar_run_evidence.py",
             "trading_radar_run_evidence.py", "trading_radar_thesen.py",
             "trading_radar_portfolio_performance.py", "offene_positionen_check.py",
             "historical_ohlcv.py", "historical_ohlcv_pending_queue.py", "einzel_check.py",
@@ -357,6 +364,53 @@ class RunEvidenceTests(unittest.TestCase):
                 finalized_summary["end"]["component_trace"]["status"],
                 "UNAVAILABLE",
             )
+
+
+    def test_trace_finalize_archives_exact_dxy_validator_input_in_existing_run_artifact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            end_file = root / "end.json"
+            summary_file = root / "summary.json"
+            input_text = (
+                "1. Gesamtmarkt und Marktregime\n"
+                "DXY (DX-Y.NYB): 106.25 (Datenstichtag: 2026-12-23)\n"
+            )
+            raw = input_text.encode("utf-8")
+            digest = hashlib.sha256(raw).hexdigest()
+            (root / "trading_radar_dxy_validator_input.txt").write_bytes(raw)
+            (root / "trading_radar_dxy_validator_input_audit.json").write_text(
+                json.dumps({
+                    "byte_length": len(raw),
+                    "sha256": digest,
+                    "dxy_observations": [{"line": 2, "value": "106.25"}],
+                }),
+                encoding="utf-8",
+            )
+            end = {
+                "phase": "end",
+                "run_identity": {
+                    "workflow_run_id": "12345",
+                    "workflow_run_attempt": "1",
+                    "commit_sha": "a" * 40,
+                    "gate_results": {},
+                },
+                "sources": [],
+            }
+            summary = {
+                "start": {"phase": "start"},
+                "end": end,
+                "run_identity": end["run_identity"],
+            }
+            end_file.write_text(json.dumps(end), encoding="utf-8")
+            summary_file.write_text(json.dumps(summary), encoding="utf-8")
+            with patch.object(evidence, "ROOT", root), patch.object(evidence, "END_FILE", end_file), patch.object(evidence, "SUMMARY_FILE", summary_file), patch.object(evidence, "_fetch_workflow_jobs", return_value=({}, "TOKEN_MISSING")):
+                self.assertEqual(evidence.finalize_workflow_trace(), 0)
+            finalized = json.loads(summary_file.read_text(encoding="utf-8"))
+            payload = finalized["dxy_validator_input"]
+            self.assertEqual(payload["status"], "VERIFIED")
+            self.assertEqual(payload["sha256"], digest)
+            self.assertEqual(payload["input_utf8"], input_text)
+            self.assertEqual(finalized["end"]["dxy_validator_input"]["status"], "VERIFIED")
 
 
     def test_run_identity_includes_runtime_environment_inventory(self):

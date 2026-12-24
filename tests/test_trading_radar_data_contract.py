@@ -8,6 +8,8 @@ und einem erzeugten Radarbericht durchlaufen.
 from pathlib import Path
 import csv
 import datetime
+import hashlib
+import json
 import importlib.util
 import os
 import re
@@ -65,6 +67,44 @@ class TradingRadarDataContractTests(unittest.TestCase):
             self.skipTest("Runner-/Workflow-End-to-End nicht pruefbar: .github/workflows/main.yml fehlt in dieser Anlage")
         workflow = WORKFLOW.read_text(encoding="utf-8-sig")
         self.assertIn("Trading-Radar erstellen", workflow)
+
+    def test_trading_radar_step_exposes_alpaca_secrets_without_printing_values(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8-sig")
+        start = workflow.index("- name: Trading-Radar erstellen")
+        next_step = workflow.find("\\n      - name:", start + 1)
+        block = workflow[start:next_step if next_step >= 0 else len(workflow)]
+        self.assertIn("ALPACA_KEY: ${{ secrets.ALPACA_KEY }}", block)
+        self.assertIn("ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}", block)
+        self.assertNotRegex(block, r"(?i)(?:echo|print)\\s+.*(?:ALPACA_KEY|ALPACA_SECRET)")
+        self.assertIn("Trading-Radar Execution-Trace abschließen", workflow)
+        self.assertIn("Trading-Radar Laufnachweis als Artifact sichern", workflow)
+        self.assertIn("trading_radar_run_evidence.json", workflow)
+
+    def test_dxy_validator_wrapper_persists_exact_input_bytes_and_hash(self):
+        radar = load_radar_module()
+        exact_input = (
+            "1. Gesamtmarkt und Marktregime\n"
+            "DXY (DX-Y.NYB): 106.25 (Datenstichtag: 2026-12-23)\n"
+            "TRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            previous_cwd = os.getcwd()
+            os.chdir(temp_dir)
+            try:
+                with patch.object(radar, "validate_trading_radar_report", return_value=[]):
+                    result = radar._trading_radar_validate_report_with_dxy_audit(exact_input)
+                self.assertEqual(result, [])
+                raw = Path(temp_dir, "trading_radar_dxy_validator_input.txt").read_bytes()
+                self.assertEqual(raw, exact_input.encode("utf-8"))
+                audit = json.loads(
+                    Path(temp_dir, "trading_radar_dxy_validator_input_audit.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(audit["byte_length"], len(raw))
+                self.assertEqual(audit["sha256"], hashlib.sha256(raw).hexdigest())
+                self.assertEqual(audit["dxy_observations"][0]["section"], "1. Gesamtmarkt und Marktregime")
+                self.assertEqual(audit["dxy_observations"][0]["instrument"], "DX-Y.NYB")
+            finally:
+                os.chdir(previous_cwd)
 
     def test_benchmark_contract_only_when_source_is_in_package(self):
         if not BENCHMARK.is_file():
@@ -600,7 +640,7 @@ class TradingRadarDataContractTests(unittest.TestCase):
             self.radar_source,
         )
         self.assertIn(
-            "final_report_gate_findings = validate_trading_radar_report(\n"
+            "final_report_gate_findings = _trading_radar_validate_report_with_dxy_audit(\n"
             "                final_report_gate_input\n"
             "            )",
             self.radar_source,
@@ -884,10 +924,6 @@ class TradingRadarDataContractTests(unittest.TestCase):
                 module._TRADING_RADAR_OHLCV_AUDIT = original
             elif hasattr(module, "_TRADING_RADAR_OHLCV_AUDIT"):
                 delattr(module, "_TRADING_RADAR_OHLCV_AUDIT")
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 
 class TradingRadarCandidateSourceTests(unittest.TestCase):
     @classmethod
@@ -1184,3 +1220,208 @@ def test_final_ohlcv_sync_registers_current_positions_before_full_update():
     assert '"position_sync_exit=${position_sync_rc}"' in block
     assert 'position_sync=${position_sync_rc}' in block
     assert '[ "$position_sync_rc" -eq 0 ]' in block
+
+
+class TradingRadarMatrixCorrectionTests(unittest.TestCase):
+    """Regressionen für die verbindliche Run-51508172544-Korrekturmatrix."""
+
+    @classmethod
+    def setUpClass(cls):
+        from trading_radar_quality_repairs import (
+            synchronize_authoritative_tips_claims,
+            synchronize_authoritative_sector_rs_claims,
+            deduplicate_finality_findings,
+            build_dxy_validator_input_audit,
+        )
+        cls.sync_tips = staticmethod(synchronize_authoritative_tips_claims)
+        cls.sync_rs = staticmethod(synchronize_authoritative_sector_rs_claims)
+        cls.dedupe = staticmethod(deduplicate_finality_findings)
+        cls.dxy_audit = staticmethod(build_dxy_validator_input_audit)
+
+    MACRO = (
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | "
+        "STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
+    )
+    REPORT = """1. Gesamtmarkt und Marktregime
+Marktregime-Datenstichtag: 2026-12-23
+Haupthese: Ein restriktives Umfeld mit 10Y-TIPS-Realzins (FRED: DFII10) von 2.81% (Datenstand: 2026-12-16).
+Stärkste Belege: Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.81% (Quelle: FRED DFII10, Datenstand: 2026-12-16); stabile Sektor-Relative-Stärke bei Basiskonsumgüter-ETF (XLP) (+13.76% 3M-RS) und Gesundheit-ETF (XLV) (+10.62% 3M-RS, Quelle: Yahoo Finance, Datenstichtag: 2026-12-16).
+MAKROPHASE
+Kurzbegründung: Reale Zinsen (10Y TIPS bei 2.81%) stützen ein restriktives Umfeld.
+Stützende Evidenz: Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.81% (Quelle: FRED DFII10, Datenstand: 2026-12-16).
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix (Adj Close; Sektoren = AdjClose_Sektor / AdjClose_SPY; 1M=21 vorherige gemeinsame Sitzungen, 3M=63):
+Gemeinsamer Datenstichtag: 2026-12-23T00:00:00+00:00 (XNYS)
+Sektoren (SPY-relative Verhältnis-RS):
+- Energie-ETF (XLE) 1M-RS +1.43%; 3M-RS +3.04% (Quelle: Yahoo Finance Adj Close; Datenstichtag: 2026-12-23)
+- Basiskonsum-ETF (XLP) 1M-RS -3.19%; 3M-RS +13.76% (Quelle: Yahoo Finance Adj Close; Datenstichtag: 2026-12-23)
+- Gesundheit-ETF (XLV) 1M-RS -1.39%; 3M-RS +10.62% (Quelle: Yahoo Finance Adj Close; Datenstichtag: 2026-12-23)
+3. Thesen, Szenarien und Vorschau
+Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16)
+Historischer Vergleich: XLE 3M-RS -2.50% am 2026-12-16.
+Thesenregister – kompakte Übersicht:
+- Belege: Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.81% (Quelle: FRED DFII10, Datenstand: 2026-12-16)
+- Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16)
+TRADING_RADAR_THESIS_JSON
+{"data_cutoff":"2026-12-23T00:00:00+00:00","theses":[{"thesis_id":"T1","evidence":"Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.81% (Quelle: FRED DFII10, Datenstand: 2026-12-16)","counter_evidence":"Energie-ETF (XLE) 3M-Relative-Stärke bei -2.50% (Quelle: Yahoo Finance, Datenstichtag: 2026-12-16)"}]}
+"""
+
+    def test_tips_current_claims_and_json_are_synchronized_but_history_is_preserved(self):
+        repaired, findings = self.sync_tips(self.REPORT, self.MACRO)
+        repaired = self.sync_rs(repaired)
+        self.assertEqual(findings, [])
+        self.assertIn("2.86 %", repaired)
+        self.assertNotIn("2.81%", repaired.replace(
+            "Historischer Vergleich: XLE 3M-RS -2.50% am 2026-12-16.", ""
+        ))
+        self.assertIn("Quelle: FRED DFII10, Datenstand: 2026-12-22", repaired)
+        self.assertIn(
+            '"evidence":"Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.86 %',
+            repaired,
+        )
+        self.assertIn(
+            '"counter_evidence":"Energie-ETF (XLE) 3M-Relative-Stärke bei +3.04 %',
+            repaired,
+        )
+        tips_line = next(line for line in repaired.splitlines() if "Stärkste Belege:" in line)
+        sector_line = next(line for line in repaired.splitlines() if "Sektor-RS-Belege:" in line)
+        self.assertNotIn("(XLP)", tips_line)
+        self.assertNotIn("(XLV)", tips_line)
+        self.assertIn("Datenstichtag: 2026-12-23", sector_line)
+        self.assertIn(
+            "Historischer Vergleich: XLE 3M-RS -2.50% am 2026-12-16.",
+            repaired,
+        )
+
+    def test_tips_fails_closed_without_real_source_valid_cutoff_or_matching_period(self):
+        self.assertEqual(
+            self.sync_tips(self.REPORT, self.MACRO.replace("STATUS=REAL", "STATUS=PROXY"))[0],
+            self.REPORT,
+        )
+        no_cutoff = self.REPORT.replace("Marktregime-Datenstichtag: 2026-12-23", "")
+        self.assertEqual(self.sync_tips(no_cutoff, self.MACRO)[0], no_cutoff)
+        future = self.MACRO.replace("2026-12-22", "2026-12-24")
+        self.assertEqual(self.sync_tips(self.REPORT, future)[0], self.REPORT)
+
+    def test_tips_updates_unprovenanced_current_claim_from_valid_authoritative_macro_source(self):
+        report = (
+            "Marktregime-Datenstichtag: 2026-12-23\n"
+            "Makrophasen-Kurzbegründung: 10Y TIPS bei 2.81%.\n"
+        )
+        repaired, findings = self.sync_tips(report, self.MACRO)
+        self.assertEqual(findings, [])
+        self.assertIn(
+            "10Y TIPS bei 2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22)",
+            repaired,
+        )
+
+    def test_tips_synchronization_does_not_rewrite_unrelated_foreign_metrics(self):
+        report = self.REPORT + "\nUnrelated CPI metric: 2.81% (Quelle: CPI source, Datenstand: 2026-12-16).\n"
+        repaired, findings = self.sync_tips(report, self.MACRO)
+        self.assertEqual(findings, [])
+        self.assertIn("Unrelated CPI metric: 2.81% (Quelle: CPI source, Datenstand: 2026-12-16).", repaired)
+        self.assertIn("10Y-TIPS-Realzins", repaired)
+
+    def test_missing_xlc_xlre_matrix_values_never_reuse_stale_numeric_rs(self):
+        report = self.REPORT.replace(
+            "- Energie-ETF (XLE)",
+            "- Kommunikation-ETF (XLC) 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR (kein gemeinsamer Adj-Close-Stichtag)\n"
+            "- Immobilien-ETF (XLRE) 1M-RS NICHT VERFÜGBAR; 3M-RS NICHT VERFÜGBAR (kein gemeinsamer Adj-Close-Stichtag)\n"
+            "- Energie-ETF (XLE)",
+        )
+        report = report.replace(
+            "Gegenbelege: Energie-ETF",
+            "Aktuelle RS: Kommunikation (XLC) 3M-RS +5.00%; Immobilien (XLRE) 3M-RS -2.00%; Datenstichtag: 2026-12-16.\n"
+            "Historischer Vergleich: XLC 3M-RS +5.00% am 2026-12-16.\n"
+            "Gegenbelege: Energie-ETF",
+        )
+        repaired = self.sync_rs(report)
+        self.assertIn("Kommunikation (XLC) 3M-RS NICHT VERFÜGBAR", repaired)
+        self.assertIn("Immobilien (XLRE) 3M-RS NICHT VERFÜGBAR", repaired)
+        self.assertNotIn("Aktuelle RS: Kommunikation (XLC) 3M-RS +5.00%", repaired)
+        self.assertNotIn("Immobilien (XLRE) 3M-RS -2.00%", repaired)
+        self.assertIn("Historischer Vergleich: XLC 3M-RS +5.00% am 2026-12-16.", repaired)
+
+    def test_tips_refreshes_provenance_even_when_numeric_value_is_unchanged(self):
+        report = (
+            "Marktregime-Datenstichtag: 2026-12-23\n"
+            "Stützende Evidenz: Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.86% "
+            "(Quelle: FRED DFII10, Datenstand: 2026-12-16).\n"
+        )
+        repaired, findings = self.sync_tips(report, self.MACRO)
+        self.assertEqual(findings, [])
+        self.assertIn("2.86 %", repaired)
+        self.assertIn("Datenstand: 2026-12-22", repaired)
+        self.assertNotIn("Datenstand: 2026-12-16", repaired)
+
+    def test_sector_rs_claims_follow_matrix_values_dates_and_json(self):
+        repaired = self.sync_rs(self.REPORT)
+        self.assertIn("Energie-ETF (XLE) 3M-Relative-Stärke bei +3.04 %", repaired)
+        self.assertNotIn("XLE) 3M-Relative-Stärke bei -2.50%", repaired)
+        self.assertIn("XLP) (+13.76 % 3M-RS", repaired)
+        self.assertIn("XLV) (+10.62 % 3M-RS", repaired)
+        self.assertIn("Datenstichtag: 2026-12-23", repaired)
+        self.assertIn(
+            '"counter_evidence":"Energie-ETF (XLE) 3M-Relative-Stärke bei +3.04 %',
+            repaired,
+        )
+        self.assertIn("Historischer Vergleich: XLE 3M-RS -2.50% am 2026-12-16.", repaired)
+
+    def test_sector_rs_source_follows_canonical_matrix_provider(self):
+        alpaca_matrix = self.REPORT.replace(
+            "Quelle: Yahoo Finance Adj Close", "Quelle: Alpaca Adjustment.ALL"
+        )
+        repaired = self.sync_rs(alpaca_matrix)
+        self.assertIn("Quelle: Alpaca Adjustment.ALL", repaired)
+        self.assertIn("Energie-ETF (XLE) 3M-Relative-Stärke bei +3.04 %", repaired)
+        self.assertIn("Datenstichtag: 2026-12-23", repaired)
+
+    def test_finding_deduplication_preserves_every_occurrence_and_normalizes_date(self):
+        repeated = (
+            "Finales Report-Gate: M-11-DXY: Widersprüchliche DXY-Werte für denselben "
+            "Datenstichtag 2026-12-23: [106.62, 106.25]."
+        )
+        findings = [
+            repeated,
+            "Finales Fünfteil-Gate: M-11-DXY: Widersprüchliche DXY-Werte für denselben Datenstichtag 2026-12-23: [106.62, 106.25].",
+            "Berichtskonsistenz: DXY-Konflikt für 2026-12-23.",
+            "Market-First: DXY-Konflikt am 23.12.2026.",
+            repeated,
+            "Finales Report-Gate: S&P 500 Snapshot fehlt.",
+        ]
+        grouped = self.dedupe(findings)
+        dxy = [item for item in grouped if "DXY" in item]
+        self.assertEqual(len(dxy), 1)
+        self.assertIn("Fundstellen (5)", dxy[0])
+        for original in findings[:5]:
+            self.assertIn(original, dxy[0])
+        self.assertEqual(dxy[0].count(repeated), 3)
+        self.assertEqual(len(grouped), 2)
+
+    def test_dxy_audit_records_exact_hash_section_line_source_and_instrument(self):
+        validator_input = (
+            "1. Gesamtmarkt und Marktregime\n"
+            "DXY (DX-Y.NYB) bei 106.62 (Datenstichtag: 2026-12-23); Quelle: Yahoo Finance\n"
+            "DXY (DX-Y.NYB) bei 106.62 (Datenstichtag: 2026-12-23); Quelle: Yahoo Finance\n"
+            "DXY (DX-Y.NYB): 106.25 (Datenstichtag: 2026-12-23); Quelle: Yahoo Finance\n"
+            "DXY (DX-Y.NYB): 106.25 (Datenstichtag: 2026-12-23); Quelle: Yahoo Finance\n"
+            "DXY (DX-Y.NYB): 106.25 (Datenstichtag: 2026-12-23); Quelle: Yahoo Finance\n"
+            "DX=F Future: 106.50 (Datenstichtag: 2026-12-23)\n"
+            "UUP ETF: 26.00 (Datenstichtag: 2026-12-23)\n"
+        )
+        audit = self.dxy_audit(validator_input)
+        raw = validator_input.encode("utf-8")
+        self.assertEqual(audit["byte_length"], len(raw))
+        self.assertEqual(audit["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual([row["line"] for row in audit["dxy_observations"]], [2, 3, 4, 5, 6])
+        self.assertEqual(
+            [row["value"] for row in audit["dxy_observations"]],
+            ["106.62", "106.62", "106.25", "106.25", "106.25"],
+        )
+        self.assertTrue(all(row["date"] == "2026-12-23" for row in audit["dxy_observations"]))
+        self.assertTrue(all(row["source"] == "Yahoo Finance" for row in audit["dxy_observations"]))
+        self.assertEqual(audit["dxy_observations"][0]["section"], "1. Gesamtmarkt und Marktregime")
+        self.assertTrue(all(row["instrument"] == "DX-Y.NYB" for row in audit["dxy_observations"]))
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
