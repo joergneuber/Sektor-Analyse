@@ -71,11 +71,11 @@ class TradingRadarDataContractTests(unittest.TestCase):
     def test_trading_radar_step_exposes_alpaca_secrets_without_printing_values(self):
         workflow = WORKFLOW.read_text(encoding="utf-8-sig")
         start = workflow.index("- name: Trading-Radar erstellen")
-        next_step = workflow.find("\\n      - name:", start + 1)
+        next_step = workflow.find("\n      - name:", start + 1)
         block = workflow[start:next_step if next_step >= 0 else len(workflow)]
         self.assertIn("ALPACA_KEY: ${{ secrets.ALPACA_KEY }}", block)
         self.assertIn("ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}", block)
-        self.assertNotRegex(block, r"(?i)(?:echo|print)\\s+.*(?:ALPACA_KEY|ALPACA_SECRET)")
+        self.assertNotRegex(block, r"(?i)(?:echo|print)\s+.*(?:ALPACA_KEY|ALPACA_SECRET)")
         self.assertIn("Trading-Radar Execution-Trace abschließen", workflow)
         self.assertIn("Trading-Radar Laufnachweis als Artifact sichern", workflow)
         self.assertIn("trading_radar_run_evidence.json", workflow)
