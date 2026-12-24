@@ -1109,6 +1109,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+          ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
           OHLCV_FINAL_SYNC: ${{ steps.ohlcv-final-sync.outputs.status || steps.ohlcv-final-sync.outcome || 'missing' }}
           OHLCV_RELEASE_PERSISTENCE: ${{ steps.ohlcv-final-release-save.outcome || 'missing' }}
           OHLCV_QUEUE_IMPORT: ${{ steps.ohlcv-pending-queue-final.outputs.status || steps.ohlcv-pending-queue-final.outcome || 'missing' }}
