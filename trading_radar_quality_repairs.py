@@ -761,6 +761,17 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
         predecessor = _re.search(r"(?i)\bVorher\s*:", line)
         current_part = line[:predecessor.start()] if predecessor else line
         delta_part = line[predecessor.start():] if predecessor else ""
+        # The marked ^TNX snapshot is a separate nominal-yield observation.
+        # TIPS synchronization must not rewrite its data date merely because
+        # the same physical report line also contains a DFII10 claim.
+        snapshot_marker = _re.search(
+            r"(?i)\s*\|\s*Live-Snapshot\s+\(\^TNX\)\s*:",
+            current_part,
+        )
+        snapshot_suffix = ""
+        if snapshot_marker:
+            snapshot_suffix = current_part[snapshot_marker.start():]
+            current_part = current_part[:snapshot_marker.start()]
         if not _TIPS_CLAIM_RE.search(current_part):
             updated.append(line)
             continue
@@ -834,7 +845,7 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
                     delta_part,
                     count=1,
                 )
-        updated.append(new_line + delta_part)
+        updated.append(new_line + snapshot_suffix + delta_part)
     return "".join(updated), []
 
 

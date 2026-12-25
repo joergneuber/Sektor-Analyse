@@ -56,7 +56,8 @@ Kurzbegründung: <quellengebundene Einordnung>
 Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
 Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
 Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
-Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+Makro-Datenpaket-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+Makrophasen-Gate: <FREIGEGEBEN|GESPERRT – wird deterministisch aus Status und Makro-Datenpaket-Gate validiert; keine eigene Modellentscheidung>
 
 ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
 STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
@@ -68,7 +69,7 @@ FELDKONSISTENZ:
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
 - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
-Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Makro-Datenpaket-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen. Das Makrophasen-Gate wird deterministisch durch den Validator gesperrt, wenn Status GEMISCHT/NICHT EINDEUTIG oder das Datenpaket-Gate GESPERRT ist; andernfalls ist es FREIGEGEBEN.
 Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen."""
 
 FIVE_PHASE_MASTER_CONTRACT = FIVE_PHASE_REPORT_CONTRACT
@@ -127,8 +128,9 @@ VERBINDLICH:
 3. Keine Zahlen, Kurse, Termine, Quellenwerte oder Statusangaben erfinden.
 4. Das bestehende autoritative Makro-Szenario-Gate und die Makro-Datenqualität
    exakt aus dem aktuellen Makro-Datenpaket übernehmen. Im Reportfeld
-   "Makro-Gate" unverändert FREIGEGEBEN oder GESPERRT ausweisen; nicht selbst
-   berechnen, umdeuten oder durch TIER-2-/TIER-3-Lücken verändern.
+   "Makro-Datenpaket-Gate" unverändert FREIGEGEBEN oder GESPERRT ausweisen.
+   Das getrennte "Makrophasen-Gate" wird deterministisch anhand des Phasenstatus
+   und des Datenpaket-Gates validiert; keine eigene Modellentscheidung.
 5. Lithium TE: Falls vorhanden, Wert, Datum und Einheit ausschließlich aus dem
    aktuellen Datenpaket übernehmen. Es gibt keinen festen Sollwert in dieser
    Anweisung. Lithium TE niemals mit dem LIT-Proxy gleichsetzen.

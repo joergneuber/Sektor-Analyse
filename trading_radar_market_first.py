@@ -1760,6 +1760,7 @@ def append_live_market_snapshot(
         "",
         "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
         f"- Datenstand UTC: {now}",
+        f"- Gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()}.",
         (
             f"- Marktdaten-Snapshot: Quelle={snapshot_source}; "
             f"Abruf-UTC={snapshot_clock.isoformat()}; "
@@ -1834,6 +1835,82 @@ def append_live_market_snapshot(
             f"- Anleihe-ETF TLT 1M: {fmt(tlt, '%')} | Datenstichtag: {session_cutoff.isoformat()}."
         ) if tlt is not None else "- Anleihe-ETF TLT 1M: NICHT VERFÜGBAR.",
     ])
+
+    # The canonical executive rates field is the one formal US-10Y
+    # observation. The live snapshot carries a machine-readable duplicate for
+    # cross-section consistency; the report gate treats that marked snapshot
+    # row as evidence, not as a second independent Treasury observation.
+    rates_line_value = (
+        f"US-10J-Rendite (^TNX): {tnx:.2f}% | Quelle: Yahoo Finance (^TNX); "
+        f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; Einheit: %; "
+        "Verzögerung: Tages-Schlusskurs."
+        if tnx is not None else
+        f"US-10J-Rendite (^TNX): NICHT VERFÜGBAR | Quelle: Yahoo Finance (^TNX); "
+        f"Abrufzeit: {now}; Datenstichtag: {tnx_observation_date}; Einheit: %; "
+        "Verzögerung: Tages-Schlusskurs."
+    )
+    rates_pattern = re.compile(
+        r"(?im)^(?P<prefix>[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Zinsen/Renditen(?:\*\*)?[ \t]*:[ \t]*)[^\r\n]*$"
+    )
+    rates_matches = list(rates_pattern.finditer(report_text))
+    if len(rates_matches) == 1:
+        match = rates_matches[0]
+        # Preserve the complete existing curve / real-yield line. The live
+        # ^TNX observation is appended as a marked, idempotent suffix; the
+        # downstream source-bound reducer remains responsible for selecting
+        # the single canonical nominal US-10Y value.
+        existing_value = report_text[
+            match.start("prefix") + len(match.group("prefix")):match.end()
+        ].rstrip()
+        # Reprocessing the same report must replace only our own prior suffix,
+        # not append another live observation or disturb the source narrative.
+        existing_value = re.sub(
+            r"\s*\|\s*Live-Snapshot \(\^TNX\):.*$",
+            "",
+            existing_value,
+            flags=re.IGNORECASE,
+        ).rstrip()
+        snapshot_rate_value = f"Live-Snapshot (^TNX): {rates_line_value}"
+        combined_value = (
+            f"{existing_value} | {snapshot_rate_value}"
+            if existing_value else snapshot_rate_value
+        )
+        report_text = (
+            report_text[:match.start()] + match.group("prefix")
+            + combined_value + report_text[match.end():]
+        )
+    elif not rates_matches:
+        regime_line = re.search(
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Marktregime(?:\*\*)?[ \t]*:[^\r\n]*$",
+            report_text,
+        )
+        if regime_line:
+            insertion_at = regime_line.end()
+        else:
+            breadth_line = re.search(
+                r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Indizes/Marktbreite|Indizes und Marktbreite)(?:\*\*)?[ \t]*:[^\r\n]*$",
+                report_text,
+            )
+            macro_heading = re.search(
+                r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$",
+                report_text,
+            )
+            section_two = re.search(
+                r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*",
+                report_text,
+            )
+            anchor = breadth_line or macro_heading or section_two
+            if anchor is None:
+                return report_text, ["Markt-Snapshot vorhanden, aber kanonische Zinsen/Renditen-Einfügeposition fehlt."]
+            insertion_at = anchor.end() if breadth_line else anchor.start()
+        report_text = (
+            report_text[:insertion_at] + "\nZinsen/Renditen: "
+            + rates_line_value + "\n" + report_text[insertion_at:]
+        )
+    else:
+        return report_text, [
+            f"Markt-Snapshot nicht veröffentlicht: Zinsen/Renditen-Zeile ist nicht eindeutig (Anzahl={len(rates_matches)})."
+        ]
 
     # Market breadth A+C: every sector ETF uses its own 50 valid adjusted
     # closes. Current coverage is independent per ETF; historical changes use
@@ -1977,6 +2054,18 @@ def append_live_market_snapshot(
         if current_valid else
         "- Marktbreite-Proxy: NICHT VERFÜGBAR; Coverage 0/11."
     )
+    # The report gate reads one structured SMA50 numerator/denominator from
+    # the marked snapshot; the full provenance row remains in the canonical
+    # Market-First field below.
+    lines.append(
+        f"- Marktbreite Sektor-ETFs SMA50: {current_above}/{current_valid}; XNYS-Stichtag={session_cutoff.isoformat()}; "
+        f"Universum={len(sector_etfs)}; Coverage={current_valid}/{len(sector_etfs)}; "
+        f"Quelle={breadth_observation['source']}; Status={breadth_observation['status']}."
+        if current_valid else
+        f"- Marktbreite Sektor-ETFs SMA50: NICHT VERFÜGBAR; XNYS-Stichtag={session_cutoff.isoformat()}; "
+        f"Universum={len(sector_etfs)}; Coverage=0/{len(sector_etfs)}; "
+        f"Quelle={breadth_observation['source']}; Status=UNAVAILABLE."
+    )
 
     # S&P 500 comparison remains descriptive. It uses exact XNYS endpoints
     # and never feeds an operational gate.
@@ -2048,6 +2137,7 @@ def append_live_market_snapshot(
         + breadth_delta_text(5) + "; " + breadth_delta_text(10)
     )
     canonical_market_field = "; ".join(canonical_market_items)
+    risk_cutoff_date = pd.Timestamp(risk_session_cutoff).date().isoformat()
 
     def _rebuild_market_field(match):
         body = match.group(2)
@@ -2069,6 +2159,65 @@ def append_live_market_snapshot(
         lambda m: m.group(1) + canonical_market_field,
         report_text,
     )
+
+    def _insert_executive_field_before_macro(text, field_line):
+        macro_heading = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$", text
+        )
+        section_two_heading = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?2[ \t]*[.·][ \t]*"
+            r"(?:Relative Stärke und Kapitalrotation|Thesen-Update)\b[^\r\n]*$", text
+        )
+        anchor = macro_heading or section_two_heading
+        if anchor is None:
+            return None
+        return text[:anchor.start()].rstrip() + "\n" + field_line + "\n\n" + text[anchor.start():]
+
+    # Gemini may omit the two mandatory Market-First fields entirely. They are
+    # deterministic renderings of the just-built source observations, so add
+    # them when absent; never leave the gates dependent on model compliance.
+    breadth_field_pattern = re.compile(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Indizes/Marktbreite|Indizes und Marktbreite)(?:\*\*)?[ \t]*:"
+    )
+    breadth_field_matches = list(breadth_field_pattern.finditer(report_text))
+    if len(breadth_field_matches) == 0:
+        inserted = _insert_executive_field_before_macro(
+            report_text, "Indizes/Marktbreite: " + canonical_market_field
+        )
+        if inserted is None:
+            return report_text, ["Markt-Snapshot vorhanden, aber Einfügeposition für Indizes/Marktbreite fehlt."]
+        report_text = inserted
+    elif len(breadth_field_matches) > 1:
+        return report_text, [
+            f"Markt-Snapshot nicht veröffentlicht: Indizes/Marktbreite-Feld ist nicht eindeutig (Anzahl={len(breadth_field_matches)})."
+        ]
+
+    risk_field_pattern = (
+        r"(?im)^([ \t]*(?:[-*•]\s*)?(?:\*\*)?Dollar/Liquidität/Volatilität"
+        r"(?:\*\*)?\s*:\s*)([^\r\n]*)$"
+    )
+    risk_field_matches = list(re.finditer(risk_field_pattern, report_text))
+    if len(risk_field_matches) > 1:
+        return report_text, [
+            f"Markt-Snapshot nicht veröffentlicht: Dollar/Liquidität/Volatilität-Feld ist nicht eindeutig (Anzahl={len(risk_field_matches)})."
+        ]
+    if not risk_field_matches:
+        dollar_risk_label = "DXY" if dxy_source_symbol == "DX-Y.NYB" else (
+            "UUP (US-Dollar-ETF)" if dxy_source_symbol == "UUP" else "Dollarproxy"
+        )
+        risk_value = (
+            f"VIX: {vix:.2f}" if vix is not None else "VIX: NICHT VERFÜGBAR"
+        ) + "; " + (
+            f"{dollar_risk_label}: {dxy:.2f}" if dxy is not None
+            else "Dollarproxy: NICHT VERFÜGBAR"
+        ) + "; gemeinsamer Datenstichtag: " + risk_cutoff_date
+        inserted = _insert_executive_field_before_macro(
+            report_text, "Dollar/Liquidität/Volatilität: " + risk_value
+        )
+        if inserted is None:
+            return report_text, ["Markt-Snapshot vorhanden, aber Einfügeposition für Dollar/Liquidität/Volatilität fehlt."]
+        report_text = inserted
+
     lines.append(
         f"- Quellen: Index-/Risikofelder gemäß Yahoo Finance; SPY/Sektor-ETFs: {adjusted_source_summary} "
         "(total-return-adjusted; Quelle je RS-Zeile)."
@@ -2330,6 +2479,7 @@ def append_live_market_snapshot(
     common_cutoff = pd.Timestamp(session_cutoff) if session_cutoff is not None else None
 
     risk_cutoff = pd.Timestamp(risk_session_cutoff)
+    risk_cutoff_date = risk_cutoff.date().isoformat()
 
     def close_at_risk_cutoff(symbol):
         series = all_series.get(symbol)
@@ -2676,7 +2826,8 @@ def append_live_market_snapshot(
     report_text = report_text[:insertion.start()] + block + "\n" + report_text[insertion.start():]
     if public_five_part:
         section3 = re.search(
-            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*[^\r\n]*$",
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*"
+            r"Thesen, Szenarien und Vorschau\b[^\r\n]*$",
             report_text,
         )
         if not section3:

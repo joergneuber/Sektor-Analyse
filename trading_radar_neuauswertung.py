@@ -44,7 +44,8 @@ Kurzbegründung: <quellengebundene Einordnung>
 Stützende Evidenz: <konkrete Beobachtungen mit Messwert, Einheit, Zeitraum und Quelle soweit verfügbar>
 Gegenbelege: <konkrete widersprechende Beobachtungen oder ausdrückliche Feststellung, dass keine belastbaren Gegenbelege vorliegen>
 Datenlücken und Revisionen: <konkrete fehlende, vorläufige oder revidierte Daten und ihre Auswirkung oder ausdrückliche Feststellung, dass keine bekannt sind>
-Makro-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+Makro-Datenpaket-Gate: <FREIGEGEBEN|GESPERRT – exakt aus dem autoritativen Python-Makro-Datenpaket übernehmen>
+Makrophasen-Gate: <FREIGEGEBEN|GESPERRT – wird deterministisch aus Status und Makro-Datenpaket-Gate validiert; keine eigene Modellentscheidung>
 
 ZULÄSSIGE KERNPHASEN (ausschließlich exakt diese fünf): Aufschwung; Hochkonjunktur; Abschwung; Tiefpunkt; Erholung.
 STAGFLATION ist ein separat auszuweisender, überlappender Sonderzustand und niemals eine sechste Phase oder ein Wert des Feldes "Phase". Er kann parallel zu einer Kernphase ausgewiesen werden.
@@ -56,7 +57,7 @@ FELDKONSISTENZ:
 - NICHT EINDEUTIG: Phase und Übergang nach bleiben beide leer; die unzureichende oder widersprüchliche Datenlage wird konkret erläutert.
 - Sonderzustand ist unabhängig vom Phasenstatus entweder STAGFLATION oder KEINER; er ersetzt niemals die Kernphase.
 
-Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Feld Makro-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen.
+Keine drei Szenarien in einem festen Base-/Bull-/Bear-Schema erzwingen; keine schematische Base-/Bull-/Bear-Matrix und keine Pflicht zu drei Szenarien ausgeben. Abschnitt 3 darf ein wahrscheinlichstes Szenario und eine oder mehrere klar begründete Alternativen beschreiben; keine festen Szenariolabels, Scores, Punkteschwellen, Gewichte, numerischen oder erfundenen Wahrscheinlichkeiten und keine künstlichen Mindestzahlen von Indikatoren einführen. Fehlende Werte bleiben unbekannt und werden nicht imputiert. Makrophase, SPY-relative Sektorstärke und deskriptive Marktbreite sind drei unabhängige Analyseachsen; Divergenzen dürfen erläutert werden, aber weder eine Phase bestimmen noch ein operatives Gate oder eine Handelsfreigabe auslösen. Das Makro-Datenpaket-Gate ist keine Modellentscheidung: Status ausschließlich unverändert aus dem bestehenden Python-Makro-Gate übernehmen; niemals selbst berechnen, umdeuten, herab- oder heraufstufen. Das Makrophasen-Gate wird deterministisch durch den Validator gesperrt, wenn Status GEMISCHT/NICHT EINDEUTIG oder das Datenpaket-Gate GESPERRT ist; andernfalls ist es FREIGEGEBEN.
 Quantitative 10Y-TIPS-Realrenditen dürfen nur mit eindeutiger Serienkennung (FRED: DFII10) und dem zugehörigen Datenstand als Evidenz verwendet werden. Fehlt diese Bindung, Wert nicht als Stütze/Gegenbeleg verwenden und die Datenlücke benennen.
 """
 
@@ -378,13 +379,22 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
             payload = extract_thesis_json(text)
         except ValueError as exc:
             return [str(exc)]
-    section2 = re.search(
-        r"(?ims)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*\r?\n"
-        r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar\b)", text,
-    )
-    if not section2:
-        return ["Thesen-ID-Abgleich: lesbarer Abschnitt 2 fehlt"]
-    section2_text = section2.group(1)
+    five_part_sections = __import__("trading_radar_five_part").extract_public_sections(text)
+    if "thesen_szenarien_vorschau" in five_part_sections:
+        section_match = re.search(
+            r"(?ims)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Thesen, Szenarien und Vorschau[^\r\n]*\r?\n"
+            r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?4\s*[.·]\s*Technische Kandidaten und Trading\b)", text,
+        )
+        missing_message = "Thesen-ID-Abgleich: lesbarer Abschnitt 3 (Thesen, Szenarien und Vorschau) fehlt"
+    else:
+        section_match = re.search(
+            r"(?ims)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*\r?\n"
+            r"(.*?)(?=^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar\b)", text,
+        )
+        missing_message = "Thesen-ID-Abgleich: lesbarer Abschnitt 2 fehlt"
+    if not section_match:
+        return [missing_message]
+    section2_text = section_match.group(1)
     # Machine-readable JSON IDs are never readable-section IDs, regardless of
     # representation (canonical fence, generic JSON fence, or naked marker +
     # raw object). For naked JSON, decode exactly one object after the marker
@@ -929,12 +939,54 @@ def _normalize_canonical_macro_phase_block(report: str) -> str:
     )
     if not heading:
         return text
-    gate = re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Makro-Datenpaket-Gate|Makro-Gate)(?:\*\*)?[ \t]*:", text[heading.end():])
+    gate = re.search(r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?(?:Makro-Datenpaket-Gate|Makro-Gate)(?:\*\*)?[ \t]*:[^\r\n]*", text[heading.end():])
     if not gate:
         return text
     block_start = heading.end()
     block_end = heading.end() + gate.end()
+    # When the split public contract is already present, include its second
+    # gate line in the normalization span as well.
+    phase_gate_line = re.match(
+        r"\r?\n[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Makrophasen-Gate(?:\*\*)?[ \t]*:[^\r\n]*",
+        text[block_end:],
+        re.I,
+    )
+    if phase_gate_line:
+        block_end += phase_gate_line.end()
     block = text[block_start:block_end]
+
+    # Backward-compatible migration: the legacy Makro-Gate was the exact
+    # authoritative Python data-package status. Preserve it byte-for-byte as
+    # Makro-Datenpaket-Gate, then derive only the separate phase gate using the
+    # same deterministic rule enforced by trading_radar_report_gate.
+    legacy_gate = list(re.finditer(
+        r"(?im)^([ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Makro-Gate(?:\*\*)?[ \t]*:[ \t]*)(FREIGEGEBEN|GESPERRT)[ \t]*$",
+        block,
+    ))
+    public_data_gates = list(re.finditer(
+        r"(?im)^([ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Makro-Datenpaket-Gate(?:\*\*)?[ \t]*:[ \t]*)(FREIGEGEBEN|GESPERRT)[ \t]*$",
+        block,
+    ))
+    if len(legacy_gate) == 1 and not public_data_gates and not re.search(
+        r"(?im)^\s*Makrophasen-Gate\s*:", block
+    ):
+        status_match = re.search(r"(?im)^\s*Status\s*:\s*(EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG)\s*$", block)
+        if status_match:
+            data_status = legacy_gate[0].group(2)
+            phase_status = (
+                "GESPERRT"
+                if status_match.group(1).upper() in {"GEMISCHT", "NICHT EINDEUTIG"}
+                or data_status == "GESPERRT"
+                else "FREIGEGEBEN"
+            )
+            old_line = legacy_gate[0]
+            new_lines = (
+                old_line.group(1).replace("Makro-Gate", "Makro-Datenpaket-Gate")
+                + data_status + "\n"
+                + old_line.group(1).split(":", 1)[0].replace("Makro-Gate", "Makrophasen-Gate")
+                + ": " + phase_status
+            )
+            block = block[:old_line.start()] + new_lines + block[old_line.end():]
 
     def field_match(label: str):
         return re.search(
@@ -982,6 +1034,32 @@ def _normalize_canonical_macro_phase_block(report: str) -> str:
         )
         for start_pos, end_pos, value in ordered:
             block = block[:start_pos] + value + block[end_pos:]
+
+    # Reconcile the derived phase gate after fail-closed phase normalization.
+    # The data-package gate is never changed by this step.
+    public_data_gate = re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Makro-Datenpaket-Gate\s*:\s*(FREIGEGEBEN|GESPERRT)\s*$",
+        block,
+    )
+    public_phase_gate = re.search(
+        r"(?im)^([ \t]*(?:[-*•][ \t]*)?)Makrophasen-Gate([ \t]*:[ \t]*)(FREIGEGEBEN|GESPERRT)[ \t]*$",
+        block,
+    )
+    normalized_status = re.search(
+        r"(?im)^\s*Status\s*:\s*(EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG)\s*$",
+        block,
+    )
+    if public_data_gate and public_phase_gate and normalized_status:
+        expected_phase_gate = (
+            "GESPERRT"
+            if normalized_status.group(1).upper() in {"GEMISCHT", "NICHT EINDEUTIG"}
+            or public_data_gate.group(1) == "GESPERRT"
+            else "FREIGEGEBEN"
+        )
+        block = (
+            block[:public_phase_gate.start(3)] + expected_phase_gate
+            + block[public_phase_gate.end(3):]
+        )
     return text[:block_start] + block + text[block_end:]
 
 
@@ -2406,6 +2484,18 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     text = str(report or "")
     existing_blocks = [item[0] for item in _thesis_json_fences(text)
                        if item[2] in {"canonical", "json_marker"}]
+    five_part_sections = __import__("trading_radar_five_part").extract_public_sections(text)
+    if all(key in five_part_sections for key in (
+        "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation",
+        "thesen_szenarien_vorschau", "technische_kandidaten_trading",
+        "portfolio_auswirkung",
+    )):
+        # The five-part contract has a different thesis section and no legacy
+        # 2. Thesen-Update / 3. Ereignisradar boundaries. Do not silently
+        # synthesize or relocate a thesis block using legacy section assumptions.
+        # Existing JSON is validated by validate_radar_report_strict below;
+        # a missing/invalid block remains a hard failure.
+        return text, False
 
     heading = re.compile(r"(?im)^[ \t]*(?:#{1,6}\s*)?(\d+)\s*[.·]\s*([^\r\n]+?)\s*$")
     found = list(heading.finditer(text))
@@ -2818,6 +2908,22 @@ def validate_radar_report_strict(report: str) -> list[str]:
     errors: list[str] = []
     if not text.strip():
         return ["Radar-Bericht ist leer"]
+
+    five_part_sections = __import__("trading_radar_five_part").extract_public_sections(text)
+    if all(key in five_part_sections for key in (
+        "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation",
+        "thesen_szenarien_vorschau", "technische_kandidaten_trading",
+        "portfolio_auswirkung",
+    )):
+        from trading_radar_five_part import validate_five_part_structure
+        errors.extend(validate_five_part_structure(text))
+        try:
+            payload = extract_thesis_json(text)
+            errors.extend(validate_thesis_register(payload))
+            errors.extend(validate_thesis_ids_match_report(text, payload))
+        except ValueError as exc:
+            errors.append(str(exc))
+        return list(dict.fromkeys(errors))
 
     heading_re = re.compile(
         r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?P<number>[1-8])[ \t]*·[ \t]*"

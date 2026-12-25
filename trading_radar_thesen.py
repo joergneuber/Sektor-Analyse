@@ -257,14 +257,25 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
             ) + "\n```"
             text = text[:block_match.start()] + replacement + text[block_match.end():]
 
-    section2 = re.search(
-        r"(?im)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*$",
-        text,
-    )
-    section3 = re.search(
-        r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar[^\r\n]*$",
-        text,
-    )
+    five_part_sections = __import__("trading_radar_five_part").extract_public_sections(text)
+    if "thesen_szenarien_vorschau" in five_part_sections:
+        section2 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Thesen, Szenarien und Vorschau[^\r\n]*$",
+            text,
+        )
+        section3 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?4\s*[.·]\s*Technische Kandidaten und Trading[^\r\n]*$",
+            text,
+        )
+    else:
+        section2 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*$",
+            text,
+        )
+        section3 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar[^\r\n]*$",
+            text,
+        )
     if not section2 or not section3 or section2.start() >= section3.start():
         return text
     body_start, body_end = section2.end(), section3.start()

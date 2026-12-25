@@ -2975,7 +2975,28 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
     observation_records = []
     conflict_observation_records = []
     conflict_observation_groups = []
-    for line in text.splitlines():
+    snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        text,
+    )
+    snapshot_start = snapshot_match.start(1) if snapshot_match else -1
+    snapshot_end = snapshot_match.end(1) if snapshot_match else -1
+    line_offset = 0
+    for raw_line in text.splitlines(keepends=True):
+        in_live_snapshot = (
+            snapshot_match is not None
+            and line_offset >= snapshot_start
+            and line_offset < snapshot_end
+        )
+        line_offset += len(raw_line)
+        line = raw_line.rstrip("\r\n")
+        # The marked live snapshot row is independently validated by
+        # _validate_five_part_live_market_delta_consistency. It mirrors the
+        # one canonical Zinsen/Renditen observation and must not be counted
+        # as a second formal US-10Y publication.
+        if in_live_snapshot and re.search(r"(?i)^\s*-\s*US-10J-Rendite\s*\(\^TNX\):", line):
+            continue
         if _is_us10y_conflict_line(line):
             # Keep the role as part of the identity. Equal numeric values do
             # not make Makro and Live interchangeable provenance records.
@@ -3732,7 +3753,19 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
     strength. Executive prose, thesis counter-evidence and the compact register
     must agree with those current-source values.
     """
-    executive = _section_body(text, 1, SECTION_NAMES[0])
+    from trading_radar_five_part import extract_public_sections
+    five_part_sections = extract_public_sections(str(text or ""))
+    if all(key in five_part_sections for key in (
+        "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation",
+        "thesen_szenarien_vorschau",
+    )):
+        executive = five_part_sections["gesamtmarkt_marktregime"]
+        thesis = five_part_sections["thesen_szenarien_vorschau"]
+        asset = five_part_sections["relative_staerke_kapitalrotation"]
+    else:
+        executive = _section_body(text, 1, SECTION_NAMES[0])
+        thesis = _section_body(text, 2, SECTION_NAMES[1])
+        asset = _section_body(text, 4, SECTION_NAMES[3])
     # The predecessor delta and its removed-item archive are historical
     # evidence, not current market observations. Keep them in the report, but
     # exclude them from current-value consistency checks (M-11).
@@ -3748,8 +3781,6 @@ def validate_executive_market_metric_consistency(text: str) -> list[str]:
         "",
         executive_current,
     )
-    thesis = _section_body(text, 2, SECTION_NAMES[1])
-    asset = _section_body(text, 4, SECTION_NAMES[3])
     errors: list[str] = []
 
     snapshot = re.search(
@@ -4505,8 +4536,8 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         )
 
     patterns = (
-        ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|^\s*\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|^\s*\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"(?i)(?:Cboe\s+Volatility\s+Index\s*(?:\(\s*\^VIX\s*\))?|Volatilität\s+VIX|\bVIX)\s*(?:[-–—]\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf|(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)\s+(?:bei|auf)|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"(?i)(?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,120}?(?:liegen|liegt|steht|notiert)?\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
@@ -4657,8 +4688,16 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                 if re.search(r"(?i)DXY\s*\(DX-Y\.NYB\)|DX-Y\.NYB", current):
                     errors.append("Live-Markt-Konsistenz: DX-Future darf nicht als Spot-DXY bezeichnet werden.")
             else:
-                identity_pattern = r"(?i)(?:UUP\s*\(US-Dollar-ETF\)|\bUUP\b)[^\r\n]{0,50}?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)"
-                if re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", current):
+                identity_pattern = (
+                    r"(?i)(?:UUP\s*\(US-Dollar-ETF\)|\bUUP\b)\s*\)?"
+                    r"(?!\s*(?:1M|3M)\b)\s*"
+                    r"(?:(?:notiert|steht|liegt)\s+(?:bei|auf)\s*|bei\s*|:|=)?"
+                    r"\s*([0-9]+(?:[.,][0-9]+)?)(?!\s*%)"
+                )
+                if (
+                    re.search(r"(?i)DXY|DX-Y\.NYB|DX=F", current)
+                    and not re.search(r"(?i)NICHT VERFÜGBAR|NOT AVAILABLE", current)
+                ):
                     errors.append("Live-Markt-Konsistenz: UUP-ETF darf nicht als DXY-Index oder DX-Future bezeichnet werden.")
             for match in re.finditer(identity_pattern, current):
                 if _is_explicit_predecessor_value(current, match.start()):
@@ -4911,16 +4950,26 @@ def _validate_five_part_sector_rs_consistency(text: str) -> list[str]:
                 except (TypeError, ValueError, OverflowError):
                     continue
 
+                value_end = value_position + len(value_match.group(1))
+                next_ticker_starts = [
+                    candidate.start() for candidate in ticker_matches
+                    if candidate.start() > max(value_end, nearest_ticker.end())
+                ]
+                observation_end = min(next_ticker_starts) if next_ticker_starts else len(searchable)
+                observation_tail = searchable[value_end:observation_end]
+                # Bind the date to the exact RS value. A different metric earlier
+                # on the same narrative line (e.g. gold futures dated 23 Dec)
+                # must not become the date of a later XLE observation dated 24 Dec.
                 rs_date_match = re.search(
                     r"(?i)\bSektor-RS-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
-                    line,
+                    observation_tail,
                 )
                 if rs_date_match:
                     observed_date = rs_date_match.group(1)
                 elif not is_candidate_section:
                     generic_date = re.search(
                         r"(?i)\b(?:Datenstichtag|Datenstand)\s*:\s*(20\d{2}-\d{2}-\d{2})",
-                        line,
+                        observation_tail,
                     )
                     observed_date = generic_date.group(1) if generic_date else matrix_date
                 else:
@@ -5151,7 +5200,7 @@ def validate_report(text: str) -> list[str]:
         risk_line,
     )
     dxy_risk_values = re.findall(
-        r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollarproxy)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
+        r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollar[- ]?proxy(?:\s+UUP(?:\s*\(US-Dollar-ETF\))?)?)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
         risk_line,
     )
     invalid_dxy_labels = [

@@ -15,6 +15,36 @@ ALPACA_ADJUSTED_PANEL_SYMBOLS = (
 )
 
 
+def _normalize_daily_session_index(frame, *, symbol: str):
+    """Normalize daily-bar labels before combining providers.
+
+    Daily OHLCV indexes identify exchange sessions, not instants in time.
+    Yahoo commonly returns timezone-naive session labels while Alpaca may
+    return timezone-aware labels. Removing timezone metadata (without
+    converting the wall-clock date) preserves the provider's session label;
+    normalizing to midnight makes the indexes joinable. Invalid or colliding
+    session labels fail closed instead of silently dropping/overwriting bars.
+    """
+    import pandas as pd
+
+    if frame is None or frame.empty:
+        return frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
+    normalized = frame.copy()
+    index = pd.DatetimeIndex(pd.to_datetime(normalized.index, errors="coerce"))
+    if index.hasnans:
+        raise ValueError(f"{symbol}: daily-bar index contains invalid session labels")
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    index = index.normalize()
+    if index.has_duplicates:
+        duplicates = sorted({value.date().isoformat() for value in index[index.duplicated(keep=False)]})
+        raise ValueError(
+            f"{symbol}: multiple bars collapse onto the same daily session: {duplicates}"
+        )
+    normalized.index = index
+    return normalized.sort_index()
+
+
 def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
     """Fetch one complete, corporate-action-adjusted daily panel from Alpaca.
 
@@ -132,13 +162,20 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
             if not clean["Close"].notna().any():
                 rejected.append((symbol, "CLOSE_INVALID"))
                 continue
-            accepted[symbol] = clean
+            try:
+                accepted[symbol] = _normalize_daily_session_index(clean, symbol=symbol)
+            except (TypeError, ValueError) as exc:
+                rejected.append((symbol, f"INVALID_DAILY_SESSION_INDEX:{type(exc).__name__}"))
 
         alpaca_accepted, alpaca_rejected = _fetch_alpaca_adjusted_panel(
             panel_symbols, client=alpaca_client, request_factory=alpaca_request_factory
         )
-        accepted.update(alpaca_accepted)
         rejected.extend(alpaca_rejected)
+        for symbol, frame in alpaca_accepted.items():
+            try:
+                accepted[symbol] = _normalize_daily_session_index(frame, symbol=symbol)
+            except (TypeError, ValueError) as exc:
+                rejected.append((symbol, f"INVALID_DAILY_SESSION_INDEX:{type(exc).__name__}"))
         result = pd.concat(accepted, axis=1).sort_index() if accepted else pd.DataFrame()
         result.attrs["trading_radar_market_source"] = "Yahoo Finance + Alpaca Adjustment.ALL"
         result.attrs["trading_radar_market_symbols_requested"] = requested
