@@ -4102,7 +4102,24 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             errors.append(f"Live-Markt-Konsistenz: {label} ist numerisch nicht lesbar.")
             return None
 
-    expected_sp = read_unique(
+    sp_snapshot_line = next((
+        line for line in snapshot.splitlines()
+        if re.search(r"(?i)^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:", line)
+    ), "")
+    # A disputed Yahoo max/5d close is allowed only as an explicit, structured
+    # data gap. It is not a numeric observation and must never be replaced by
+    # a cached/macro value. The gap contract requires both unavailable horizons,
+    # the exact conflict reason, the source/date and a machine-readable status.
+    sp_conflict_gap = bool(
+        re.search(r"(?i):\s*NICHT VERFÜGBAR\s*;\s*1M\s+NICHT VERFÜGBAR", sp_snapshot_line)
+        and re.search(r"(?i);\s*3M\s+NICHT VERFÜGBAR", sp_snapshot_line)
+        and sp_snapshot_line.count("YF_SOURCE_CLOSE_CONFLICT") >= 2
+        and re.search(r"(?i)Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}", sp_snapshot_line)
+        and re.search(r"(?i)Quelle\s*:\s*Yahoo Finance\s*\(\^GSPC\)", sp_snapshot_line)
+        and re.search(r"(?i)Status\s*:\s*SOURCE_CONFLICT", sp_snapshot_line)
+        and re.search(r"(?i)Grund\s*:\s*SOURCE_CONFLICT", sp_snapshot_line)
+    )
+    expected_sp = None if sp_conflict_gap else read_unique(
         r"^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:\s*letzter Schluss\s*"
         r"([0-9]+(?:[.,][0-9]+)?)", "S&P-500-Schlussstand"
     )
@@ -4209,6 +4226,11 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
                     )
             values = [m.group(1) for m in current_matches]
             values.extend(m.group(1) for m in after_matches)
+            if sp_conflict_gap and is_sp and values:
+                errors.append(
+                    "Live-Markt-Konsistenz: S&P-500-Konflikt ist als Datenlücke gesperrt; "
+                    "ein numerischer aktueller Delta-/Nachher-Wert ist unzulässig."
+                )
             if expected is not None:
                 for raw in values:
                     actual = float(raw.replace(",", "."))
@@ -4222,6 +4244,20 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
     # predecessor block, including short forms. Historical values remain in
     # the excluded delta block and are therefore not false positives.
     for line in current_executive.splitlines():
+        if sp_conflict_gap and re.search(r"(?i)\^GSPC|S&P\s*500", line):
+            current_sp_numbers = re.findall(
+                r"(?i)(?:bei|notiert\s+bei|schließt\s+bei|Schlusskurs\s+|Nachher\s*:\s*)\s*"
+                r"([0-9]+(?:[.,][0-9]+)?)", line
+            )
+            current_sp_numbers.extend(re.findall(
+                r"(?i)\b(?:1M|3M)(?:[- ]Performance)?\s*[:=]?\s*"
+                r"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", line
+            ))
+            if current_sp_numbers:
+                errors.append(
+                    "Live-Markt-Konsistenz: S&P-500-Konflikt ist als Datenlücke gesperrt; "
+                    "ein aktueller numerischer Ersatzwert ist unzulässig."
+                )
         if expected_sp is not None and re.search(r"(?i)S&P\s*500", line):
             match = re.search(
                 r"(?i)(?:bei|notiert\s+bei|schließt\s+bei)\s*"
@@ -4247,6 +4283,15 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
     # Section 2 often repeats the dollar level in the relative-strength
     # overview. It is current context, not a historical predecessor value.
     for line in relative.splitlines():
+        if sp_conflict_gap and re.search(r"(?i)\^GSPC|S&P\s*500", line) and re.search(
+            r"(?i)(?:bei|notiert\s+bei|Schlusskurs\s+|\b1M(?:[- ]Performance)?\s*[:=]?\s*|"
+            r"\b3M(?:[- ]Performance)?\s*[:=]?\s*)"
+            r"[+-]?[0-9]+(?:[.,][0-9]+)?\s*%?", line
+        ):
+            errors.append(
+                "Live-Markt-Konsistenz: S&P-500-Konflikt ist als Datenlücke gesperrt; "
+                "ein aktueller numerischer Ersatzwert in Abschnitt 2 ist unzulässig."
+            )
         if expected_dxy is None or not re.search(r"(?i)\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line):
             continue
         match = re.search(
@@ -4260,6 +4305,37 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
                 f"Live-Markt-Konsistenz: DXY in Abschnitt 2 ({match.group(1)}) "
                 f"widerspricht Snapshot ({expected_dxy:.2f})."
             )
+
+    # The conflict lock applies to every current public section, not just the
+    # Executive/RS prose. Explicitly historical observations remain permitted.
+    if sp_conflict_gap:
+        for section_key in (
+            "thesen_szenarien_vorschau",
+            "technische_kandidaten_trading",
+            "portfolio_auswirkung",
+        ):
+            for line in sections.get(section_key, "").splitlines():
+                if not re.search(r"(?i)\^GSPC|S&P\s*500", line):
+                    continue
+                if re.search(
+                    r"(?i)historisch|Vorher|Vorjahr|letzter Bericht|damals|zum damaligen|"
+                    r"historical|previous report|prior close",
+                    line,
+                ):
+                    continue
+                current_value = re.search(
+                    r"(?i)(?:bei|notiert\s+bei|steht\s+bei|Schlusskurs(?:\s+von)?|"
+                    r"Schlussstand(?:\s+von)?|Nachher\s*:)\s*"
+                    r"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*(?:Punkten|Punkte)?|"
+                    r"\b(?:1M|3M)(?:[- ]Performance)?\s*[:=]?\s*"
+                    r"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%",
+                    line,
+                )
+                if current_value:
+                    errors.append(
+                        "Live-Markt-Konsistenz: S&P-500-Konflikt ist als Datenlücke gesperrt; "
+                        f"aktueller numerischer Ersatzwert in {section_key} ist unzulässig."
+                    )
     return list(dict.fromkeys(errors))
 
 

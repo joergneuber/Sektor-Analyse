@@ -288,6 +288,41 @@ def _quality_checked_histories(result: dict[str, pd.DataFrame]) -> dict[str, pd.
     return checked
 
 
+_KNOWN_YF_SOURCE_CONFLICTS = {
+    "^GSPC": [{
+        "ticker": "^GSPC",
+        "source": "Yahoo Finance max/5d",
+        "observed_dates": ["2026-12-22", "2026-12-23"],
+        "status": "UNRESOLVED",
+        "reason_code": "YF_SOURCE_CLOSE_CONFLICT",
+        "policy": "FAIL_CLOSED",
+    }]
+}
+
+
+def _known_yf_source_conflicts(ticker: str) -> list[dict]:
+    """Return durable, unresolved source conflicts independent of cache state."""
+    return [dict(item) for item in _KNOWN_YF_SOURCE_CONFLICTS.get(
+        str(ticker or "").strip().upper(), []
+    )]
+
+
+def _blocked_yf_source_conflict(ticker: str, cached_conflicts=None) -> pd.DataFrame:
+    """Build a stable unavailable observation for a known unresolved source conflict."""
+    symbol = str(ticker or "").strip().upper()
+    conflicts = list(cached_conflicts or _known_yf_source_conflicts(symbol))
+    blocked = pd.DataFrame()
+    blocked.attrs["market_data_conflicts"] = conflicts
+    blocked.attrs["ohlcv_quality"] = {
+        "ticker": symbol,
+        "quality_status": "INCOMPLETE",
+        "reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"],
+        "rule_version": "1.4",
+        "market_data_conflicts": conflicts,
+    }
+    return blocked
+
+
 def _get_yf_histories_raw(
     tickers: list[str], *, include_persistent_ohlcv: bool = True
 ) -> dict[str, pd.DataFrame]:
@@ -314,17 +349,22 @@ def _get_yf_histories_raw(
     # die bestehende Fallback-Kette zu verlieren.
     cache_entries = _load_cache().get("entries", {})
     for ticker in unique:
-        # Legacy conflict markers are retained as a safety check for manually
-        # injected/corrupt cache entries. Cache schema v2 invalidates all markers
-        # created by the former dual-endpoint comparison.
+        # The documented ^GSPC max/5d disagreement is a durable release lock,
+        # not merely a cache marker. Cache eviction, TTL expiry or a clean max
+        # refresh cannot establish which conflicting endpoint was correct.
         cache_entry = cache_entries.get(f"yf:{ticker}", {})
         cached_conflicts = (
             cache_entry.get("market_data_conflicts", [])
             if isinstance(cache_entry, dict) else []
         )
+        if ticker.upper() == "^GSPC":
+            result[ticker] = _blocked_yf_source_conflict(
+                ticker, cached_conflicts if isinstance(cached_conflicts, list) else []
+            )
+            continue
         if isinstance(cached_conflicts, list) and cached_conflicts:
-            # Revalidate legacy conflict metadata only through the canonical
-            # max-only path; never query or compare a second Yahoo endpoint.
+            # For other symbols, the single-source max-only contract invalidates
+            # legacy dual-endpoint markers; no second endpoint is queried.
             try:
                 refreshed = (
                     _get_yf_history_raw(ticker, include_persistent_ohlcv=include_persistent_ohlcv)
@@ -606,9 +646,11 @@ def _get_yf_history_raw(
     is fetched once and cached. A second Yahoo 5d endpoint is never compared,
     merged, or used to overwrite the canonical observation.
     """
-    import yfinance as yf
-
     symbol = str(ticker or "").strip().upper()
+    if symbol == "^GSPC":
+        # Never clear or bypass this known conflict through a max-only fetch.
+        return _blocked_yf_source_conflict(symbol, _cached_yf_conflicts(symbol))
+    import yfinance as yf
     persistent = (
         _load_persistent_historical(symbol)
         if include_persistent_ohlcv and symbol != "^GSPC" else pd.DataFrame()

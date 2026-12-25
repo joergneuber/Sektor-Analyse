@@ -1493,10 +1493,9 @@ def append_live_market_snapshot(
 ) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
 
-    One canonical Yahoo max-history snapshot supplies both Close and Adj Close.
-    Missing observations remain unavailable; no retry or provider fallback exists.
-    Sector RS/breadth remain adjusted-close-only; missing Adj Close stays
-    unavailable and is never replaced with unadjusted Close.
+    Yahoo supplies index/risk instruments. One Alpaca Adjustment.ALL panel
+    supplies SPY and all eleven sector ETFs. Missing adjusted observations
+    remain unavailable and are never replaced with Yahoo/raw Close values.
     """
     import pandas as pd
     import hashlib
@@ -1547,7 +1546,7 @@ def append_live_market_snapshot(
             fetcher = build_shared_market_snapshot_fetcher()
         except Exception as exc:
             return report_text, [
-                "Markt-Snapshot nicht erstellt: gemeinsamer Yahoo-Snapshot-Adapter "
+                "Markt-Snapshot nicht erstellt: gemeinsamer Markt-Snapshot-Adapter "
                 f"nicht verfügbar ({type(exc).__name__}: {exc})"
             ]
     symbols = [
@@ -1579,6 +1578,18 @@ def append_live_market_snapshot(
         "rejected": (getattr(data, "attrs", {}) or {}).get(
             "trading_radar_market_symbols_rejected", []
         ),
+        "adjusted_panel_provider": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_adjusted_panel_provider"
+        ),
+        "adjusted_panel_adjustment": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_adjusted_panel_adjustment"
+        ),
+        "adjusted_panel_feed": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_adjusted_panel_feed"
+        ),
+        "adjusted_panel_symbols": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_adjusted_panel_symbols", []
+        ),
         "xnys_session": session_cutoff.isoformat(),
         "risk_session": risk_session_cutoff.isoformat(),
         "data": data.sort_index().sort_index(axis=1).to_json(
@@ -1588,6 +1599,7 @@ def append_live_market_snapshot(
     snapshot_sha256 = hashlib.sha256(
         json.dumps(snapshot_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     ).hexdigest()
+    snapshot_source = str(snapshot_payload.get("source") or "NICHT VERFÜGBAR")
     data.attrs["trading_radar_market_snapshot_sha256"] = snapshot_sha256
     data.attrs["trading_radar_market_snapshot_assembled_at_utc"] = snapshot_clock.isoformat()
 
@@ -1604,7 +1616,7 @@ def append_live_market_snapshot(
         market_rejections[str(rejected_symbol).strip()] = str(rejected_reason).strip() or "REJECTED"
 
     def _series_for_fields(symbol, fields):
-        """Extract one ticker series from the immutable shared Yahoo snapshot."""
+        """Extract one ticker series from the immutable shared multi-provider snapshot."""
         try:
             frame = data
             values = None
@@ -1641,11 +1653,10 @@ def append_live_market_snapshot(
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
 
-    # Exactly one immutable Yahoo max-history payload is authoritative for this
-    # run. No per-symbol retries, 5d requests, auto-adjust requests or other
-    # providers may supplement or replace observations from this payload.
+    # The corporate-action-adjusted panel is a single Alpaca Adjustment.ALL
+    # request. Yahoo Close is never a substitute for its adjusted ETF series.
     series_source_by_symbol = {
-        symbol: "Yahoo Finance Adj Close"
+        symbol: "Alpaca Adjustment.ALL"
         for symbol in ("SPY", "XLB", "XLC", "XLE", "XLF", "XLI",
                        "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY")
     }
@@ -1744,13 +1755,13 @@ def append_live_market_snapshot(
         return f"{value:+.2f}{suffix}" if value is not None else "NICHT VERFÜGBAR"
 
     now = snapshot_clock.replace(microsecond=0).isoformat()
-    adjusted_source_summary = "Yahoo Finance Adj Close (ein Snapshot)"
+    adjusted_source_summary = "Alpaca Adjustment.ALL / IEX (ein gemeinsamer 12-Symbol-Panelabruf)"
     lines = [
         "",
         "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
         f"- Datenstand UTC: {now}",
         (
-            f"- Marktdaten-Snapshot: Quelle=Yahoo Finance; "
+            f"- Marktdaten-Snapshot: Quelle={snapshot_source}; "
             f"Abruf-UTC={snapshot_clock.isoformat()}; "
             f"XNYS-Stichtag={session_cutoff.isoformat()}; "
             f"VIX/DXY-Stichtag={risk_session_cutoff.isoformat()}; "
@@ -1762,7 +1773,7 @@ def append_live_market_snapshot(
         r1 = pct(symbol, 21, require_session=True)
         r3 = pct(symbol, 63, require_session=True)
         rejected_reason = market_rejections.get(symbol)
-        if rejected_reason == "SOURCE_CONFLICT":
+        if rejected_reason in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"}:
             reason = "SOURCE_CONFLICT"
         elif close is None:
             reason = "NO_EXACT_SESSION_OR_NO_DATA"
@@ -1770,13 +1781,15 @@ def append_live_market_snapshot(
             reason = "INSUFFICIENT_VALID_HISTORY"
         else:
             reason = "NONE"
-        if rejected_reason == "SOURCE_CONFLICT":
+        if rejected_reason in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"}:
             reason = "SOURCE_CONFLICT"
         status = "AVAILABLE" if close is not None and r1 is not None and r3 is not None else (
-            "SOURCE_CONFLICT" if rejected_reason == "SOURCE_CONFLICT" else "PARTIAL_OR_UNAVAILABLE"
+            "SOURCE_CONFLICT" if rejected_reason in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"} else "PARTIAL_OR_UNAVAILABLE"
         )
         close_text = f"{close:.2f}" if close is not None else "NICHT VERFÜGBAR"
         reason_detail = (
+            "YF_SOURCE_CLOSE_CONFLICT (Datenlücke: widersprüchliche Yahoo-Beobachtungen; keine Auswahl eines Endpunkts)"
+            if rejected_reason == "YF_SOURCE_CLOSE_CONFLICT" else
             "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
             if reason == "NO_EXACT_SESSION_OR_NO_DATA" else reason
         )

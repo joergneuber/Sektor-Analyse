@@ -9,36 +9,122 @@ from __future__ import annotations
 from typing import Callable
 
 
-def build_shared_market_snapshot_fetcher() -> Callable:
-    """Return a fetcher compatible with ``append_live_market_snapshot``.
+ALPACA_ADJUSTED_PANEL_SYMBOLS = (
+    "SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP",
+    "XLRE", "XLU", "XLV", "XLY",
+)
 
-    Every symbol is supplied by the single canonical Yahoo max-history
-    snapshot. No 5d, auto-adjusted, individual-history, or Alpaca fallback is
-    wired into the production Trading Radar. Missing/invalid symbols remain missing and are
-    rejected by the downstream exact-session and coverage gates.
+
+def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
+    """Fetch one complete, corporate-action-adjusted daily panel from Alpaca.
+
+    Adjustment.ALL is mandatory. A partial response is returned per symbol as
+    missing; no Yahoo Close/Adj Close value is substituted for this panel.
+    """
+    import os
+    from datetime import datetime, timedelta, timezone
+    import pandas as pd
+
+    requested = list(dict.fromkeys(str(x).strip().upper() for x in symbols if str(x).strip()))
+    if not requested:
+        return {}, [(x, "NO_SYMBOL") for x in requested]
+    key = os.environ.get("ALPACA_KEY")
+    secret = os.environ.get("ALPACA_SECRET")
+    if client is None:
+        if not key or not secret:
+            return {}, [(symbol, "ALPACA_CREDENTIALS_MISSING") for symbol in requested]
+        try:
+            from alpaca.data.historical import StockHistoricalDataClient
+            client = StockHistoricalDataClient(key, secret)
+        except Exception as exc:
+            return {}, [(symbol, f"ALPACA_CLIENT_UNAVAILABLE:{type(exc).__name__}") for symbol in requested]
+    if request_factory is None:
+        try:
+            from alpaca.data.enums import Adjustment, DataFeed
+            from alpaca.data.requests import StockBarsRequest
+            from alpaca.data.timeframe import TimeFrame
+            request_factory = lambda **kwargs: StockBarsRequest(
+                **kwargs, timeframe=TimeFrame.Day, adjustment=Adjustment.ALL,
+                feed=DataFeed.IEX,
+            )
+        except Exception as exc:
+            return {}, [(symbol, f"ALPACA_SDK_UNAVAILABLE:{type(exc).__name__}") for symbol in requested]
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=420)
+    try:
+        request = request_factory(symbol_or_symbols=requested, start=start, end=end)
+        response = client.get_stock_bars(request)
+        bars = getattr(response, "df", None)
+        if not isinstance(bars, pd.DataFrame) or bars.empty:
+            return {}, [(symbol, "ALPACA_PANEL_EMPTY") for symbol in requested]
+    except Exception as exc:
+        return {}, [(symbol, f"ALPACA_PANEL_REQUEST_FAILED:{type(exc).__name__}") for symbol in requested]
+
+    accepted = {}
+    rejected = []
+    for symbol in requested:
+        try:
+            if isinstance(bars.index, pd.MultiIndex):
+                symbol_level = next((name for name in bars.index.names if str(name).lower() in {"symbol", "ticker"}), 0)
+                part = bars.xs(symbol, level=symbol_level).copy()
+            elif len(requested) == 1:
+                part = bars.copy()
+            else:
+                part = pd.DataFrame()
+            close_column = next((name for name in ("close", "Close") if name in part.columns), None)
+            if part.empty or close_column is None:
+                rejected.append((symbol, "ALPACA_SYMBOL_MISSING"))
+                continue
+            adjusted = pd.to_numeric(part[close_column], errors="coerce").dropna()
+            adjusted = adjusted[adjusted.map(lambda value: pd.notna(value) and float(value) > 0 and __import__("math").isfinite(float(value)))]
+            if adjusted.empty:
+                rejected.append((symbol, "ALPACA_ADJUSTED_CLOSE_MISSING"))
+                continue
+            accepted[symbol] = pd.DataFrame({"Adj Close": adjusted}, index=adjusted.index)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            rejected.append((symbol, "ALPACA_SYMBOL_PARSE_FAILED"))
+    return accepted, rejected
+
+
+def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_factory=None) -> Callable:
+    """Combine Yahoo index/risk observations with one Alpaca ALL-adjusted ETF panel.
+
+    Alpaca supplies SPY plus all eleven sector ETFs in one request. Yahoo is
+    restricted to index/risk/other instruments and is never an adjusted-close
+    substitute for the ETF panel.
     """
     def fetcher(symbols):
         import pandas as pd
         import market_cache
 
         requested = list(dict.fromkeys(str(symbol).strip() for symbol in symbols if str(symbol).strip()))
-        histories = market_cache.get_yf_market_histories(requested)
+        panel_symbols = [symbol for symbol in ALPACA_ADJUSTED_PANEL_SYMBOLS if symbol in requested]
+        yahoo_symbols = [symbol for symbol in requested if symbol not in panel_symbols]
+        histories = market_cache.get_yf_market_histories(yahoo_symbols) if yahoo_symbols else {}
         accepted = {}
         rejected = []
-        for symbol in requested:
+        for symbol in yahoo_symbols:
             frame = histories.get(symbol)
-            if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
+            if frame is None or not isinstance(frame, pd.DataFrame):
                 rejected.append((symbol, "NO_DATA"))
                 continue
             conflicts = list(frame.attrs.get("market_data_conflicts", []) or [])
             if conflicts:
-                rejected.append((symbol, "SOURCE_CONFLICT"))
+                quality = frame.attrs.get("ohlcv_quality", {}) or {}
+                reason_codes = quality.get("reason_codes", []) if isinstance(quality, dict) else []
+                reason = (
+                    "YF_SOURCE_CLOSE_CONFLICT"
+                    if "YF_SOURCE_CLOSE_CONFLICT" in reason_codes
+                    else "SOURCE_CONFLICT"
+                )
+                rejected.append((symbol, reason))
+                continue
+            if frame.empty:
+                rejected.append((symbol, "NO_DATA"))
                 continue
             if "Close" not in frame.columns:
                 rejected.append((symbol, "CLOSE_MISSING"))
                 continue
-            # Keep provider fields intact. In particular Adj Close must never
-            # be synthesized from an unadjusted Close value.
             clean = frame.copy()
             for field in ("Close", "Adj Close"):
                 if field in clean.columns:
@@ -47,24 +133,26 @@ def build_shared_market_snapshot_fetcher() -> Callable:
                 rejected.append((symbol, "CLOSE_INVALID"))
                 continue
             accepted[symbol] = clean
-        if accepted:
-            result = pd.concat(accepted, axis=1).sort_index()
-        else:
-            result = pd.DataFrame()
-        result.attrs["trading_radar_market_source"] = "Yahoo Finance shared market_cache"
+
+        alpaca_accepted, alpaca_rejected = _fetch_alpaca_adjusted_panel(
+            panel_symbols, client=alpaca_client, request_factory=alpaca_request_factory
+        )
+        accepted.update(alpaca_accepted)
+        rejected.extend(alpaca_rejected)
+        result = pd.concat(accepted, axis=1).sort_index() if accepted else pd.DataFrame()
+        result.attrs["trading_radar_market_source"] = "Yahoo Finance + Alpaca Adjustment.ALL"
         result.attrs["trading_radar_market_symbols_requested"] = requested
         result.attrs["trading_radar_market_symbols_accepted"] = sorted(accepted)
         result.attrs["trading_radar_market_symbols_rejected"] = rejected
+        result.attrs["trading_radar_adjusted_panel_provider"] = "Alpaca"
+        result.attrs["trading_radar_adjusted_panel_adjustment"] = "ALL"
+        result.attrs["trading_radar_adjusted_panel_feed"] = "IEX"
+        result.attrs["trading_radar_adjusted_panel_symbols"] = panel_symbols
         return result
     return fetcher
 
 
 def build_shared_market_snapshot_fetchers() -> dict[str, Callable]:
-    """Expose only the canonical shared Yahoo snapshot fetcher.
-
-    Market-First exposes only this one fetcher. Separate Yahoo chart windows,
-    auto-adjusted requests and Alpaca adjusted-panel fallbacks are not part of
-    the production snapshot contract.
-    """
+    """Expose the canonical mixed-source fetcher with one Alpaca adjusted panel."""
     return {"fetcher": build_shared_market_snapshot_fetcher()}
 
