@@ -342,6 +342,57 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
             compact_body = (
                 prefix + "\n\n" + "\n\n".join(rendered_records) + "\n" + suffix
             )
+        # Refresh existing compact records from the same structured thesis
+        # payload used for the primary prose. Version-only synchronization left
+        # stale Belege/Gegenbelege in the compact view after a canonical register
+        # update, creating a second contradictory representation in the report.
+        def compact_field_value(value: Any) -> str:
+            if isinstance(value, list):
+                rendered = [" ".join(str(item or "").split()).replace("|", "/") for item in value]
+                return "; ".join(item for item in rendered if item) or "keine"
+            return " ".join(str(value or "").split()).replace("|", "/") or "keine"
+
+        compact_fields = (
+            ("These", "thesis"),
+            ("Horizont", "horizon"),
+            ("Alternative", "alternative"),
+            ("Belege", "evidence"),
+            ("Gegenbelege", "counter_evidence"),
+            ("Bestätigungstrigger", "confirm_triggers"),
+            ("Invalidierungstrigger", "invalidate_triggers"),
+            ("Ereignisabhängigkeiten", "event_dependencies"),
+            ("Assetklassen", "asset_classes"),
+            ("Verknüpfte Kandidaten", "candidates"),
+        )
+        compact_matches = list(compact_header_pattern.finditer(compact_body))
+        for compact_index, compact_match in reversed(list(enumerate(compact_matches))):
+            thesis_id = compact_match.group("id")
+            canonical = structured_by_id.get(thesis_id)
+            if not isinstance(canonical, dict):
+                continue
+            record_end = (
+                compact_matches[compact_index + 1].start()
+                if compact_index + 1 < len(compact_matches)
+                else len(compact_body)
+            )
+            record = compact_body[compact_match.start():record_end]
+            for label, field in compact_fields:
+                value = canonical.get(field)
+                if value is None:
+                    continue
+                field_pattern = re.compile(
+                    r"(?im)^(?P<prefix>[ \t]*[-*•][ \t]*"
+                    + re.escape(label) + r"[ \t]*:[ \t]*).*$"
+                )
+                record = field_pattern.sub(
+                    lambda item, value=value: item.group("prefix") + compact_field_value(value),
+                    record,
+                    count=1,
+                )
+            compact_body = (
+                compact_body[:compact_match.start()] + record + compact_body[record_end:]
+            )
+
         # Keep visible compact versions aligned with the persisted register.
         def replace_compact_version(match: re.Match[str]) -> str:
             version = versions.get(match.group("id"))
@@ -434,6 +485,7 @@ def synchronize_report_versions(report: str, register_result: dict[str, Any]) ->
                 ("These", "thesis"), ("Hauptthese", "thesis"),
                 ("Horizont", "horizon"), ("Zeithorizont", "horizon"),
                 ("Alternative", "alternative"),
+                ("Belege", "evidence"),
                 ("Gegenbelege", "counter_evidence"),
                 ("Bestätigungstrigger", "confirm_triggers"),
                 ("Invalidierungstrigger", "invalidate_triggers"),

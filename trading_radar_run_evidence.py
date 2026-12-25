@@ -246,7 +246,7 @@ GITHUB_JOBS_API_TIMEOUT_SECONDS = 20
 
 
 def _dxy_validator_input_payload(root: Path | None = None) -> dict | None:
-    """Load the exact report-gate input and its independent hash/occurrence audit."""
+    """Load the exact final public five-section report and its DXY hash/occurrence audit."""
     directory = Path(root) if root is not None else ROOT
     input_path = directory / "trading_radar_dxy_validator_input.txt"
     audit_path = directory / "trading_radar_dxy_validator_input_audit.json"
@@ -628,8 +628,8 @@ def finalize_workflow_trace() -> int:
     else:
         trace = candidate_trace if candidate_trace is not None else _build_component_trace(payload, identity)
 
-    # The exact DXY report-gate input is archived inside the already-uploaded
-    # run-evidence artifact. No additional workflow artifact or secret is needed.
+    # The exact final public five-section report is archived inside the already-uploaded
+    # run-evidence artifact. The audit is generated only after public report read-back.
     dxy_validator_input = _dxy_validator_input_payload()
     if dxy_validator_input is not None:
         end["dxy_validator_input"] = dxy_validator_input

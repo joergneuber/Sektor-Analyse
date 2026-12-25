@@ -70,6 +70,14 @@ A. GESAMTMARKT UND MARKTREGIME: zuerst Indizes, Marktbreite, Volatilitaet,
    zusammenfuehren. Formuliere ein gemeinsames Regime und benenne widerspruechliche Signale.
 B. RELATIVE STAERKE UND KAPITALROTATION: Maerkte, Regionen, Sektoren und Assetklassen
    vergleichbar bewerten; Gewinner, Verlierer, Divergenzen und moegliche Trendwechsel nennen.
+   EVIDENZPOLARITAET: Jede Beobachtung muss anhand ihrer Richtung gegen die konkrete
+   These eingeordnet werden. Positive 3M-Relative-Stärke eines ausdrücklich als
+   unterstützend genannten Sektors (z. B. XLE bei einer These zu robuster Energie,
+   Rohstoffen oder physischer Infrastruktur) ist stützende Evidenz, nicht automatisch
+   ein Gegenbeleg. Als Gegenbeleg darf sie nur gelten, wenn die These ausdrücklich
+   eine relative Schwäche dieses Sektors erwartet oder ein belegter Mechanismus erklärt,
+   weshalb seine Outperformance der konkreten These widerspricht. Zahlenrichtung,
+   Instrument, Horizont und Datenstichtag müssen übereinstimmen.
 C. MAKROPHASE UND AUSBLICK: Die aktuelle Makrophase ausschließlich nach dem kanonischen Fünf-Phasen-Reportvertrag einordnen; Belege, Gegenbelege, Datenlücken und mögliche Übergänge erläutern. Gegenüber der Vorversion nur relevante Deltas erklären.
 D. TECHNISCHE KANDIDATEN UND TRADING: scannerbasierte Kandidaten und breitere
    Marktchancen getrennt auffuehren. Ohne bestaetigtes Setup Watchlist-Status statt Freigabe.
@@ -1888,6 +1896,22 @@ def audit_market_first_content(report: str) -> list[str]:
                     value.strip(),
                 )
             )
+            # A combined index/breadth field may legitimately contain an
+            # unavailable S&P observation while carrying independently valid
+            # Nasdaq/Russell and SMA50 breadth evidence. The unavailable token
+            # blocks the field only when no explicit quantitative breadth row
+            # exists; the S&P gap remains governed by its own strict gate.
+            breadth_ratios = (
+                re.findall(
+                    r"(?i)(?:Marktbreite|\bbreadth\b|SMA50)[^;\r\n]{0,100}?"
+                    r"(?P<above>\d+)\s*/\s*(?P<total>\d+)",
+                    value or "",
+                ) if label == "Indizes/Marktbreite" else []
+            )
+            measured_breadth = any(
+                int(total) > 0 and int(above) <= int(total)
+                for above, total in breadth_ratios
+            )
             invalid = (
                 value is None
                 or (len(value.strip()) < 12 and not compact_regime)
@@ -1896,10 +1920,11 @@ def audit_market_first_content(report: str) -> list[str]:
                 or (
                     bool(unavailable.search(value or ""))
                     and label != "Zinsen/Renditen"
+                    and not measured_breadth
                 )
                 or bool(generic_only.fullmatch((value or "").strip()))
             )
-            if label == "Indizes/Marktbreite" and value:
+            if label == "Indizes/Marktbreite" and value and not unavailable.search(value):
                 invalid = invalid or not re.search(r"[-+]?\d+(?:[.,]\d+)?", value)
             elif label == "Zinsen/Renditen" and value:
                 invalid = invalid or not re.search(

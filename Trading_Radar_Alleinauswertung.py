@@ -101,6 +101,8 @@ from trading_radar_quality_repairs import (
     normalize_market_breadth_stichtag_claims,
     deduplicate_finality_findings,
     build_dxy_validator_input_audit,
+    synchronize_authoritative_macro_indicator_claims,
+    reconcile_sector_rs_evidence_polarity,
 )
 from trading_radar_report_gate import (
     validate_report as validate_trading_radar_report,
@@ -127,13 +129,12 @@ _TRADING_RADAR_FINALITY_FINDINGS = []
 _TRADING_RADAR_FIVE_PART_RENDER_ENABLED = False
 
 
-def _trading_radar_validate_report_with_dxy_audit(report_text: str):
-    """Persist the exact UTF-8 validator input and a source/date occurrence index."""
+def _trading_radar_persist_dxy_validator_input_audit(report_text: str):
+    """Persist the exact final public report and its instrument-bound DXY index."""
     raw = str(report_text or "").encode("utf-8")
     audit = build_dxy_validator_input_audit(report_text)
     input_path = Path.cwd() / "trading_radar_dxy_validator_input.txt"
     audit_path = Path.cwd() / "trading_radar_dxy_validator_input_audit.json"
-    # This file contains report text only; no environment variables or credentials.
     input_path.write_bytes(raw)
     audit_path.write_text(
         json.dumps(audit, ensure_ascii=False, indent=2) + "\n",
@@ -144,6 +145,12 @@ def _trading_radar_validate_report_with_dxy_audit(report_text: str):
         f"sha256:{audit['sha256']} bytes:{audit['byte_length']} "
         f"observations:{len(audit['dxy_observations'])}"
     )
+    return audit
+
+
+def _trading_radar_validate_report_with_dxy_audit(report_text: str):
+    """Compatibility wrapper for callers that explicitly need both operations."""
+    _trading_radar_persist_dxy_validator_input_audit(report_text)
     return validate_trading_radar_report(report_text)
 
 
@@ -3188,7 +3195,7 @@ def _trading_radar_tips_real_yield_values(text):
     """
     clean_text = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", str(text or ""))
     label = (
-        r"(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?"
+        r"(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*,\s*Serie\s*:\s*FRED\s*:\s*DFII10)?(?:\s*\))?"
         r"|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?"
         r"|10Y[- ]TIPS[- ](?:Realrendite|Realzins|real\s+yield|Zins|Rendite)"
         r"|TIPS[- ]Realrendite\s*10Y)"
@@ -3197,7 +3204,7 @@ def _trading_radar_tips_real_yield_values(text):
         r"\s*(?:\([^()\r\n]{0,80}\)\s*)?"
         r"(?:(?:liegt|steht|bleibt|verbleibt|verbleiben)\s+(?:unverändert\s+)?(?:bei\s+)?|"
         r"(?:beträgt|betrug|is)\s+|"
-        r"verzeichnet(?:e)?\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s+|"
+        r"verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s+|"
         r"(?:bei|von|at)\s+|[:=]\s*)?"
         r"\s*"
     )
@@ -8887,6 +8894,7 @@ Daten-Cutoff: CUTOFF
 AUFTRAG: Erstelle einen entscheidungsorientierten Trading-Radar-Bericht nach Zielarchitektur v2.1. Die fachliche Reihenfolge ist verbindlich und darf NICHT durch das Portfolio umgekehrt werden:
 1) GESAMTMARKT/MARKTREGIME: Indizes, Marktbreite, Volatilität, nominale/reale Renditen, Dollar, Liquidität, Konjunktur und Ereignisse zu einem gemeinsamen Marktbild verbinden.
 2) RELATIVE STÄRKE/KAPITALROTATION: Märkte, Regionen, Sektoren und Assetklassen über vergleichbare Zeitfenster vergleichen; Divergenzen, Gewinner, Verlierer und mögliche Trendwechsel benennen.
+EVIDENZPOLARITÄT: Jede Beobachtung anhand ihrer Richtung gegen die konkrete These einordnen. Positive 3M-Relative-Stärke eines ausdrücklich als unterstützend genannten Sektors (z. B. XLE bei einer These zu robuster Energie, Rohstoffen oder physischer Infrastruktur) ist stützende Evidenz, nicht automatisch ein Gegenbeleg. Als Gegenbeleg nur bei ausdrücklich erwarteter relativer Schwäche oder belegtem Mechanismus, weshalb die Outperformance der konkreten These widerspricht. Zahlenrichtung, Instrument, Horizont und Datenstichtag müssen übereinstimmen.
 3) MAKROPHASE: Einordnung ausschließlich nach dem kanonischen Fünf-Phasen-Reportvertrag; Evidenz, Gegenbelege, Datenlücken und mögliche Übergänge erläutern. Keine separaten Makro-Basis-/Positiv-/Negativ-Szenarien.
 4) TECHNISCHE KANDIDATEN/TRADING: Scanner-Kandidaten UND Chancen außerhalb des aktuellen Portfolios prüfen. Watchlist strikt von freigegebenen Setups trennen. Keine Einstiegskurse, Stops, Ziele oder CRV erfinden.
 5) PORTFOLIO-AUSWIRKUNG: Erst danach bestehende Positionen anhand der unabhängig ermittelten Marktthesen bewerten. Das Portfolio darf das Marktuniversum und neue Chancen nicht begrenzen.
@@ -23102,6 +23110,51 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         result,
     ))
 
+    def bind_current_dxy_provenance(line: str, value_end: int, date_value: str) -> str:
+        """Canonicalize the source/date attached to one current DXY value."""
+        suffix = line[value_end:]
+        groups = []
+        for open_pos, char in enumerate(suffix):
+            if char != "(":
+                continue
+            depth = 0
+            for pos in range(open_pos, len(suffix)):
+                if suffix[pos] == "(":
+                    depth += 1
+                elif suffix[pos] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = suffix[open_pos:pos + 1]
+                        if re.search(r"(?i)Quelle\s*:\s*Yahoo Finance", candidate):
+                            groups.append((open_pos, pos + 1, candidate))
+                        break
+        # A Yahoo citation for another symbol (e.g. ^VIX) is not DXY
+        # provenance merely because it appears later on the same line.
+        eligible_groups = []
+        for group in groups:
+            candidate = group[2]
+            has_dxy_symbol = bool(re.search(r"(?i)DX-Y\.NYB", candidate))
+            has_other_symbol = bool(re.search(
+                r"(?i)\(\s*(?:\^[A-Z0-9]+|[A-Z]{2,8}(?:[.=/-][A-Z0-9]{1,8})?)\s*\)",
+                candidate,
+            ))
+            if has_dxy_symbol or not has_other_symbol:
+                eligible_groups.append(group)
+        canonical = f"(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {date_value})"
+        if eligible_groups:
+            first_start, first_end, _first = eligible_groups[0]
+            rebuilt = suffix[:first_start] + canonical
+            cursor = first_end
+            for start, end, candidate in eligible_groups[1:]:
+                if start < cursor:
+                    continue
+                if re.search(r"(?i)DX-Y\.NYB", candidate):
+                    rebuilt += suffix[cursor:start]
+                    cursor = end
+            rebuilt += suffix[cursor:]
+            return line[:value_end] + rebuilt
+        return line[:value_end] + " " + canonical + suffix
+
     def clear_unavailable_spot_dxy(fragment):
         cleaned = []
         for original_line in fragment.splitlines(keepends=True):
@@ -23155,10 +23208,11 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                     for claim in reversed(list(patterns["DXY"].finditer(line_body))):
                         value_start, value_end = claim.start(2), claim.end(2)
                         line_body = line_body[:value_start] + f"{current_dxy:.2f}" + line_body[value_end:]
-                    if re.search(r"(?i)\bDXY\b", line_body) and not re.search(
-                        r"(?i)Quelle:\s*Yahoo Finance\s*\(DX-Y\.NYB\)", line_body
-                    ):
-                        line_body += f" (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: {current_dxy_date})"
+                    for claim in reversed(list(patterns["DXY"].finditer(line_body))):
+                        value_end = claim.end(2)
+                        line_body = bind_current_dxy_provenance(
+                            line_body, value_end, current_dxy_date
+                        )
                 rewritten.append(line_body + line_ending)
             cleaned_section_two = "".join(rewritten)
         else:
@@ -23225,24 +23279,12 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                             + current_dxy
                             + line_body[claim.end("value"):]
                         )
-                        # Update only a date in the parenthetical annotation
-                        # immediately attached to this DXY value. Never borrow
-                        # a TIPS/US10Y date elsewhere on the same sentence.
+                        # Bind source and date to this exact current claim;
+                        # a stale generic Yahoo annotation is not retained.
                         suffix_start = claim.start("value") + len(current_dxy)
-                        suffix = line_body[suffix_start:]
-                        annotation = re.match(
-                            r"\s*(?P<annotation>\((?:[^()]|\([^()]*\))*\))",
-                            suffix,
+                        line_body = bind_current_dxy_provenance(
+                            line_body, suffix_start, current_dxy_date
                         )
-                        if annotation and re.search(r"(?i)Datenstichtag\s*:", annotation.group("annotation")):
-                            canonical_annotation = re.sub(
-                                r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
-                                lambda match: match.group(1) + current_dxy_date,
-                                annotation.group("annotation"),
-                            )
-                            start = suffix_start + annotation.start("annotation")
-                            end = suffix_start + annotation.end("annotation")
-                            line_body = line_body[:start] + canonical_annotation + line_body[end:]
             portfolio_lines.append(line_body + line_ending)
         portfolio = "".join(portfolio_lines)
         result = result[:section_five.end()] + portfolio + result[portfolio_end:]
@@ -24228,6 +24270,22 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         return token
     text = re.sub(r"(?ms)^```[^\r\n]*\r?\n.*?^```[ \t]*$", _protect_fenced_block, text)
 
+    # The live snapshot is a source-authored, machine-readable contract. Its
+    # canonical index labels, source symbols and status enums must never pass
+    # through company-name enrichment (which otherwise expands ^GSPC into a
+    # provider display name and invalidates the SOURCE_CONFLICT gap contract).
+    snapshot_blocks = []
+    def _protect_live_snapshot(match):
+        token = f"\uE100{len(snapshot_blocks)}\uE101"
+        snapshot_blocks.append(match.group(0))
+        return token
+    text = re.sub(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        _protect_live_snapshot,
+        text,
+    )
+
     # Canonical macro vocabulary: report concepts, not company tickers.
     # Kept explicit for the legacy-wrapper repair below as well.
     macro_acronyms = ("BIP", "GDP", "NFP", "CPI", "PCE", "PMI", "ISM", "ADP")
@@ -24240,6 +24298,9 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
         "DX-Y.NYB", "TRADING_RADAR_EVENTS_BEGIN", "TRADING_RADAR_EVENTS_END",
         "ANLAGE", "IDENTITIES_MATCH",
         "WORLD", "MARKET", "SOURCE", "JSON", "NEU", "BESTAETIGT",
+        "SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT", "DATA_QUALITY_CONFLICT",
+        "NO_EXACT_SESSION_OR_NO_DATA", "PARTIAL_OR_UNAVAILABLE",
+        "INSUFFICIENT_VALID_HISTORY", "INVALID_OR_NON_POSITIVE_CLOSE",
         "VERSTAERKT", "ABGESCHWAECHT", "WIDERLEGT", "UNKLAR", "KEINER",
         "FOMC", "FOMC_DECISION", "JOLTS", "ETF", "USD", "EUR", "INDEX", "OFFICIAL", "NFP", "CPI", "VPI",
         "PCE", "PMI", "ISM", "DXY", "VIX", "TIPS", "NFCI", "FX",
@@ -24493,6 +24554,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     if not name_by_ticker:
         for index, block in enumerate(fenced_blocks):
             text = text.replace(f"\uE000{index}\uE001", block)
+        for index, block in enumerate(snapshot_blocks):
+            text = text.replace(f"\uE100{index}\uE101", block)
         return text
 
     # Preserve the machine-readable Tab-2 payload byte-for-byte. Its source
@@ -24801,6 +24864,8 @@ def _trading_radar_name_ticker_normalisieren(text, eingabedateien=None):
     normalized = normalized_before + tab2_block + normalized_after
     for index, block in enumerate(fenced_blocks):
         normalized = normalized.replace(f"\uE000{index}\uE001", block)
+    for index, block in enumerate(snapshot_blocks):
+        normalized = normalized.replace(f"\uE100{index}\uE101", block)
     unambiguous_source_names = {
         ticker: next(iter(names))
         for ticker, names in source_names_by_ticker.items()
@@ -28690,6 +28755,13 @@ def speichere_ergebnis(text, eingabedateien=None):
                 for item in authoritative_tips_findings
             )
             text = synchronize_authoritative_sector_rs_claims(text)
+            _before_sector_polarity = text
+            text = reconcile_sector_rs_evidence_polarity(text)
+            if text != _before_sector_polarity:
+                print(
+                    "TRADING_RADAR_SECTOR_RS_EVIDENCE_POLARITY=RECONCILED | "
+                    "positive XLE 3M-RS moved to supporting evidence"
+                )
             text = normalize_market_breadth_stichtag_claims(text)
             # Run the thesis-field promotion only after the canonical structured
             # payload is guaranteed to exist, and before strict validation or
@@ -28934,7 +29006,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         )
         final_report_gate_input = text.rstrip() + "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
         try:
-            final_report_gate_findings = _trading_radar_validate_report_with_dxy_audit(
+            final_report_gate_findings = validate_trading_radar_report(
                 final_report_gate_input
             )
         except Exception as final_gate_exc:
@@ -29018,6 +29090,13 @@ def speichere_ergebnis(text, eingabedateien=None):
                 validation_errors.extend(
                     "Finale TIPS/DFII10-Synchronisierung: " + item
                     for item in final_authoritative_tips_findings
+                )
+                text, final_macro_indicator_findings = synchronize_authoritative_macro_indicator_claims(
+                    text, makro_text
+                )
+                validation_errors.extend(
+                    "Finale Makroindikator-Synchronisierung: " + item
+                    for item in final_macro_indicator_findings
                 )
                 text = synchronize_authoritative_sector_rs_claims(text)
                 _tips_before_stale_carryforward_repair = text
@@ -30134,6 +30213,21 @@ if __name__ == "__main__":
                 with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
                     persisted_report_text = report_handle.read()
         report_text = persisted_report_text
+        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
+            try:
+                _trading_radar_persist_dxy_validator_input_audit(persisted_report_text)
+            except Exception as dxy_audit_exc:
+                fachlich_final = "NICHT_FINAL"
+                finality_findings.append(
+                    "DXY-Evidence-Audit des finalen öffentlichen Berichts fehlgeschlagen: "
+                    f"{type(dxy_audit_exc).__name__}: {dxy_audit_exc}"
+                )
+                report_text = _trading_radar_report_text_with_final_status_at_eof(
+                    persisted_report_text, fachlich_final
+                )
+                with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                    report_handle.write(report_text)
+                persisted_report_text = report_text
         finality_findings = deduplicate_finality_findings(finality_findings)
         _TRADING_RADAR_FINALITY_FINDINGS = list(finality_findings)
         print(f"TRADING_RADAR_FINALITY_FINDINGS_COUNT={len(finality_findings)}")

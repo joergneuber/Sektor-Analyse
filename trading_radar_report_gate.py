@@ -4276,13 +4276,27 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
     # the excluded delta block and are therefore not false positives.
     for line in current_executive.splitlines():
         if sp_conflict_gap and re.search(r"(?i)\^GSPC|S&P\s*500", line):
+            sp_anchor = re.search(r"(?i)\^GSPC|S&P\s*500", line)
+            sp_claim = line[sp_anchor.start():]
+            # Index summaries may put S&P, Nasdaq and Russell on one physical
+            # line. Inspect only the S&P semicolon-delimited claim through the
+            # next instrument label; unrelated Nasdaq/Russell returns must not
+            # be misread as forbidden S&P fallback values.
+            next_instrument = re.search(
+                r"(?i);\s*(?:Index\s+(?:Nasdaq|Russell|DAX|EuroStoxx)|"
+                r"Volatilität\s+VIX|Dollar-Proxy|\bDXY\b|DX-Y\.NYB|"
+                r"US-10J-Rendite|SMA50-Sektorbreite|Marktbreite)",
+                sp_claim,
+            )
+            if next_instrument:
+                sp_claim = sp_claim[:next_instrument.start()]
             current_sp_numbers = re.findall(
                 r"(?i)(?:bei|notiert\s+bei|schließt\s+bei|Schlusskurs\s+|Nachher\s*:\s*)\s*"
-                r"([0-9]+(?:[.,][0-9]+)?)", line
+                r"([0-9]+(?:[.,][0-9]+)?)", sp_claim
             )
             current_sp_numbers.extend(re.findall(
                 r"(?i)\b(?:1M|3M)(?:[- ]Performance)?\s*[:=]?\s*"
-                r"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", line
+                r"([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%", sp_claim
             ))
             if current_sp_numbers:
                 errors.append(

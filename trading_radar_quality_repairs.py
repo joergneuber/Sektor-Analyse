@@ -8,6 +8,8 @@ as DATA_QUALITY_CONFLICT.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib as _hashlib
+import json as _json
 import math as _math
 import re as _re
 
@@ -16,7 +18,8 @@ _TIPS_CLAIM_RE = _re.compile(
     r"10Y[- ]TIPS[- ]Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
     r"TIPS[- ]Realrendite\s*10Y))"
     r"(?P<annotation>(?:\s*\([^)]*(?:FRED\s*:\s*DFII10|10Y\s*TIPS)[^)]*\))*)"
-    r"(?P<connector>\s*(?:(?:liegt|steht|notiert|beträgt|betraegt)\s+)?(?:bei|von|:|=)\s*|\s*)"
+    r"(?P<connector>\s*(?:(?:liegt|steht|notiert|beträgt|betraegt)\s+)?(?:bei|von|:|=)\s*|"
+    r"\s*verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s*|\s*)"
     r"(?P<open>\(?\s*)"
     r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     r"(?P<close>\s*\)?)"
@@ -275,6 +278,64 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
     )
     snapshot_body = snapshot_match.group(1) if snapshot_match else ""
 
+    def _snapshot_has_explicit_conflict_gap(ticker, reason):
+        """Accept unknown conflict dates only when the same-run snapshot itself
+        proves an explicit, dated, non-numeric SOURCE_CONFLICT gap and no current
+        numeric claim for that ticker survives elsewhere in the report.
+        """
+        if str(reason).strip().upper() != "YF_SOURCE_CLOSE_CONFLICT":
+            return False
+        rows = [
+            line for line in snapshot_body.splitlines()
+            if _re.search(
+                rf"(?i)^\s*-\s*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)",
+                line,
+            )
+        ]
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        if not (
+            _re.search(r"(?i):\s*(?:letzter Schluss\s*)?NICHT VERFÜGBAR", row)
+            and _re.search(r"(?i)Status\s*:\s*SOURCE_CONFLICT\b", row)
+            and _re.search(r"(?i)Grund\s*:\s*SOURCE_CONFLICT\b", row)
+            and _re.search(r"(?i)YF_SOURCE_CLOSE_CONFLICT", row)
+            and _re.search(
+                rf"(?i)Quelle\s*:\s*Yahoo Finance\s*\(\s*{_re.escape(ticker)}\s*\)",
+                row,
+            )
+        ):
+            return False
+        row_date = _re.search(r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", row)
+        if not row_date or row_date.group(1) != report_market_date.isoformat():
+            return False
+        # Do not let an explicit gap coexist with a current numeric close/return
+        # in another public section. Historical and predecessor claims are exempt.
+        for line in report_text.splitlines():
+            if ticker not in line or _re.search(
+                r"(?i)\bVorher\s*:|historisch|Vorjahr|letzter Bericht|damals|zum damaligen",
+                line,
+            ):
+                continue
+            anchor = _re.search(_re.escape(ticker), line)
+            claim = line[anchor.start():] if anchor else line
+            next_instrument = _re.search(
+                r"(?i);\s*(?:Index\s+(?:Nasdaq|Russell|DAX|EuroStoxx)|"
+                r"Volatilität\s+VIX|Dollar-Proxy|\bDXY\b|DX-Y\.NYB|"
+                r"US-10J-Rendite|SMA50-Sektorbreite|Marktbreite)",
+                claim,
+            )
+            if next_instrument:
+                claim = claim[:next_instrument.start()]
+            if _re.search(
+                r"(?i)(?:letzter Schluss\s+[0-9]|Schlusskurs(?:\s+von)?\s+[0-9]|"
+                r"\bbei\s+[0-9]+(?:[.,][0-9]+)?\s*(?:Punkte|%)|"
+                r"\b(?:1M|3M)(?:[- ]Performance)?\s*[:=]?\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*%)",
+                claim,
+            ):
+                return False
+        return True
+
     def _snapshot_date_after_conflict(ticker, latest_conflict_date):
         row = _re.compile(
             rf"(?im)^\s*-\s*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
@@ -298,8 +359,14 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             except ValueError:
                 continue
         if not conflict_dates:
+            # The conflict's source-observation dates may legitimately be
+            # unknown when Yahoo returned mutually inconsistent histories. Do
+            # not invent those dates. A same-run, dated SOURCE_CONFLICT snapshot
+            # with no numeric claim is itself sufficient proof of the gap.
+            if _snapshot_has_explicit_conflict_gap(item["ticker"], item["reason"]):
+                continue
             return report_text, [
-                f"{item['label']} ({item['ticker']}): DATA_QUALITY_CONFLICT ohne prüfbaren DATES-Wert."
+                f"{item['label']} ({item['ticker']}): DATA_QUALITY_CONFLICT ohne prüfbaren DATES-Wert und ohne bestätigte Snapshot-Gap-Repräsentation."
             ]
         latest_conflict_date = max(conflict_dates)
         if _snapshot_date_after_conflict(item["ticker"], latest_conflict_date):
@@ -567,6 +634,7 @@ def synchronize_authoritative_sector_rs_claims(report_text: str) -> str:
             and _re.search(rf"(?i)\b(?:{sector_tickers})\b", content)
             and _re.search(r"(?i)\b(?:1M|3M)(?:-RS|-Relative-Stärke)\b", content)
             and not _re.search(r'(?i)"(?:evidence|counter_evidence)"\s*:', content)
+            and not _re.match(r"(?i)^\s*(?:[-*•]\s*)?(?:Belege|Gegenbelege)\s*:", content)
             and not content.lstrip().startswith("{")
         ):
             first_sector = _re.search(rf"(?i)\b(?:{sector_tickers})\b", content)
@@ -720,6 +788,140 @@ def synchronize_authoritative_sector_rs_claims(report_text: str) -> str:
     return "".join(output)
 
 
+def reconcile_sector_rs_evidence_polarity(report_text: str) -> str:
+    """Move positive XLE RS out of counter-evidence when the thesis says energy supports it.
+
+    This is deliberately narrow and source-bound: the canonical matrix must
+    contain one dated, sourced positive XLE 3M-RS value, the active thesis must
+    explicitly describe robust energy as supporting its thesis, and the same
+    XLE 3M-RS observation must currently be mislabeled as counter-evidence.
+    Ambiguous or negative observations are left unchanged.
+    """
+    if not isinstance(report_text, str) or not report_text:
+        return report_text
+    matrix = _re.search(
+        r"(?ims)^\s*Relative-Stärke-Matrix[^\r\n]*\r?\n(.*?)"
+        r"(?=^\s*3[.)]\s*Thesen, Szenarien und Vorschau\b)",
+        report_text,
+    )
+    if not matrix:
+        return report_text
+    xle_rows = [
+        line for line in matrix.group(1).splitlines()
+        if _re.search(r"(?i)\bXLE\b", line)
+        and _re.search(r"(?i)3M(?:-RS|[- ]Relative[- ]Stärke)", line)
+    ]
+    if len(xle_rows) != 1:
+        return report_text
+    records = _canonical_sector_rs_records(report_text)
+    xle = records.get("XLE")
+    if not isinstance(xle, dict) or xle.get("3m") is None or float(xle["3m"]) <= 0:
+        return report_text
+    if not xle.get("date") or not xle.get("source"):
+        return report_text
+
+    fence = _re.search(
+        r"(?is)(?P<open>```TRADING_RADAR_THESEN_JSON\s*\r?\n)"
+        r"(?P<payload>.*?)"
+        r"(?P<close>\r?\n```)",
+        report_text,
+    )
+    if not fence:
+        return report_text
+    try:
+        payload = _json.loads(fence.group("payload"))
+    except (TypeError, ValueError):
+        return report_text
+    theses = payload.get("theses") if isinstance(payload, dict) else None
+    if not isinstance(theses, list):
+        return report_text
+
+    changed_claims = []
+    for thesis in theses:
+        if not isinstance(thesis, dict):
+            continue
+        status = str(thesis.get("status") or "").strip().casefold()
+        if status not in {"bestätigt", "bestaetigt", "aktiv", "active", "confirmed"}:
+            continue
+        if thesis.get("replaced_by"):
+            continue
+        thesis_text = str(thesis.get("thesis") or "").casefold()
+        # Do not infer the thesis direction from the ticker alone. Require an
+        # explicit energy-positive thesis statement in the model's own text.
+        energy_supports_thesis = (
+            "energie" in thesis_text
+            and _re.search(r"stütz|stuetz|robust|infrastruktur|attraktiv", thesis_text)
+        )
+        if not energy_supports_thesis:
+            continue
+        counter = thesis.get("counter_evidence")
+        evidence = thesis.get("evidence")
+        if isinstance(counter, str):
+            counter = [counter]
+        if isinstance(evidence, str):
+            evidence = [evidence]
+        if not isinstance(counter, list) or not isinstance(evidence, list):
+            continue
+        moved = []
+        retained = []
+        for item in counter:
+            claim = str(item) if isinstance(item, str) else ""
+            if (
+                _re.search(r"(?i)\bXLE\b", claim)
+                and _re.search(r"(?i)3M(?:-Relative-Stärke|-RS|[- ]Relative[- ]Stärke)", claim)
+            ):
+                value_match = _re.search(
+                    r"(?i)3M(?:-Relative-Stärke|-RS|[- ]Relative[- ]Stärke)[^+\-0-9]{0,40}"
+                    r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%",
+                    claim,
+                )
+                if value_match and float(value_match.group("value").replace(",", ".")) > 0:
+                    clean_claim = _re.sub(
+                        r"(?i);?\s*Sektor-RS-Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}",
+                        "", claim,
+                    ).strip(" ;")
+                    moved.append(clean_claim)
+                    continue
+            retained.append(item)
+        if moved:
+            thesis["counter_evidence"] = retained
+            for claim in moved:
+                if claim not in evidence:
+                    evidence.append(claim)
+                changed_claims.append(claim)
+            thesis["evidence"] = evidence
+
+    if not changed_claims:
+        return report_text
+
+    serialized = _json.dumps(payload, ensure_ascii=False, indent=2)
+    result = report_text[:fence.start("payload")] + serialized + report_text[fence.end("payload"):]
+
+    # Keep the executive summary's top-level evidence polarity aligned with the
+    # canonical thesis JSON. Remove only the exact positive XLE RS counterclaim.
+    xle_exec = _re.compile(
+        r"(?i)\s*(?:sowie\s+)?positive\s+3M-Relative-Stärke\s+"
+        r"im\s+Energie-ETF\s*\(XLE\)\s+bei\s*"
+        r"[+-]?\d+(?:[.,]\d+)?\s*%\s*\([^)]*\)"
+    )
+    lines = result.splitlines(keepends=True)
+    evidence_claim = changed_claims[0]
+    for index, original in enumerate(lines):
+        ending = "\r\n" if original.endswith("\r\n") else "\n" if original.endswith("\n") else ""
+        line = original[:-len(ending)] if ending else original
+        if _re.match(r"(?i)^\s*Wichtigste Gegenbelege\s*:", line):
+            cleaned = xle_exec.sub("", line)
+            cleaned = _re.sub(
+                r"(?i);?\s*Sektor-RS-Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}",
+                "", cleaned,
+            )
+            lines[index] = cleaned.rstrip(" ;,. ") + ("." if line.rstrip().endswith(".") else "") + ending
+        elif _re.match(r"(?i)^\s*Stärkste Belege\s*:", line) and not _re.search(r"(?i)\bXLE\b", line):
+            suffix = evidence_claim.rstrip(".")
+            base = line.rstrip().rstrip(".")
+            lines[index] = base + ("; " if base else "") + suffix + "." + ending
+    return "".join(lines)
+
 def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> tuple[str, list[str]]:
     """Bind current TIPS/DFII10 claims and delta Nachher values to REAL FRED.
 
@@ -749,6 +951,84 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
         return report_text, ["DFII10-Synchronisierung gesperrt: Berichtsdatenstichtag ungültig."]
     if new_date > report_cutoff or (report_cutoff - new_date).days > 7:
         return report_text, ["DFII10-Synchronisierung gesperrt: Beobachtung passt nicht zum Berichtszeitraum."]
+
+    def update_dfii10_provenance(line: str):
+        """Update only the FRED DFII10 citation attached to a TIPS claim.
+
+        A physical report line can also contain DXY, US10Y or sector data.
+        Their observation dates must not be overwritten by TIPS synchronization.
+        """
+        claims = list(_TIPS_CLAIM_RE.finditer(line))
+        if not claims:
+            return line, False
+        source_groups = []
+        for open_pos, char in enumerate(line):
+            if char != "(":
+                continue
+            depth = 0
+            for pos in range(open_pos, len(line)):
+                if line[pos] == "(":
+                    depth += 1
+                elif line[pos] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = line[open_pos:pos + 1]
+                        attached = any(
+                            open_pos >= claim.end() and open_pos - claim.end() <= 180
+                            for claim in claims
+                        )
+                        if attached and _re.search(
+                            r"(?i)FRED\s*:?\s*DFII10", candidate
+                        ):
+                            source_groups.append((open_pos, pos + 1, candidate))
+                        break
+        if source_groups:
+            # Update only DFII10 citation groups, not other source annotations.
+            for group_start, group_end, group in reversed(source_groups):
+                updated_group = _re.sub(
+                    r"(?i)(Datenstand|Datenstichtag)\s*[:=]\s*20\d{2}-\d{2}-\d{2}",
+                    lambda match: match.group(1) + ": " + new_date.isoformat(),
+                    group,
+                )
+                if not _re.search(r"(?i)Daten(?:stand|stichtag)\s*:", updated_group):
+                    bare_date = _re.search(r"20\d{2}-\d{2}-\d{2}", updated_group)
+                    if bare_date:
+                        updated_group = (
+                            updated_group[:bare_date.start()]
+                            + "Datenstand: " + new_date.isoformat()
+                            + updated_group[bare_date.end():]
+                        )
+                    else:
+                        updated_group = updated_group[:-1].rstrip() + ", Datenstand: " + new_date.isoformat() + ")"
+                line = line[:group_start] + updated_group + line[group_end:]
+            return line, True
+
+        # Legacy unparenthesized source annotations are supported only in the
+        # bounded suffix immediately following the parsed TIPS value.
+        for claim in reversed(claims):
+            suffix_start = claim.end()
+            suffix = line[suffix_start:]
+            source_match = _re.search(
+                r"(?i)Quelle\s*:\s*FRED\s*:?\s*DFII10[^;|)]{0,80}",
+                suffix[:180],
+            )
+            if source_match:
+                citation = source_match.group(0)
+                citation_updated = _re.sub(
+                    r"(?i)(Datenstand|Datenstichtag)\s*[:=]\s*20\d{2}-\d{2}-\d{2}",
+                    lambda match: match.group(1) + ": " + new_date.isoformat(),
+                    citation,
+                )
+                if not _re.search(r"(?i)Datenstand\s*:", citation_updated):
+                    citation_updated += ", Datenstand: " + new_date.isoformat()
+                line = line[:suffix_start] + suffix[:source_match.start()] + citation_updated + suffix[source_match.end():]
+                return line, True
+
+        # A series identifier in the label is not a source citation. Add an
+        # explicit, dated FRED citation directly after the current claim.
+        claim = claims[0]
+        provenance = f" (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})"
+        return line[:claim.end()] + provenance + line[claim.end():], True
 
     updated = []
     for line in report_text.splitlines(keepends=True):
@@ -795,48 +1075,7 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
 
         new_line = _TIPS_CLAIM_RE.sub(replace_claim, current_part)
         if line_changed:
-            # Update explicit observation metadata, never a sector-RS date.
-            new_line = _re.sub(
-                r"(?i)(Datenstand\s*[:=]\s*)\d{4}-\d{2}-\d{2}",
-                lambda m: m.group(1) + new_date.isoformat(),
-                new_line,
-            )
-            if _re.search(r"(?i)\bDFII10\b", new_line):
-                new_line = _re.sub(
-                    r"(?i)(Datenstichtag\s*:\s*)\d{4}-\d{2}-\d{2}",
-                    lambda m: m.group(1) + new_date.isoformat(),
-                    new_line,
-                )
-                has_tips_date = bool(_re.search(
-                    r"(?i)\bDatenstand\s*[:=]\s*" + _re.escape(new_date.isoformat()),
-                    new_line,
-                ))
-                if not has_tips_date:
-                    new_line = _re.sub(
-                        r"(?i)((?:Quelle\s*:\s*)?FRED\s*:?\s*DFII10)"
-                        r"(?:\s*,\s*(?:Datenstand\s*:\s*)?20\d{2}-\d{2}-\d{2})?",
-                        lambda m: m.group(1) + ", Datenstand: " + new_date.isoformat(),
-                        new_line,
-                        count=1,
-                    )
-
-            has_fred_source = bool(_re.search(
-                r"(?i)(?:Quelle\s*:\s*)?FRED\s*:?\s*DFII10\b",
-                new_line,
-            ))
-            if not has_fred_source:
-                provenance = f" (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})"
-                claim_match = _TIPS_CLAIM_RE.search(new_line)
-                if claim_match and claim_match.group("close").strip():
-                    insert_at = claim_match.end()
-                    new_line = new_line[:insert_at] + provenance + new_line[insert_at:]
-                else:
-                    new_line = _re.sub(
-                        rf"({new_value:.2f}\s*%)",
-                        rf"\1{provenance}",
-                        new_line,
-                        count=1,
-                    )
+            new_line, _has_fred_source = update_dfii10_provenance(new_line)
 
             if predecessor:
                 delta_part = _re.sub(
@@ -937,42 +1176,260 @@ def normalize_market_breadth_stichtag_claims(report_text: str) -> str:
 
 
 def build_dxy_validator_input_audit(text: str) -> dict[str, object]:
-    """Return a reproducible audit of the exact string passed to the report gate."""
-    raw = str(text or "").encode("utf-8")
+    """Audit only instrument-bound DXY observations in the supplied report bytes.
+
+    Section state is changed only by the five canonical public headings. Numbered
+    delta rows and numbered bullets are content, never section headings. A bare
+    ``DXY`` label is not enough: the same physical line must bind it to DX-Y.NYB.
+    Source/date metadata is selected by proximity to the individual observation,
+    never by taking the first unrelated Yahoo annotation on the line.
+    """
+    raw_text = str(text or "")
+    raw = raw_text.encode("utf-8")
     observations = []
     current_section = "Vorspann"
-    for line_number, line in enumerate(str(text or "").splitlines(), 1):
-        heading = _re.match(
-            r"^\s*(?:#{1,6}\s*)?(?P<number>[1-5])[.)·]\s+(?P<title>.+?)\s*$",
-            line,
-        )
+    section_heading = _re.compile(
+        r"^\s*(?:#{1,6}\s*)?(?P<number>[1-5])[.)·]\s+"
+        r"(?P<title>Gesamtmarkt und Marktregime|Relative Stärke und Kapitalrotation|"
+        r"Thesen, Szenarien und Vorschau|Technische Kandidaten und Trading|"
+        r"Portfolio-Auswirkung)\s*$",
+        _re.IGNORECASE,
+    )
+    dxy_value = _re.compile(
+        r"(?i)(?:US-Dollar-Index\s*)?DXY(?:\s*\(\s*DX-Y\.NYB\s*\))?"
+        r"\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+        r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
+        r"bei|[:=])?\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+    )
+    source_pattern = _re.compile(
+        r"(?i)Quelle\s*:\s*Yahoo Finance(?:\s*\(\s*DX-Y\.NYB\s*\))?"
+    )
+    date_pattern = _re.compile(
+        r"(?i)(?:Datenstichtag|Datenstand)\s*:\s*(\d{4}-\d{2}-\d{2})"
+    )
+    for line_number, line in enumerate(raw_text.splitlines(), 1):
+        heading = section_heading.match(line)
         if heading:
             current_section = f"{heading.group('number')}. {heading.group('title')}"
-        for match in _re.finditer(
-            r"(?i)(?:US-Dollar-Index\s+)?DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?"
-            r"\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
-            r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
-            r"[:=]|\bbei\b)\s*([+-]?\d+(?:[.,]\d+)?)",
-            line,
-        ):
-            date_match = _re.search(
-                r"(?i)(?:Datenstichtag|Datenstand)\s*:\s*(\d{4}-\d{2}-\d{2})",
-                line,
+            continue
+        # No cross-line source binding: an observation must carry its own
+        # instrument identity on the same line.
+        if not _re.search(r"(?i)\bDX-Y\.NYB\b", line):
+            continue
+        source_matches = list(source_pattern.finditer(line))
+        date_matches = list(date_pattern.finditer(line))
+        for match in dxy_value.finditer(line):
+            def nearest(matches, anchor):
+                return min(matches, key=lambda item: abs(item.start() - anchor)) if matches else None
+            label_has_instrument = bool(_re.search(
+                r"(?i)DXY\s*\(\s*DX-Y\.NYB\s*\)",
+                line[max(0, match.start() - 24):match.end()],
+            ))
+            bound_sources = [
+                item for item in source_matches
+                if _re.search(r"(?i)DX-Y\.NYB", item.group(0))
+            ]
+            source_match = nearest(
+                source_matches if label_has_instrument else bound_sources,
+                match.end(),
             )
-            source_match = _re.search(r"(?i)\bQuelle\s*:\s*([^;|)]+)", line)
-            ticker_match = _re.search(r"(?i)\b(DX-Y\.NYB|DX=F)\b", line)
+            date_match = nearest(date_matches, match.end())
+            source_has_instrument = bool(
+                source_match and _re.search(r"(?i)DX-Y\.NYB", source_match.group(0))
+            )
+            if not (label_has_instrument or source_has_instrument):
+                continue
             observations.append({
                 "section": current_section,
                 "line": line_number,
-                "value": match.group(1),
+                "value": match.group("value"),
                 "date": date_match.group(1) if date_match else None,
-                "source": source_match.group(1).strip() if source_match else None,
-                "instrument": ticker_match.group(1).upper() if ticker_match else None,
+                "source": (
+                    "Yahoo Finance (DX-Y.NYB)" if source_has_instrument
+                    else "Yahoo Finance" if source_match else None
+                ),
+                "instrument": "DX-Y.NYB",
                 "text": line,
             })
     return {
         "encoding": "utf-8",
         "byte_length": len(raw),
-        "sha256": __import__("hashlib").sha256(raw).hexdigest(),
+        "sha256": _hashlib.sha256(raw).hexdigest(),
         "dxy_observations": observations,
     }
+
+
+def _real_macro_observation(macro_text: str, label: str, *, series_id: str):
+    """Parse one exact REAL FRED row; reject missing/ambiguous metadata."""
+    rows = [
+        line.strip() for line in str(macro_text or "").splitlines()
+        if _re.match(r"(?i)^\s*" + _re.escape(label) + r"\s*:", line)
+    ]
+    if len(rows) != 1:
+        return None
+    line = rows[0]
+    value_match = _re.match(
+        r"(?i)^\s*" + _re.escape(label)
+        + r"\s*:\s*([+-]?\d+(?:[.,]\d+)?)\s*%?\s*\|", line
+    )
+    date_match = _re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", line)
+    status_match = _re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", line)
+    source_match = _re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", line)
+    if not (value_match and date_match and status_match and source_match):
+        return None
+    if status_match.group(1).strip().upper() != "REAL":
+        return None
+    source = source_match.group(1).strip()
+    if "stlouisfed.org/fred/series/observations" not in source.casefold():
+        return None
+    try:
+        value = float(value_match.group(1).replace(",", "."))
+        date = _dt.date.fromisoformat(date_match.group(1))
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not _math.isfinite(value):
+        return None
+    # The canonical macro package identifies series in SOURCE URLs; the
+    # label-to-series mapping is fixed here, not inferred from a numeric value.
+    return {"value": value, "date": date, "source": f"FRED {series_id}"}
+
+
+def synchronize_authoritative_macro_indicator_claims(
+    report_text: str, macro_text: str
+) -> tuple[str, list[str]]:
+    """Bind current EFFR, M2 and NFCI claims to their exact REAL FRED rows.
+
+    Only current public prose is changed. The predecessor delta, explicit
+    historical statements, fenced JSON and the live market snapshot are kept
+    byte-for-byte. Missing or non-REAL source rows are not replaced.
+    """
+    if not isinstance(report_text, str) or not report_text or not isinstance(macro_text, str):
+        return report_text, []
+    sources = {
+        "EFFR": _real_macro_observation(macro_text, "Fed Funds Effective Rate", series_id="DFF"),
+        "M2": _real_macro_observation(macro_text, "M2", series_id="M2SL"),
+        "NFCI": _real_macro_observation(macro_text, "Chicago Fed NFCI", series_id="NFCI"),
+    }
+    patterns = {
+        "EFFR": _re.compile(
+            r"(?i)(?P<prefix>(?:Fed Funds Effective Rate|Fed Funds Rate)"
+            r"\s*(?:bei\s*)?[:=]?\s*)(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+        ),
+        "M2": _re.compile(
+            r"(?i)(?P<prefix>M2(?:-Geldmenge)?\s*:\s*)"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+        ),
+        "NFCI": _re.compile(
+            r"(?i)(?P<prefix>Chicago Fed NFCI\s*:\s*)"
+            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+        ),
+    }
+    findings = []
+    output = []
+    in_snapshot = False
+    in_delta = False
+    fenced = False
+    for original in report_text.splitlines(keepends=True):
+        line = original.rstrip("\r\n")
+        ending = original[len(line):]
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            output.append(original)
+            continue
+        if _re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START", line):
+            in_snapshot = True
+        if _re.match(r"(?i)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht", line):
+            in_delta = True
+        if _re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", line):
+            in_delta = False
+        if _re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", line):
+            in_snapshot = False
+        if fenced or in_snapshot or in_delta or _re.search(
+            r"(?i)\bhistorisch(?:e[nrsm]?)?\b|\bVorher\s*:", line
+        ):
+            output.append(original)
+            continue
+        updated = line
+        for key, pattern in patterns.items():
+            source = sources[key]
+            matches = list(pattern.finditer(updated))
+            if not matches:
+                continue
+            if source is None:
+                findings.append(
+                    f"{key}-Synchronisierung gesperrt: keine eindeutige REAL-FRED-Quelle im Makro-Briefing."
+                )
+                continue
+            # Process right-to-left so multiple same-line claims keep offsets.
+            for match in reversed(matches):
+                value_text = f"{source['value']:.4f}"
+                replacement = match.group("prefix") + value_text
+                if key == "EFFR":
+                    replacement += " %"
+                updated = updated[:match.start()] + replacement + updated[match.end():]
+                suffix_start = match.start() + len(replacement)
+                # Bound provenance to the current metric segment. This includes
+                # units such as "Mrd. USD" before the source annotation and stops
+                # at the next semicolon-delimited metric.
+                suffix = updated[suffix_start:]
+                segment_end = suffix.find(";")
+                if segment_end < 0:
+                    segment_end = len(suffix)
+                next_metric = _re.search(
+                    r"(?i)\b(?:Fed Funds Effective Rate|Fed Funds Rate|"
+                    r"M2(?:-Geldmenge)?|Chicago Fed NFCI|Realzins(?:en)?|"
+                    r"10Y\s*TIPS|US10Y|DXY|DX-Y\.NYB|VIX|"
+                    r"Cboe Volatility Index|S&P\s*500|Nasdaq|Russell|Marktbreite)\b",
+                    suffix[:segment_end],
+                )
+                if next_metric:
+                    segment_end = min(segment_end, next_metric.start())
+                segment = suffix[:segment_end]
+                annotation_start = None
+                annotation_end = None
+                for open_pos, char in enumerate(segment):
+                    if char != "(":
+                        continue
+                    depth = 0
+                    for pos in range(open_pos, len(segment)):
+                        if segment[pos] == "(":
+                            depth += 1
+                        elif segment[pos] == ")":
+                            depth -= 1
+                            if depth == 0:
+                                candidate = segment[open_pos:pos + 1]
+                                if _re.search(r"(?i)Quelle\s*:", candidate):
+                                    annotation_start, annotation_end = open_pos, pos + 1
+                                break
+                    if annotation_start is not None:
+                        break
+                canonical = (
+                    f"(Quelle: {source['source']}, Datenstand: {source['date'].isoformat()})"
+                )
+                if annotation_start is not None:
+                    segment = segment[:annotation_start] + canonical + segment[annotation_end:]
+                    updated = updated[:suffix_start] + segment + suffix[segment_end:]
+                else:
+                    # Keep a unit attached to its value, then add provenance.
+                    remainder = suffix[segment_end:]
+                    separator = " " if remainder and not remainder[0].isspace() else ""
+                    updated = updated[:suffix_start] + segment.rstrip() + " " + canonical + separator + remainder
+        # The narrative regime date is a current report field, not a historical
+        # observation. Bind it to the same-run completed XNYS snapshot date.
+        if _re.match(r"(?i)^\s*(?:[-*•]\s*)?Marktregime\s*:", updated):
+            snapshot_dates = _re.findall(
+                r"(?i)gemeinsamer abgeschlossener Datenstichtag\s+(20\d{2}-\d{2}-\d{2})",
+                report_text,
+            )
+            if len(set(snapshot_dates)) == 1:
+                updated = _re.sub(
+                    r"(?i)(Datenstichtag\s*:\s*)20\d{2}-\d{2}-\d{2}",
+                    lambda item: item.group(1) + snapshot_dates[0],
+                    updated,
+                )
+            elif _re.search(r"(?i)Datenstichtag\s*:\s*20\d{2}-\d{2}-\d{2}", updated):
+                findings.append(
+                    "Marktregime-Datenstichtag nicht synchronisiert: kein eindeutiger gemeinsamer Snapshot-Datenstichtag."
+                )
+        output.append(updated + ending)
+    return "".join(output), findings
