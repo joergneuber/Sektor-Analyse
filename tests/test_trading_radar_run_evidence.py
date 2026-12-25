@@ -482,6 +482,12 @@ class RunEvidenceTests(unittest.TestCase):
         workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["run-scripts"]["steps"]
         names = [step.get("name") for step in steps if step.get("name")]
+        self.assertEqual(
+            evidence.WORKFLOW_COMPONENT_FILES.get(
+                "Run-Datenregister fuer Produktionsdatenpfad aktivieren"
+            ),
+            (".github/workflows/main.yml",),
+        )
         finalizer_index = names.index(evidence.TRACE_FINALIZER_STEP_NAME)
         observed = names[:finalizer_index]
         known = (
@@ -494,6 +500,61 @@ class RunEvidenceTests(unittest.TestCase):
         unmapped = [name for name in observed if name not in known]
         self.assertEqual(unmapped, [], f"Unmapped workflow steps: {unmapped}")
 
+
+    def test_registry_activation_step_has_complete_source_mapping(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workflow_file = root / ".github" / "workflows" / "main.yml"
+            workflow_file.parent.mkdir(parents=True)
+            workflow_file.write_text("workflow: registry activation\n", encoding="utf-8")
+            identity = {
+                "workflow_run_id": "12345",
+                "workflow_run_attempt": "1",
+                "commit_sha": "a" * 40,
+                "source_file_hashes": {".github/workflows/main.yml": "b" * 64},
+            }
+            payload = {
+                "jobs": [{
+                    "id": 77,
+                    "run_id": 12345,
+                    "run_attempt": 1,
+                    "head_sha": "a" * 40,
+                    "name": "run-scripts",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "steps": [
+                        {
+                            "name": "Run-Datenregister fuer Produktionsdatenpfad aktivieren",
+                            "number": 1,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-25T10:00:00Z",
+                            "completed_at": "2026-12-25T10:00:01Z",
+                        },
+                        {
+                            "name": evidence.TRACE_FINALIZER_STEP_NAME,
+                            "number": 2,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-25T10:00:02Z",
+                            "completed_at": "2026-12-25T10:00:03Z",
+                        },
+                    ],
+                }]
+            }
+            with patch.object(evidence, "ROOT", root), patch.object(
+                evidence, "_git_value", return_value="c" * 40
+            ):
+                trace = evidence._build_component_trace(payload, identity)
+
+            self.assertEqual(trace["status"], "COMPLETE")
+            self.assertEqual(trace["source_mapping_status"], "COMPLETE")
+            self.assertEqual(trace["counts"]["workflow_step_only"], 0)
+            self.assertEqual(
+                trace["steps"][0]["component_files"][0]["path"],
+                ".github/workflows/main.yml",
+            )
+            self.assertEqual(trace["steps"][0]["mapping_status"], "MAPPED")
 
     def test_trace_finalize_persists_successful_run_step_timeline_without_gate_changes(self):
         with tempfile.TemporaryDirectory() as temp:

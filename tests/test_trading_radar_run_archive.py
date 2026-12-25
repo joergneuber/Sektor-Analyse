@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from scripts.archive_trading_radar_run import (
     _upload_immutable,
     build_archive,
     upload_archive,
+    _ensure_repository_root_on_sys_path,
 )
 
 
@@ -175,6 +177,19 @@ class TradingRadarRunArchiveTests(unittest.TestCase):
         self.assertEqual(created, reused)
         self.assertEqual(len(service._files.items), 1)
 
+    def test_drive_helper_is_resolvable_when_only_scripts_directory_is_on_path(self):
+        repository_root = Path(__file__).resolve().parents[1]
+        isolated_path = [
+            item for item in sys.path
+            if item and Path(item).resolve() != repository_root
+        ]
+        with patch.object(sys, "path", isolated_path):
+            resolved_root = _ensure_repository_root_on_sys_path()
+            spec = importlib.util.find_spec("upload_to_drive")
+            self.assertEqual(resolved_root, repository_root)
+            self.assertIsNotNone(spec)
+            self.assertEqual(Path(spec.origin).resolve(), repository_root / "upload_to_drive.py")
+
     def test_complete_drive_archive_upload_creates_verified_run_folder_and_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -192,7 +207,12 @@ class TradingRadarRunArchiveTests(unittest.TestCase):
             fake_http.MediaFileUpload = _FakeMediaFileUpload
             fake_google = types.ModuleType("googleapiclient")
             fake_google.http = fake_http
-            with patch.dict(sys.modules, {
+            repository_root = str(Path(__file__).resolve().parents[1])
+            isolated_path = [
+                item for item in sys.path
+                if item and Path(item).resolve() != Path(repository_root)
+            ]
+            with patch.object(sys, "path", isolated_path), patch.dict(sys.modules, {
                 "upload_to_drive": fake_upload_module,
                 "googleapiclient": fake_google,
                 "googleapiclient.http": fake_http,
@@ -200,6 +220,7 @@ class TradingRadarRunArchiveTests(unittest.TestCase):
                 receipt = upload_archive(
                     built["archive_path"], built["manifest_path"], "project-folder"
                 )
+                self.assertIn(repository_root, sys.path)
             self.assertEqual(receipt["status"], "VERIFIED")
             self.assertEqual(receipt["run_id"], "987")
             self.assertTrue((built["manifest_path"].parent / "drive_upload_receipt.json").is_file())
