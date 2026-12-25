@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_production_market_snapshot_uses_only_the_canonical_shared_yahoo_fetcher():
+def test_production_market_snapshot_uses_canonical_shared_mixed_provider_fetcher():
     source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     assert "from trading_radar_shared_market import build_shared_market_snapshot_fetchers" in source
     call = source.index("append_live_market_snapshot(", source.index("build_shared_market_snapshot_fetcher"))
@@ -11,9 +11,9 @@ def test_production_market_snapshot_uses_only_the_canonical_shared_yahoo_fetcher
     assert "**build_shared_market_snapshot_fetchers()" in body
     adapter = (ROOT / "trading_radar_shared_market.py").read_text(encoding="utf-8")
     assert 'return {"fetcher": build_shared_market_snapshot_fetcher()}' in adapter
-    assert "recent_history_fetcher" not in adapter
-    assert "adjusted_history_fetcher" not in adapter
-    assert "alpaca_history_fetcher" not in adapter
+    assert "ALPACA_ADJUSTED_PANEL_SYMBOLS" in adapter
+    assert "Adjustment.ALL" in adapter
+    assert "StockBarsRequest" in adapter
     assert "period=\"5d\"" not in adapter
 
 

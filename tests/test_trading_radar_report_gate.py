@@ -3163,3 +3163,71 @@ def test_public_renderer_synchronizes_multiple_etfs_on_one_line_individually():
     assert "XLP (+15.34% 3M-RS), XLU (+12.02% 3M-RS)" in synchronized
     assert "Sektor-RS-Datenstichtag: 2026-12-18" in synchronized
     assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
+
+
+def _sp500_conflict_gap_report(extra_current_claim=""):
+    return f"""1. Gesamtmarkt und Marktregime
+{extra_current_claim}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; 1M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); Datenstichtag: 2026-12-23; Quelle: Yahoo Finance (^GSPC); Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.25 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-23.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine aktuellen S&P-500-Kursclaims.
+3. Thesen, Szenarien und Vorschau
+Keine.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+
+
+def test_live_market_gate_accepts_only_explicit_fail_closed_sp500_conflict_gap():
+    report = _sp500_conflict_gap_report()
+    assert gate._validate_five_part_live_market_delta_consistency(report) == []
+
+
+def test_live_market_gate_rejects_numeric_sp500_fallback_when_conflict_gap_is_active():
+    report = _sp500_conflict_gap_report(
+        "Executive: S&P 500 notiert bei 6974.08 Punkten trotz Datenlücke."
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any("numerischer Ersatzwert ist unzulässig" in item for item in findings), findings
+
+
+def test_live_market_gate_rejects_incomplete_sp500_conflict_gap_contract():
+    report = _sp500_conflict_gap_report().replace(
+        "YF_SOURCE_CLOSE_CONFLICT", "SOURCE_CONFLICT"
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any("S&P-500-Schlussstand muss genau einmal" in item for item in findings), findings
+
+
+def test_live_market_gate_rejects_numeric_sp500_delta_after_conflict_gap():
+    report = _sp500_conflict_gap_report().replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "[GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs Vorher: 6974.08 Punkte → Nachher: 7010.00 Punkte.\n"
+        "Stärkste Belege:\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->",
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any("numerischer aktueller Delta-/Nachher-Wert ist unzulässig" in item for item in findings), findings
+
+
+def test_live_market_gate_rejects_sp500_performance_fallback_when_conflict_gap_is_active():
+    report = _sp500_conflict_gap_report(
+        "Executive: S&P 500 1M-Performance +1.25%; 3M-Performance +3.50%."
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any("numerischer Ersatzwert ist unzulässig" in item for item in findings), findings
+
+
+def test_live_market_gate_rejects_sp500_numeric_fallback_in_portfolio_section():
+    report = _sp500_conflict_gap_report().replace(
+        "5. Portfolio-Auswirkung\nKeine.",
+        "5. Portfolio-Auswirkung\nPortfolio-Risiko: S&P 500 notiert bei 6974.08 Punkten.",
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any("numerischer Ersatzwert in portfolio_auswirkung ist unzulässig" in item for item in findings), findings

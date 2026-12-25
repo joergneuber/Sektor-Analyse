@@ -4549,7 +4549,7 @@ Relative-Stärke-Matrix.
     assert "Datum: 2027-01-27" in normalized
 
 
-def test_production_default_uses_shared_yahoo_max_snapshot_once(monkeypatch):
+def test_production_default_uses_yahoo_index_snapshot_and_one_alpaca_adjusted_panel(monkeypatch):
     import pandas as pd
     import market_cache
     from trading_radar_market_first import append_live_market_snapshot
@@ -4571,6 +4571,17 @@ def test_production_default_uses_shared_yahoo_max_snapshot_once(monkeypatch):
         calls.append(tuple(requested))
         return histories
     monkeypatch.setattr(market_cache, "get_yf_market_histories", fake_histories)
+    import trading_radar_shared_market
+    panel_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
+    panel = {
+        symbol: pd.DataFrame({"Adj Close": [100.0 + i * 0.151 for i in range(len(index))]}, index=index)
+        for symbol in panel_symbols
+    }
+    panel_requests = []
+    monkeypatch.setattr(
+        trading_radar_shared_market, "_fetch_alpaca_adjusted_panel",
+        lambda requested, **kwargs: (panel_requests.append(list(requested)) or (panel, [])),
+    )
     report = (
         "1. Trading-Radar\nIndizes/Marktbreite: alte Werte.\n"
         "Dollar/Liquidität/Volatilität: alte Werte.\n"
@@ -4583,8 +4594,11 @@ def test_production_default_uses_shared_yahoo_max_snapshot_once(monkeypatch):
     )
     assert findings == []
     assert len(calls) == 1
-    assert calls[0] == tuple(symbols)
-    assert "Marktdaten-Snapshot: Quelle=Yahoo Finance" in result
+    expected_yahoo = tuple(symbol for symbol in symbols if symbol not in panel_symbols)
+    assert calls[0] == expected_yahoo
+    assert panel_requests == [panel_symbols]
+    assert "Alpaca Adjustment.ALL" in result
+    assert "Quelle=Yahoo Finance + Alpaca Adjustment.ALL" in result
 
 def test_live_snapshot_never_promotes_stale_single_ticker_history():
     import pandas as pd
@@ -4747,7 +4761,7 @@ def test_shared_market_source_conflict_is_not_bypassed_by_single_symbol_retry():
         values[(symbol, "Close")] = close
         values[(symbol, "Adj Close")] = close
     data = pd.DataFrame(values, index=index)
-    data.attrs["trading_radar_market_symbols_rejected"] = [("^GSPC", "SOURCE_CONFLICT")]
+    data.attrs["trading_radar_market_symbols_rejected"] = [("^GSPC", "YF_SOURCE_CLOSE_CONFLICT")]
     fetch_calls = []
 
     def fetcher(requested):
@@ -4773,6 +4787,7 @@ def test_shared_market_source_conflict_is_not_bypassed_by_single_symbol_retry():
     assert "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR" in result
     assert "Status: SOURCE_CONFLICT" in result
     assert "Grund: SOURCE_CONFLICT" in result
+    assert "Datenlücke: widersprüchliche Yahoo-Beobachtungen; keine Auswahl eines Endpunkts" in result
     assert "1M NICHT VERFÜGBAR" in result and "3M NICHT VERFÜGBAR" in result
     assert "S&P 500 (^GSPC) 1M NICHT VERFÜGBAR" in result
     assert "Datenstichtag: 2026-09-18; Quelle: Yahoo Finance (^GSPC); Status: NICHT VERFÜGBAR" in result

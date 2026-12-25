@@ -27,34 +27,36 @@ def test_market_cache_market_api_bypasses_ohlcv_persistence_and_quality_gate(mon
     assert "Adj Close" in result["SPY"].columns
 
 
-def test_shared_fetcher_keeps_adjusted_close_and_omits_conflicted_or_missing_symbols(monkeypatch):
+def test_shared_fetcher_keeps_yahoo_index_data_and_omits_conflicted_symbols(monkeypatch):
     index = pd.date_range("2026-12-01", periods=3, freq="B")
     good = pd.DataFrame({"Close": [10, 11, 12], "Adj Close": [9, 10, 11]}, index=index)
     conflicted = good.copy()
     conflicted.attrs["market_data_conflicts"] = [{"date": "2026-12-03"}]
     monkeypatch.setattr(market_cache, "get_yf_market_histories",
-                        lambda symbols: {"SPY": good, "XLE": conflicted})
+                        lambda symbols: {"^GSPC": good, "^VIX": conflicted})
 
-    result = build_shared_market_snapshot_fetcher()(["SPY", "XLE", "XLF"])
+    result = build_shared_market_snapshot_fetcher()(["^GSPC", "^VIX"])
 
-    assert "SPY" in result.columns.get_level_values(0)
-    assert "XLE" not in result.columns.get_level_values(0)
-    assert "XLF" not in result.columns.get_level_values(0)
-    assert result["SPY"]["Adj Close"].iloc[-1] == 11
+    assert "^GSPC" in result.columns.get_level_values(0)
+    assert "^VIX" not in result.columns.get_level_values(0)
+    assert result["^GSPC"]["Adj Close"].iloc[-1] == 11
     assert result.attrs["trading_radar_market_symbols_rejected"] == [
-        ("XLE", "SOURCE_CONFLICT"), ("XLF", "NO_DATA")
+        ("^VIX", "SOURCE_CONFLICT")
     ]
 
 
-def test_shared_fetcher_never_synthesizes_adjusted_close_from_raw_close(monkeypatch):
+def test_alpaca_panel_missing_adjusted_data_is_not_filled_from_yahoo(monkeypatch):
     index = pd.date_range("2026-12-01", periods=3, freq="B")
     raw_only = pd.DataFrame({"Close": [10, 11, 12]}, index=index)
     monkeypatch.setattr(market_cache, "get_yf_market_histories", lambda _symbols: {"XLE": raw_only})
-
-    result = build_shared_market_snapshot_fetcher()(["XLE"])
-
-    assert "XLE" in result.columns.get_level_values(0)
-    assert "Adj Close" not in result["XLE"].columns
+    class EmptyClient:
+        def get_stock_bars(self, _request):
+            return type("Response", (), {"df": pd.DataFrame()})()
+    result = build_shared_market_snapshot_fetcher(
+        alpaca_client=EmptyClient(), alpaca_request_factory=lambda **kwargs: kwargs
+    )(["XLE"])
+    assert "XLE" not in result.columns.get_level_values(0)
+    assert ("XLE", "ALPACA_PANEL_EMPTY") in result.attrs["trading_radar_market_symbols_rejected"]
 
 
 def test_market_api_stale_refresh_stays_on_raw_market_path_not_ohlcv_gate(monkeypatch):
@@ -79,7 +81,7 @@ def test_market_api_stale_refresh_stays_on_raw_market_path_not_ohlcv_gate(monkey
     assert calls == [("SPY", {"include_persistent_ohlcv": False})]
 
 
-def test_shared_fetcher_bundle_exposes_only_one_canonical_yahoo_history(monkeypatch):
+def test_shared_fetcher_bundle_exposes_one_canonical_mixed_provider_fetcher(monkeypatch):
     from trading_radar_shared_market import build_shared_market_snapshot_fetchers
     calls = []
     frame = pd.DataFrame({"Close": [1.0], "Adj Close": [0.9]})
@@ -87,9 +89,104 @@ def test_shared_fetcher_bundle_exposes_only_one_canonical_yahoo_history(monkeypa
         market_cache, "get_yf_market_histories",
         lambda symbols: (calls.append(symbols) or {symbols[0]: frame}),
     )
-
+    class FakeClient:
+        def get_stock_bars(self, request):
+            return type("Response", (), {"df": pd.DataFrame()})()
     fetchers = build_shared_market_snapshot_fetchers()
     assert set(fetchers) == {"fetcher"}
-    result = fetchers["fetcher"](["SPY"])
-    assert ("Close", "SPY") in result.columns or ("SPY", "Close") in result.columns
-    assert calls == [["SPY"]]
+    result = fetchers["fetcher"](["^GSPC"])
+    assert ("Close", "^GSPC") in result.columns or ("^GSPC", "Close") in result.columns
+    assert calls == [["^GSPC"]]
+
+
+def test_alpaca_panel_requests_all_symbols_once_and_preserves_adjusted_close():
+    from trading_radar_shared_market import _fetch_alpaca_adjusted_panel, ALPACA_ADJUSTED_PANEL_SYMBOLS
+    import pandas as pd
+    idx = pd.date_range("2026-01-01", periods=3, freq="B")
+    rows = []
+    for symbol in ALPACA_ADJUSTED_PANEL_SYMBOLS:
+        for date, close in zip(idx, [100.0, 101.0, 102.0]):
+            rows.append((symbol, date, close))
+    bars = pd.DataFrame(rows, columns=["symbol", "timestamp", "close"]).set_index(["symbol", "timestamp"])
+    class Client:
+        def __init__(self): self.calls = []
+        def get_stock_bars(self, request):
+            self.calls.append(request)
+            return type("Response", (), {"df": bars})()
+    client = Client()
+    request_args = []
+    accepted, rejected = _fetch_alpaca_adjusted_panel(
+        ALPACA_ADJUSTED_PANEL_SYMBOLS, client=client,
+        request_factory=lambda **kwargs: (request_args.append(kwargs) or kwargs),
+    )
+    assert len(client.calls) == 1
+    assert request_args[0]["symbol_or_symbols"] == list(ALPACA_ADJUSTED_PANEL_SYMBOLS)
+    assert set(accepted) == set(ALPACA_ADJUSTED_PANEL_SYMBOLS)
+    assert not rejected
+    assert all(list(frame.columns) == ["Adj Close"] for frame in accepted.values())
+    assert accepted["XLC"]["Adj Close"].iloc[-1] == 102.0
+
+
+def test_alpaca_default_request_uses_all_adjustment_and_free_iex_feed(monkeypatch):
+    import os
+    import sys
+    import types
+    from trading_radar_shared_market import _fetch_alpaca_adjusted_panel
+
+    monkeypatch.setenv("ALPACA_KEY", "test-key")
+    monkeypatch.setenv("ALPACA_SECRET", "test-secret")
+    index = pd.date_range("2026-12-01", periods=2, freq="B")
+    bars = pd.DataFrame(
+        [(symbol, date, 100.0 + i) for symbol in ("SPY",) for i, date in enumerate(index)],
+        columns=["symbol", "timestamp", "close"],
+    ).set_index(["symbol", "timestamp"])
+    captured = {}
+    class FakeRequest:
+        def __init__(self, **kwargs): captured.update(kwargs)
+    class FakeClient:
+        def __init__(self, key, secret):
+            assert key == "test-key" and secret == "test-secret"
+        def get_stock_bars(self, _request):
+            return type("Response", (), {"df": bars})()
+    adjustment = types.SimpleNamespace(ALL="all")
+    feed = types.SimpleNamespace(IEX="iex")
+    timeframe = types.SimpleNamespace(Day="1Day")
+    modules = {
+        "alpaca": types.ModuleType("alpaca"),
+        "alpaca.data": types.ModuleType("alpaca.data"),
+        "alpaca.data.enums": types.SimpleNamespace(Adjustment=adjustment, DataFeed=feed),
+        "alpaca.data.requests": types.SimpleNamespace(StockBarsRequest=FakeRequest),
+        "alpaca.data.timeframe": types.SimpleNamespace(TimeFrame=timeframe),
+        "alpaca.data.historical": types.SimpleNamespace(StockHistoricalDataClient=FakeClient),
+    }
+    for name, module in modules.items(): monkeypatch.setitem(sys.modules, name, module)
+    accepted, rejected = _fetch_alpaca_adjusted_panel(["SPY"])
+    assert not rejected
+    assert list(accepted["SPY"].columns) == ["Adj Close"]
+    assert captured["adjustment"] == "all"
+    assert captured["feed"] == "iex"
+    assert captured["timeframe"] == "1Day"
+
+
+def test_alpaca_panel_missing_credentials_fails_closed(monkeypatch):
+    from trading_radar_shared_market import _fetch_alpaca_adjusted_panel
+    monkeypatch.delenv("ALPACA_KEY", raising=False)
+    monkeypatch.delenv("ALPACA_SECRET", raising=False)
+    accepted, rejected = _fetch_alpaca_adjusted_panel(["SPY", "XLB"])
+    assert accepted == {}
+    assert rejected == [
+        ("SPY", "ALPACA_CREDENTIALS_MISSING"),
+        ("XLB", "ALPACA_CREDENTIALS_MISSING"),
+    ]
+
+
+def test_sp500_quality_conflict_reason_is_preserved_in_shared_market_rejection(monkeypatch):
+    blocked = pd.DataFrame()
+    blocked.attrs["market_data_conflicts"] = [{"date": "2026-12-23"}]
+    blocked.attrs["ohlcv_quality"] = {"reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"]}
+    monkeypatch.setattr(market_cache, "get_yf_market_histories", lambda symbols: {"^GSPC": blocked})
+    result = build_shared_market_snapshot_fetcher()(["^GSPC"])
+    assert result.empty
+    assert result.attrs["trading_radar_market_symbols_rejected"] == [
+        ("^GSPC", "YF_SOURCE_CLOSE_CONFLICT")
+    ]

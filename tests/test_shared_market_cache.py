@@ -322,43 +322,22 @@ def test_exsa_direct_fallback_cannot_bypass_yahoo_source_conflict(monkeypatch):
     assert fallback_calls == []
 
 
-def test_sp500_uses_one_canonical_yahoo_max_request(monkeypatch):
-    import sys
-    import types
-    import pandas as pd
+def test_sp500_known_conflict_blocks_raw_history_without_yahoo_refresh(monkeypatch):
     import market_cache as mc
 
     calls = []
-    idx = pd.date_range("2026-12-21", periods=3, freq="B")
-    frame = pd.DataFrame(
-        {"Open": [1.0, 2.0, 3.0], "High": [1.1, 2.1, 3.1],
-         "Low": [0.9, 1.9, 2.9], "Close": [1.0, 2.0, 3.0],
-         "Volume": [10, 20, 30]}, index=idx
+    monkeypatch.setattr(mc, "_cached_yf_conflicts", lambda _ticker: [])
+    monkeypatch.setattr(
+        mc, "get_or_fetch_dataframe",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("unresolved ^GSPC conflict must not be refreshed")
+        ),
     )
-
-    class FakeTicker:
-        def __init__(self, symbol):
-            assert symbol == "^GSPC"
-
-        def history(self, **kwargs):
-            calls.append(kwargs)
-            return frame.copy()
-
-    monkeypatch.setitem(
-        sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker)
-    )
-    monkeypatch.setattr(mc, "_load_persistent_historical",
-                        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("persistent DB used")))
-    monkeypatch.setattr(mc, "get_or_fetch_dataframe",
-                        lambda _key, fetcher: fetcher())
-    monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
-
-    result = mc._get_yf_history_raw("^GSPC")
-    assert not result.empty
-    assert len(calls) == 1
-    assert calls[0]["period"] == "max"
-    assert calls[0]["interval"] == "1d"
-    assert calls[0]["auto_adjust"] is False
+    result = mc._get_yf_history_raw("^GSPC", include_persistent_ohlcv=False)
+    assert result.empty
+    assert result.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+    assert result.attrs["market_data_conflicts"][0]["status"] == "UNRESOLVED"
+    assert calls == []
 
 
 def test_trading_radar_market_history_uses_one_max_only_source(tmp_path, monkeypatch):
@@ -412,3 +391,58 @@ def test_trading_radar_market_history_uses_one_max_only_source(tmp_path, monkeyp
 def test_market_cache_v2_invalidates_legacy_max_5d_merged_cache():
     import market_cache as mc
     assert mc.CACHE_VERSION == 2
+
+
+def test_sp500_legacy_max_5d_conflict_remains_fail_closed_in_market_snapshot(tmp_path, monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
+    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
+    frame = pd.DataFrame(
+        {"Open": [1.0, 2.0], "High": [2.0, 3.0], "Low": [0.0, 1.0],
+         "Close": [1.5, 2.5], "Volume": [10, 20]},
+        index=pd.to_datetime(["2026-12-04", "2026-12-07"]),
+    )
+    mc.get_or_fetch_dataframe("yf:^GSPC", lambda: frame)
+    cache = mc._load_cache()
+    conflict = [{"date": "2026-12-07", "max_close": 2.5, "recent5d_close": 2.4}]
+    cache["entries"]["yf:^GSPC"]["market_data_conflicts"] = conflict
+    mc._save_cache(cache)
+    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker: pd.DataFrame())
+    monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
+    result = mc.get_yf_market_histories(["^GSPC"])
+    assert "^GSPC" in result
+    assert result["^GSPC"].empty
+    assert result["^GSPC"].attrs["market_data_conflicts"] == conflict
+    assert result["^GSPC"].attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+
+
+def test_sp500_raw_history_api_cannot_clear_known_conflict_with_max_only_refresh(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    conflict = [{"date": "2026-12-23", "max_close": 7301.33, "recent5d_close": 6974.08}]
+    monkeypatch.setattr(mc, "_cached_yf_conflicts", lambda _ticker: conflict)
+    raw = mc._get_yf_history_raw("^GSPC", include_persistent_ohlcv=False)
+    assert raw.empty
+    assert raw.attrs["market_data_conflicts"] == conflict
+    assert raw.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+
+
+def test_sp500_known_conflict_is_durable_without_any_cache_marker(tmp_path, monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
+    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
+    monkeypatch.setattr(mc, "_load_cache", lambda: {"version": mc.CACHE_VERSION, "entries": {}})
+    monkeypatch.setattr(
+        mc, "_get_yf_history_raw",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Yahoo fallback must not run")),
+    )
+    result = mc.get_yf_market_histories(["^GSPC"])
+    blocked = result["^GSPC"]
+    assert blocked.empty
+    assert blocked.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
+    conflict = blocked.attrs["market_data_conflicts"][0]
+    assert conflict["reason_code"] == "YF_SOURCE_CLOSE_CONFLICT"
+    assert conflict["status"] == "UNRESOLVED"
+    assert conflict["policy"] == "FAIL_CLOSED"

@@ -423,6 +423,11 @@ def test_final_evidence_validator_requires_report_gate_and_matching_run(tmp_path
     source_files = (
         "Trading_Radar_Alleinauswertung.py", "trading_radar_neuauswertung.py",
         "trading_radar_report_gate.py", "trading_radar_market_first.py",
+        "trading_radar_quality_repairs.py", "trading_radar_shared_market.py",
+        "trading_radar_five_part.py", "market_cache.py",
+        "tests/test_trading_radar_data_contract.py",
+        "tests/test_trading_radar_market_first.py",
+        "tests/test_trading_radar_run_evidence.py",
         "trading_radar_run_evidence.py", "trading_radar_thesen.py",
         "trading_radar_portfolio_performance.py", "offene_positionen_check.py",
         "historical_ohlcv.py", "historical_ohlcv_pending_queue.py", "einzel_check.py",

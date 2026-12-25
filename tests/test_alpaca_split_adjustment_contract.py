@@ -24,6 +24,7 @@ PRODUCTION_FILES = (
     "market_data.py",
     "short_scanner.py",
     "positionen_tracker.py",
+    "trading_radar_shared_market.py",
 )
 
 class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
@@ -73,21 +74,20 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
         finally:
             _ALPACA_TIMEFRAME_MODULE.TimeFrame = previous_timeframe
 
-    def test_trading_radar_uses_one_yahoo_snapshot_without_secondary_sources(self):
+    def test_trading_radar_uses_one_alpaca_all_adjusted_panel_and_yahoo_index_path(self):
         market_source = (ROOT / "trading_radar_market_first.py").read_text(encoding="utf-8")
         shared_source = (ROOT / "trading_radar_shared_market.py").read_text(encoding="utf-8")
         cache_source = (ROOT / "market_cache.py").read_text(encoding="utf-8")
         self.assertIn("build_shared_market_snapshot_fetcher", market_source)
-        for forbidden in ("history_fetcher", "recent_history_fetcher", "adjusted_history_fetcher", "alpaca_history_fetcher"):
-            self.assertNotIn(forbidden, market_source)
-        for forbidden in ("StockBarsRequest", "from alpaca.", 'period="5d"', "auto_adjust=True"):
-            self.assertNotIn(forbidden, market_source)
-        for forbidden in ("StockBarsRequest", "from alpaca.", 'period="5d"'):
-            self.assertNotIn(forbidden, shared_source)
+        self.assertIn("ALPACA_ADJUSTED_PANEL_SYMBOLS", shared_source)
+        self.assertIn("Adjustment.ALL", shared_source)
+        self.assertIn("DataFeed.IEX", shared_source)
+        self.assertIn("StockBarsRequest", shared_source)
         self.assertIn("get_yf_market_histories", shared_source)
         self.assertIn('period="max"', cache_source)
         self.assertNotIn("recent5d", cache_source)
         self.assertNotIn('period="5d"', cache_source)
+        self.assertIn('"SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP"', shared_source)
 
     def test_every_productive_stock_bars_request_is_explicitly_split_adjusted(self):
         checked = 0
@@ -113,16 +113,17 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
                     adjustment, f"{relative_path}:{node.lineno}: adjustment missing"
                 )
                 self.assertIsInstance(adjustment, ast.Attribute)
-                self.assertEqual(adjustment.attr, "SPLIT", f"{relative_path}:{node.lineno}")
+                expected_adjustment = "ALL" if relative_path == "trading_radar_shared_market.py" else "SPLIT"
+                self.assertEqual(adjustment.attr, expected_adjustment, f"{relative_path}:{node.lineno}")
                 self.assertIsInstance(adjustment.value, ast.Name)
                 self.assertEqual(adjustment.value.id, "Adjustment")
-        self.assertEqual(checked, 7, "Unexpected change in productive StockBarsRequest inventory")
+        self.assertEqual(checked, 8, "Unexpected change in productive StockBarsRequest inventory")
 
     def test_repository_stock_bars_request_inventory_is_complete_and_classified(self):
         expected = {
             "analyse.py", "market_data.py", "short_scanner.py",
             "positionen_tracker.py", "provider_coverage_us.py",
-            "diagnose_us_split_adjustment.py",
+            "diagnose_us_split_adjustment.py", "trading_radar_shared_market.py",
         }
         found = set()
         count = 0
@@ -143,7 +144,7 @@ class AlpacaSplitAdjustmentContractTests(unittest.TestCase):
                     found.add(path.relative_to(ROOT).as_posix())
                     count += 1
         self.assertEqual(found, expected)
-        self.assertEqual(count, 10)
+        self.assertEqual(count, 11)
 
     def test_diagnostic_provider_paths_keep_their_explicit_conventions(self):
         provider = (ROOT / "provider_coverage_us.py").read_text(encoding="utf-8")
