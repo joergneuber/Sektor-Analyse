@@ -361,6 +361,12 @@ jobs:
       # Laufweiter Snapshot vor dem Positionstracker: bekannte Produktionspfade
       # plus Quelleninventar über CSV/TSV/JSON/XLSX/XLS/TXT/MD. Kategorien werden
       # getrennt bewertet; AVAILABLE ist nur bei vollständiger Dreifachabdeckung zulässig.
+      # Erst nach allen Pflicht- und Vorab-Regressionstests aktivieren.
+      # Test-Fixtures duerfen niemals in das produktive Laufregister gelangen.
+      - name: Run-Datenregister fuer Produktionsdatenpfad aktivieren
+        id: trading-radar-registry-activate
+        run: echo "TRADING_RADAR_DATA_REGISTRY_PATH=trading_radar_data_registry.sqlite" >> "$GITHUB_ENV"
+
       - name: Trading-Radar Portfolio-/Risiko-Snapshot Start
         run: python trading_radar_run_evidence.py start
 
@@ -1561,6 +1567,105 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      # Vollstaendiges, laufbezogenes Diagnosearchiv. Es enthaelt den
+      # ausgecheckten Projektstand sowie alle bis hier erzeugten Daten,
+      # Caches, Reports, Evidence-Dateien und Logs. Credentials bleiben draussen.
+      # Das Archiv wird unabhaengig von FINAL/NICHT_FINAL und auch bei Fehlerlaeufen erstellt.
+      - name: Zentrales Trading-Radar-Datenregister exportieren
+        id: trading-radar-data-registry-export
+        if: ${{ always() }}
+        run: >-
+          python trading_radar_data_registry.py export
+          --db "$TRADING_RADAR_DATA_REGISTRY_PATH"
+          --output trading_radar_data_registry_export.json
+          --fail-on-conflicts
+          --require-keys trading_radar:canonical_market_snapshot trading_radar:derived:rs_and_breadth macro:full_briefing macro:FRED:DFII10:limit=5000 market_cache:dataframe:yf:^GSPC market_cache:dataframe:yf:^IXIC market_cache:dataframe:yf:^RUT market_cache:dataframe:yf:DX-Y.NYB trading_radar:alpaca_adjusted:SPY:ALL:IEX trading_radar:alpaca_adjusted:XLB:ALL:IEX trading_radar:alpaca_adjusted:XLC:ALL:IEX trading_radar:alpaca_adjusted:XLE:ALL:IEX trading_radar:alpaca_adjusted:XLF:ALL:IEX trading_radar:alpaca_adjusted:XLI:ALL:IEX trading_radar:alpaca_adjusted:XLK:ALL:IEX trading_radar:alpaca_adjusted:XLP:ALL:IEX trading_radar:alpaca_adjusted:XLRE:ALL:IEX trading_radar:alpaca_adjusted:XLU:ALL:IEX trading_radar:alpaca_adjusted:XLV:ALL:IEX trading_radar:alpaca_adjusted:XLY:ALL:IEX
+
+      - name: Vollstaendiges Trading-Radar-Laufarchiv erstellen
+        id: trading-radar-archive-build
+        if: ${{ always() }}
+        env:
+          TRADING_RADAR_CONTRACT_OUTCOME: ${{ steps.trading-radar-contract.outcome || 'missing' }}
+          TRADING_RADAR_STEP_OUTCOME: ${{ steps.trading-radar.outcome || 'missing' }}
+          TRADING_RADAR_STATUS: ${{ steps.trading-radar.outputs.status || 'missing' }}
+          TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
+          TRADING_RADAR_REPORT_CHECK_OUTCOME: ${{ steps.trading-radar-report-check.outcome || 'missing' }}
+          TRADING_RADAR_EVIDENCE_OUTCOME: ${{ steps.trading-radar-evidence-final.outcome || 'missing' }}
+          TRADING_RADAR_OHLCV_PERSISTENCE_GATE: ${{ steps.trading-radar.outputs.ohlcv_persistence_gate || 'NOT_RUN' }}
+          TRADING_RADAR_OHLCV_QUEUE_GATE: ${{ steps.trading-radar.outputs.ohlcv_queue_gate || 'NOT_RUN' }}
+          TRADING_RADAR_MARKET_FIRST_GATE: ${{ steps.trading-radar.outputs.market_first_gate || 'NOT_RUN' }}
+        run: >-
+          python scripts/archive_trading_radar_run.py build
+          --source-dir .
+          --output-dir trading_radar_run_archive
+          --run-id "${{ github.run_id }}"
+          --run-attempt "${{ github.run_attempt }}"
+          --commit "${{ github.sha }}"
+
+      - name: Öffentlichen Archivindex ohne Dateipfade erzeugen
+        id: trading-radar-archive-public-index
+        if: ${{ always() && hashFiles('trading_radar_run_archive/*.manifest.json') != '' }}
+        run: |
+          python - <<'PY'
+          import glob, json
+          from pathlib import Path
+          manifests = sorted(glob.glob("trading_radar_run_archive/*.manifest.json"))
+          if len(manifests) != 1:
+              raise SystemExit(f"expected exactly one archive manifest, found {len(manifests)}")
+          manifest = json.loads(Path(manifests[0]).read_text(encoding="utf-8"))
+          public_index = {
+              "archive_type": manifest.get("archive_type"),
+              "schema_version": manifest.get("schema_version"),
+              "run_id": manifest.get("run_id"),
+              "run_attempt": manifest.get("run_attempt"),
+              "commit_sha": manifest.get("commit_sha"),
+              "created_at_utc": manifest.get("created_at_utc"),
+              "file_count": manifest.get("file_count"),
+              "archive_filename": manifest.get("archive_filename"),
+              "archive_size_bytes": manifest.get("archive_size_bytes"),
+              "archive_sha256": manifest.get("archive_sha256"),
+              "status": "FULL_ARCHIVE_STORED_IN_PRIVATE_GOOGLE_DRIVE",
+          }
+          Path("trading_radar_run_archive/public_index.json").write_text(
+              json.dumps(public_index, ensure_ascii=False, indent=2) + "\\n",
+              encoding="utf-8",
+          )
+          PY
+
+      # Das Repository ist öffentlich. Der vollständige Workspace kann
+      # vertrauliche Positions-/Portfolio-Dateien enthalten und wird deshalb
+      # ausschließlich in das private Google-Drive-Langzeitarchiv übertragen.
+      # GitHub erhält nur einen pfadfreien Archivindex und das nicht-personenbezogene Datenregister.
+      - name: Trading-Radar-Archivnachweis als GitHub-Artifact sichern
+        id: trading-radar-archive-artifact
+        if: ${{ always() && hashFiles('trading_radar_run_archive/public_index.json') != '' && hashFiles('trading_radar_data_registry_export.json') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-run-archive-index-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            trading_radar_run_archive/public_index.json
+            trading_radar_data_registry_export.json
+          if-no-files-found: error
+          retention-days: 90
+
+      # Google Drive ist das Langzeitarchiv. Pro Run/Attempt wird ein neuer
+      # Unterordner angelegt; vorhandene Dateien werden niemals ueberschrieben.
+      - name: Vollstaendiges Trading-Radar-Laufarchiv nach Google Drive sichern und verifizieren
+        id: trading-radar-drive-archive
+        if: ${{ always() && hashFiles('trading_radar_run_archive/*.zip') != '' }}
+        continue-on-error: true
+        env:
+          GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+          TRADING_RADAR_ARCHIVE_PARENT_FOLDER_ID: 1BaKFsiqVVOP3uOrYDYXV4PPnFnWZBnjL
+        run: |
+          set -euo pipefail
+          archive_file="$(find trading_radar_run_archive -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          test -n "$archive_file"
+          manifest_file="${archive_file%.zip}.manifest.json"
+          test -s "$manifest_file"
+          python scripts/archive_trading_radar_run.py upload \
+            --archive "$archive_file" \
+            --manifest "$manifest_file"
 
       # Erst NACH allen Diagnose-, Mail- und Evidence-Artefakten den Jobstatus
       # verbindlich setzen. Der Report-Check bleibt oben continue-on-error, damit
@@ -1573,14 +1678,22 @@ jobs:
           TRADING_RADAR_FACHLICH_FINAL: ${{ steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL' }}
           TRADING_RADAR_REPORT_OUTCOME: ${{ steps.trading-radar.outcome || 'missing' }}
           TRADING_RADAR_EVIDENCE_OUTCOME: ${{ steps.trading-radar-evidence-final.outcome || 'missing' }}
+          TRADING_RADAR_DATA_REGISTRY_OUTCOME: ${{ steps.trading-radar-data-registry-export.outcome || 'missing' }}
+          TRADING_RADAR_ARCHIVE_BUILD_OUTCOME: ${{ steps.trading-radar-archive-build.outcome || 'missing' }}
+          TRADING_RADAR_ARCHIVE_ARTIFACT_OUTCOME: ${{ steps.trading-radar-archive-artifact.outcome || 'missing' }}
+          TRADING_RADAR_ARCHIVE_DRIVE_OUTCOME: ${{ steps.trading-radar-drive-archive.outcome || 'missing' }}
         run: |
           set -euo pipefail
-          echo "TRADING_RADAR_FINAL_JOB_GATE | report_check=${TRADING_RADAR_REPORT_CHECK_OUTCOME} | fachlich_final=${TRADING_RADAR_FACHLICH_FINAL} | report_step=${TRADING_RADAR_REPORT_OUTCOME} | evidence=${TRADING_RADAR_EVIDENCE_OUTCOME}"
+          echo "TRADING_RADAR_FINAL_JOB_GATE | report_check=${TRADING_RADAR_REPORT_CHECK_OUTCOME} | fachlich_final=${TRADING_RADAR_FACHLICH_FINAL} | report_step=${TRADING_RADAR_REPORT_OUTCOME} | evidence=${TRADING_RADAR_EVIDENCE_OUTCOME} | data_registry=${TRADING_RADAR_DATA_REGISTRY_OUTCOME} | archive_build=${TRADING_RADAR_ARCHIVE_BUILD_OUTCOME} | archive_artifact=${TRADING_RADAR_ARCHIVE_ARTIFACT_OUTCOME} | archive_drive=${TRADING_RADAR_ARCHIVE_DRIVE_OUTCOME}"
           if [ "$TRADING_RADAR_REPORT_CHECK_OUTCOME" != "success" ] ||
              [ "$TRADING_RADAR_FACHLICH_FINAL" != "FINAL" ] ||
              [ "$TRADING_RADAR_REPORT_OUTCOME" != "success" ] ||
-             [ "$TRADING_RADAR_EVIDENCE_OUTCOME" != "success" ]; then
-            echo "::error::Trading-Radar ist fachlich NICHT_FINAL oder ein verpflichtender Finalitätsnachweis fehlt. Der vollständige Diagnose-/Artifact-Lauf wurde zuvor ausgeführt; Job wird jetzt rot markiert."
+             [ "$TRADING_RADAR_EVIDENCE_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_DATA_REGISTRY_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_ARCHIVE_BUILD_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_ARCHIVE_ARTIFACT_OUTCOME" != "success" ] ||
+             [ "$TRADING_RADAR_ARCHIVE_DRIVE_OUTCOME" != "success" ]; then
+            echo "::error::Trading-Radar ist NICHT_FINAL, ein Finalitaetsnachweis fehlt oder Datenregister, Archivaufbau, GitHub-Archivindex bzw. Google-Drive-Langzeitarchiv sind nicht vollstaendig verifiziert. Job wird rot markiert."
             exit 1
           fi
           echo "TRADING_RADAR_FINAL_JOB_GATE=PASS | fachlich FINAL; Job darf grün werden."
