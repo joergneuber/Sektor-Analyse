@@ -190,3 +190,53 @@ def test_sp500_quality_conflict_reason_is_preserved_in_shared_market_rejection(m
     assert result.attrs["trading_radar_market_symbols_rejected"] == [
         ("^GSPC", "YF_SOURCE_CLOSE_CONFLICT")
     ]
+
+
+def test_shared_fetcher_normalizes_mixed_timezone_daily_session_labels(monkeypatch):
+    """Yahoo-naive and Alpaca-aware daily labels must join on the same session."""
+    from trading_radar_shared_market import ALPACA_ADJUSTED_PANEL_SYMBOLS
+
+    yahoo_index = pd.DatetimeIndex(["2026-12-22", "2026-12-23"])
+    yahoo = pd.DataFrame(
+        {"Open": [10.0, 11.0], "High": [11.0, 12.0], "Low": [9.0, 10.0],
+         "Close": [10.5, 11.5], "Adj Close": [10.5, 11.5]},
+        index=yahoo_index,
+    )
+    monkeypatch.setattr(
+        market_cache, "get_yf_market_histories", lambda _symbols: {"^VIX": yahoo}
+    )
+
+    class Client:
+        def get_stock_bars(self, _request):
+            index = pd.MultiIndex.from_product(
+                [["SPY"], pd.DatetimeIndex(["2026-12-22", "2026-12-23"], tz="UTC")],
+                names=["symbol", "timestamp"],
+            )
+            bars = pd.DataFrame({"close": [500.0, 501.0]}, index=index)
+            return type("Response", (), {"df": bars})()
+
+    result = build_shared_market_snapshot_fetcher(
+        alpaca_client=Client(), alpaca_request_factory=lambda **kwargs: kwargs
+    )(["^VIX", "SPY"])
+
+    assert not result.empty
+    assert result.index.tz is None
+    assert list(result.index) == list(yahoo_index)
+    assert result["^VIX"]["Close"].tolist() == [10.5, 11.5]
+    assert result["SPY"]["Adj Close"].tolist() == [500.0, 501.0]
+    assert result.attrs["trading_radar_market_symbols_rejected"] == []
+
+
+def test_shared_fetcher_rejects_duplicate_daily_session_labels_after_timezone_normalization(monkeypatch):
+    yahoo = pd.DataFrame(
+        {"Close": [10.0, 11.0], "Adj Close": [10.0, 11.0]},
+        index=pd.DatetimeIndex(["2026-12-22 00:00", "2026-12-22 12:00"], tz="UTC"),
+    )
+    monkeypatch.setattr(
+        market_cache, "get_yf_market_histories", lambda _symbols: {"^VIX": yahoo}
+    )
+    result = build_shared_market_snapshot_fetcher()(["^VIX"])
+    assert result.empty
+    assert result.attrs["trading_radar_market_symbols_rejected"] == [
+        ("^VIX", "INVALID_DAILY_SESSION_INDEX:ValueError")
+    ]

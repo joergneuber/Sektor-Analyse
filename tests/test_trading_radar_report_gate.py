@@ -3231,3 +3231,105 @@ def test_live_market_gate_rejects_sp500_numeric_fallback_in_portfolio_section():
     )
     findings = gate._validate_five_part_live_market_delta_consistency(report)
     assert any("numerischer Ersatzwert in portfolio_auswirkung ist unzulässig" in item for item in findings), findings
+
+
+def test_m07_marked_live_snapshot_tnx_is_evidence_duplicate_not_second_public_observation():
+    report = report_fixture()
+    snapshot = (
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 5.00% | Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-10-30T21:20:00Z; Datenstichtag: 2026-10-30; "
+        "Einheit: %; Verzögerung: Tages-Schlusskurs.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+    )
+    report = report.replace("MAKROPHASE\n", snapshot + "MAKROPHASE\n", 1)
+    errors = gate.validate_report(report)
+    assert not any("genau eine formale US-10Y-Beobachtung zulässig" in error for error in errors), errors
+    assert not any("einzige formale US-10Y-Beobachtung muss" in error for error in errors), errors
+    assert not any("Der einzige formale US-10Y-Wert muss in der kanonischen" in error for error in errors), errors
+
+
+def test_m07_still_rejects_second_us10y_observation_outside_marked_snapshot():
+    report = report_fixture()
+    snapshot = (
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- US-10J-Rendite (^TNX): 5.00% | Quelle: Yahoo Finance (^TNX); "
+        "Abrufzeit: 2026-10-30T21:20:00Z; Datenstichtag: 2026-10-30; "
+        "Einheit: %; Verzögerung: Tages-Schlusskurs.\n"
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->\n"
+    )
+    report = report.replace("MAKROPHASE\n", snapshot + "MAKROPHASE\n", 1)
+    report += "\nWeitere US-10J-Rendite: 5.10%.\n"
+    errors = gate.validate_report(report)
+    assert any("genau eine formale US-10Y-Beobachtung zulässig" in error for error in errors), errors
+
+
+def test_m02_accepts_explicitly_labelled_dollar_proxy_with_hyphen():
+    line = "Dollar/Liquidität/Volatilität: VIX: 18.00; Dollar-Proxy UUP (US-Dollar-ETF): 27.50."
+    values = re.findall(
+        r"(?i)(?<![A-Z0-9])(?:DXY(?:\s*\((?:DX-Y\.NYB|DX=F)\))?|Dollar[- ]?proxy(?:\s+UUP(?:\s*\(US-Dollar-ETF\))?)?)\s*[:=]?\s*([+-]?\d+(?:[,.]\d+)?)",
+        line,
+    )
+    assert values == ["27.50"]
+
+
+def _five_part_delta_snapshot_report(delta_line):
+    return f"""1. Gesamtmarkt und Marktregime
+Marktregime: Konstruktiv.
+Wichtigste Veränderungen seit dem letzten Bericht:
+{delta_line}
+Stärkste Belege:
+Marktbelege.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Datenstand UTC: 2026-12-25T10:00:00+00:00
+- Gemeinsamer abgeschlossener Datenstichtag 2026-12-24.
+- Index S&P 500 (^GSPC): letzter Schluss 6974.08; 1M +0.27%; 3M +0.82%; Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^GSPC).
+- Index Nasdaq Composite (^IXIC): letzter Schluss 131.00; 1M +6.23%; 3M +21.35%; Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^IXIC).
+- Index Russell 2000 (^RUT): letzter Schluss 132.00; 1M +6.18%; 3M +21.16%; Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^RUT).
+- Volatilität VIX: 17.00 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-24.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.25 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24.
+- US-10J-Rendite (^TNX): 4.20% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-24.
+- Anleihe-ETF TLT 1M: +1.00%; Datenstichtag: 2026-12-24.
+- Marktbreite Sektor-ETFs SMA50: 8/11; XNYS-Stichtag=2026-12-24; Universum=11; Coverage=11/11; Quelle=Alpaca Adjustment.ALL; Status=COMPLETE.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Relative Stärke und Kapitalrotation
+Relative Stärke und Rotation.
+
+3. Thesen, Szenarien und Vorschau
+Thesen und Szenarien.
+
+4. Technische Kandidaten und Trading
+Technische Kandidaten und Trigger.
+
+5. Portfolio-Auswirkung
+Portfolioauswirkung.
+"""
+
+
+def test_five_part_delta_geaendert_still_requires_snapshot_consistent_dxy_value():
+    errors = gate._validate_five_part_live_market_delta_consistency(
+        _five_part_delta_snapshot_report(
+            "1. [GEÄNDERT] DXY aktuell 106.62 (Vorher: 106.10; Nachher: 106.62)."
+        )
+    )
+    assert any("Delta-Liste" in error for error in errors), errors
+
+
+def test_five_part_uup_fallback_is_not_mistaken_for_dxy_or_1m_3m_price():
+    report = _five_part_delta_snapshot_report(
+        "1. [NEU] Dollarproxy UUP (US-Dollar-ETF) 154.00."
+    )
+    report = report.replace(
+        "Dollar-Proxy DXY (DX-Y.NYB): 106.25 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24.",
+        "Dollar-Proxy UUP (US-Dollar-ETF): 154.00 | Quelle: Yahoo Finance (UUP); Datenstichtag: 2026-12-24.",
+    )
+    report = report.replace(
+        "2. Relative Stärke und Kapitalrotation\nRelative Stärke und Rotation.",
+        "2. Relative Stärke und Kapitalrotation\n"
+        "Dollarproxy (UUP) 154.00 (Quelle: Yahoo Finance (UUP), Datenstichtag: 2026-12-24).\n"
+        "US-Dollar (UUP) 1M +5.25%; 3M +17.60%; Datenstichtag: 2026-12-24.\n"
+        "DXY bei NICHT VERFÜGBAR.\nRelative Stärke und Rotation.",
+    )
+    errors = gate._validate_five_part_live_market_delta_consistency(report)
+    assert errors == [], errors

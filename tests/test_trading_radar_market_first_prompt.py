@@ -283,7 +283,8 @@ def test_production_and_normalizer_prompts_share_the_canonical_five_phase_contra
     radar_prompt_source = main_source.split('prompt = """', 1)[1].split('""".replace', 1)[0]
     for field in (
         "MAKROPHASE", "Status:", "Phase:", "Sonderzustand:", "Übergang nach:", "Kurzbegründung:",
-        "Stützende Evidenz:", "Gegenbelege:", "Datenlücken und Revisionen:", "Makro-Gate:",
+        "Stützende Evidenz:", "Gegenbelege:", "Datenlücken und Revisionen:",
+        "Makro-Datenpaket-Gate:", "Makrophasen-Gate:",
     ):
         assert field in FIVE_PHASE_REPORT_CONTRACT
         assert "__FIVE_PHASE_REPORT_CONTRACT__" in radar_prompt_source

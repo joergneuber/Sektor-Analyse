@@ -3922,6 +3922,74 @@ def test_sector_rs_ranking_excludes_zero_and_non_finite_values():
     assert losers == [("XLK", -1.0)]
 
 
+def test_macro_phase_normalizer_migrates_authoritative_legacy_gate_to_split_public_gates():
+    from trading_radar_neuauswertung import (
+        _normalize_canonical_macro_phase_block, validate_macro_phase_block,
+    )
+
+    report = """### MAKROPHASE
+Status: EINDEUTIG
+Phase: Hochkonjunktur
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: ISM und reale Renditen sind quellengebunden.
+Stützende Evidenz: ISM 55.4 (Quelle: ISM, Datenstand: Dezember 2026).
+Gegenbelege: Keine belastbaren Gegenbelege.
+Datenlücken und Revisionen: Keine bekannt.
+Makro-Gate: FREIGEGEBEN
+
+Zinsen/Renditen: weitere Daten.
+"""
+    normalized = _normalize_canonical_macro_phase_block(report)
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in normalized
+    assert "Makrophasen-Gate: FREIGEGEBEN" in normalized
+    assert "Makro-Gate:" not in normalized
+    assert "Zinsen/Renditen: weitere Daten." in normalized
+    assert validate_macro_phase_block(normalized) == []
+    from trading_radar_report_gate import _validate_five_part_macro_gate_coherence
+    public_report = "## 1. Gesamtmarkt und Marktregime\n" + normalized + "\n---\n## 2. Relative Stärke und Kapitalrotation\n"
+    assert _validate_five_part_macro_gate_coherence(public_report, require_macro=True) == []
+
+
+def test_macro_phase_normalizer_splits_gate_and_blocks_ambiguous_phase():
+    from trading_radar_neuauswertung import _normalize_canonical_macro_phase_block
+
+    report = """MAKROPHASE
+Status: GEMISCHT
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Daten widersprechen sich.
+Stützende Evidenz: Quelle A.
+Gegenbelege: Quelle B.
+Datenlücken und Revisionen: Keine bekannt.
+Makro-Gate: FREIGEGEBEN
+"""
+    normalized = _normalize_canonical_macro_phase_block(report)
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in normalized
+    assert "Makrophasen-Gate: GESPERRT" in normalized
+
+
+def test_macro_phase_normalizer_reconciles_existing_split_phase_gate():
+    from trading_radar_neuauswertung import _normalize_canonical_macro_phase_block
+
+    report = """MAKROPHASE
+Status: GEMISCHT
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Daten widersprechen sich.
+Stützende Evidenz: Quelle A.
+Gegenbelege: Quelle B.
+Datenlücken und Revisionen: Keine bekannt.
+Makro-Datenpaket-Gate: FREIGEGEBEN
+Makrophasen-Gate: FREIGEGEBEN
+"""
+    normalized = _normalize_canonical_macro_phase_block(report)
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in normalized
+    assert "Makrophasen-Gate: GESPERRT" in normalized
+
+
 def test_macro_phase_normalizer_fails_closed_and_keeps_stagflation_as_overlay():
     from trading_radar_neuauswertung import (
         _normalize_canonical_macro_phase_block, validate_macro_phase_block,
@@ -3943,13 +4011,17 @@ Makro-Gate: FREIGEGEBEN
     assert "Phase: \n" in normalized
     assert "Sonderzustand: KEINER" in normalized
     assert "Übergang nach: \n" in normalized
+    assert "Makrophasen-Gate: GESPERRT" in normalized
     assert validate_macro_phase_block(normalized) == []
 
     canonical = invalid.replace(
         "Status: ÜBERGANG\nPhase: Mittlerer Zyklus\nSonderzustand: Name nicht aufgelöst (KEINER)\nÜbergang nach: Spätzyklus/Inflation",
         "Status: EINDEUTIG\nPhase: Erholung\nSonderzustand: STAGFLATION\nÜbergang nach:",
     )
-    assert _normalize_canonical_macro_phase_block(canonical) == canonical
+    canonical_normalized = _normalize_canonical_macro_phase_block(canonical)
+    assert "Makro-Datenpaket-Gate: FREIGEGEBEN" in canonical_normalized
+    assert "Makrophasen-Gate: FREIGEGEBEN" in canonical_normalized
+    assert "Makro-Gate:" not in canonical_normalized
 
 
 def test_compact_thesis_echo_is_rendered_as_one_canonical_readable_record():
@@ -4559,7 +4631,9 @@ def test_production_default_uses_yahoo_index_snapshot_and_one_alpaca_adjusted_pa
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
     ]
-    index = pd.bdate_range("2026-08-03", "2026-12-15", tz="UTC")
+    # Yahoo session labels are naive while the Alpaca daily-bar panel is UTC-aware.
+    index = pd.bdate_range("2026-08-03", "2026-12-15")
+    alpaca_index = index.tz_localize("UTC")
     columns = pd.MultiIndex.from_product([symbols, ["Close", "Adj Close"]])
     bulk = pd.DataFrame(
         {column: [100.0 + i * (0.15 + j * 0.001) for i in range(len(index))]
@@ -4574,7 +4648,7 @@ def test_production_default_uses_yahoo_index_snapshot_and_one_alpaca_adjusted_pa
     import trading_radar_shared_market
     panel_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
     panel = {
-        symbol: pd.DataFrame({"Adj Close": [100.0 + i * 0.151 for i in range(len(index))]}, index=index)
+        symbol: pd.DataFrame({"Adj Close": [100.0 + i * 0.151 for i in range(len(alpaca_index))]}, index=alpaca_index)
         for symbol in panel_symbols
     }
     panel_requests = []
