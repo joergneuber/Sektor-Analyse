@@ -274,6 +274,15 @@ def _upload_immutable(service: Any, path: Path, parent_id: str) -> dict[str, Any
     return verified
 
 
+def _ensure_repository_root_on_sys_path() -> Path:
+    """Make root-level project helpers importable when this script runs from scripts/."""
+    repository_root = Path(__file__).resolve().parents[1]
+    root_text = str(repository_root)
+    if root_text not in sys.path:
+        sys.path.insert(0, root_text)
+    return repository_root
+
+
 def upload_archive(archive_path: Path, manifest_path: Path, parent_folder_id: str) -> dict[str, Any]:
     archive_path = archive_path.resolve()
     manifest_path = manifest_path.resolve()
@@ -286,6 +295,7 @@ def upload_archive(archive_path: Path, manifest_path: Path, parent_folder_id: st
         raise ValueError("archive SHA-256 does not match its manifest")
 
     # Reuse the repository's already-tested OAuth refresh and Drive client setup.
+    _ensure_repository_root_on_sys_path()
     from upload_to_drive import get_drive_service
     service = get_drive_service()
     archive_root_id = _get_or_create_folder(
