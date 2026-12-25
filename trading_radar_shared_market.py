@@ -58,6 +58,21 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
     requested = list(dict.fromkeys(str(x).strip().upper() for x in symbols if str(x).strip()))
     if not requested:
         return {}, [(x, "NO_SYMBOL") for x in requested]
+    registry = None
+    registered = {}
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            for symbol in requested:
+                frame = registry.get_frame(f"trading_radar:alpaca_adjusted:{symbol}:ALL:IEX")
+                if frame is not None and not frame.empty:
+                    registered[symbol] = frame
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: Alpaca-Panel-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
+    if len(registered) == len(requested):
+        return registered, []
+    requested = [symbol for symbol in requested if symbol not in registered]
     key = os.environ.get("ALPACA_KEY")
     secret = os.environ.get("ALPACA_SECRET")
     if client is None:
@@ -111,8 +126,21 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
                 rejected.append((symbol, "ALPACA_ADJUSTED_CLOSE_MISSING"))
                 continue
             accepted[symbol] = pd.DataFrame({"Adj Close": adjusted}, index=adjusted.index)
+            if registry is not None:
+                stored = registry.record_frame(
+                    f"trading_radar:alpaca_adjusted:{symbol}:ALL:IEX",
+                    accepted[symbol], source="Alpaca Adjustment.ALL IEX",
+                    series_id=symbol, status="REAL",
+                    unit="USD/share",
+                    metadata={"adjustment": "ALL", "feed": "IEX",
+                              "request_symbols": requested},
+                )
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical Alpaca registry conflict for {symbol}: {stored}")
         except (KeyError, TypeError, ValueError, AttributeError):
             rejected.append((symbol, "ALPACA_SYMBOL_PARSE_FAILED"))
+    accepted = {**registered, **accepted}
+    rejected = [item for item in rejected if item[0] not in registered]
     return accepted, rejected
 
 
@@ -128,6 +156,26 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
         import market_cache
 
         requested = list(dict.fromkeys(str(symbol).strip() for symbol in symbols if str(symbol).strip()))
+        registry = None
+        registry_key = "trading_radar:shared_market_snapshot:" + ",".join(sorted(requested))
+        try:
+            from trading_radar_data_registry import get_registry
+            registry = get_registry()
+            if registry is not None:
+                prior = registry.get_frame(registry_key)
+                if prior is not None:
+                    record_meta = (prior.attrs.get("registry_record", {}) or {}).get("metadata", {}) or {}
+                    prior.attrs["trading_radar_market_source"] = "canonical_registry"
+                    prior.attrs["trading_radar_market_symbols_requested"] = record_meta.get("requested_symbols", requested)
+                    prior.attrs["trading_radar_market_symbols_accepted"] = record_meta.get("accepted_symbols", [])
+                    prior.attrs["trading_radar_market_symbols_rejected"] = record_meta.get("rejected_symbols", [])
+                    prior.attrs["trading_radar_adjusted_panel_provider"] = "Alpaca"
+                    prior.attrs["trading_radar_adjusted_panel_adjustment"] = "ALL"
+                    prior.attrs["trading_radar_adjusted_panel_feed"] = "IEX"
+                    prior.attrs["trading_radar_adjusted_panel_symbols"] = list(ALPACA_ADJUSTED_PANEL_SYMBOLS)
+                    return prior
+        except Exception as exc:
+            print(f"WARNUNG-DATA-REGISTRY: Shared-Snapshot-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
         panel_symbols = [symbol for symbol in ALPACA_ADJUSTED_PANEL_SYMBOLS if symbol in requested]
         yahoo_symbols = [symbol for symbol in requested if symbol not in panel_symbols]
         histories = market_cache.get_yf_market_histories(yahoo_symbols) if yahoo_symbols else {}

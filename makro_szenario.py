@@ -18,6 +18,8 @@ VERSION = "v7.6-macro-architecture-integrated"
 import datetime as dt
 from datetime import datetime
 import calendar
+import hashlib
+from functools import wraps
 import math
 import re
 import json
@@ -338,6 +340,18 @@ def _nfp_cache_save(df, source, status="CALCULATED"):
 
 def _nfp_fred_api_series(series_id):
     """NFP-spezifischer Abruf der PAYEMS-Serie ueber die offizielle FRED API."""
+    registry = None
+    registry_key = f"macro:FRED_DIRECT:{series_id}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get_frame(registry_key)
+            if existing is not None:
+                source = existing.attrs.get("registry_record", {}).get("source", FRED_URL.format(series_id))
+                return existing, source
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: {series_id}-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     api_key = os.environ.get("FRED_API_KEY")
     if not api_key:
         print(f"WARNUNG: FRED_API_KEY fuer NFP {series_id} nicht verfuegbar.")
@@ -353,7 +367,8 @@ def _nfp_fred_api_series(series_id):
     try:
         r = requests.get(url, params=params, timeout=20, headers=REQUEST_HEADERS)
         r.raise_for_status()
-        observations = r.json().get("observations", [])
+        raw_payload = r.json()
+        observations = raw_payload.get("observations", [])
         if not observations:
             return pd.DataFrame(), url
 
@@ -370,6 +385,13 @@ def _nfp_fred_api_series(series_id):
             return pd.DataFrame(), url
 
         df = pd.DataFrame(rows).dropna(subset=["DATE"]).drop_duplicates("DATE").sort_values("DATE")
+        if registry is not None:
+            stored = registry.record_frame(
+                registry_key, df, source=url, series_id=series_id,
+                raw_payload=raw_payload, metadata={"consumer": "_nfp_fred_api_series"},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical data registry conflict for {series_id}: {stored}")
         return df, url
     except Exception as exc:
         print(
@@ -535,6 +557,18 @@ def _adp_cache_save(df, source, status="REAL"):
 
 def _adp_fred_api_series(series_id):
     """ADP-spezifischer Abruf der FRED-Serie ueber die offizielle FRED API."""
+    registry = None
+    registry_key = f"macro:FRED_DIRECT:{series_id}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get_frame(registry_key)
+            if existing is not None:
+                source = existing.attrs.get("registry_record", {}).get("source", FRED_URL.format(series_id))
+                return existing, source
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: {series_id}-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     api_key = os.environ.get("FRED_API_KEY")
     if not api_key:
         print(f"WARNUNG: FRED_API_KEY fuer ADP {series_id} nicht verfuegbar.")
@@ -555,8 +589,8 @@ def _adp_fred_api_series(series_id):
             headers=REQUEST_HEADERS,
         )
         r.raise_for_status()
-        payload = r.json()
-        observations = payload.get("observations", [])
+        raw_payload = r.json()
+        observations = raw_payload.get("observations", [])
         if not observations:
             return pd.DataFrame(), url
 
@@ -574,6 +608,13 @@ def _adp_fred_api_series(series_id):
             return pd.DataFrame(), url
 
         df = pd.DataFrame(rows).dropna(subset=["DATE"]).sort_values("DATE")
+        if registry is not None:
+            stored = registry.record_frame(
+                registry_key, df, source=url, series_id=series_id,
+                raw_payload=raw_payload, metadata={"consumer": "_adp_fred_api_series"},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical data registry conflict for {series_id}: {stored}")
         return df, url
     except Exception as exc:
         print(
@@ -834,6 +875,17 @@ def _save_series_cache(series_id, df, source, status="REAL"):
 
 def gscpi_series():
     """Offizielle GSCPI-Monatsreihe der Federal Reserve Bank of New York."""
+    registry = None
+    key = "macro:NYFED:GSCPI:monthly"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            prior = registry.get_frame(key)
+            if prior is not None:
+                return prior, prior.attrs.get("registry_record", {}).get("source", NYFED_GSCPI_URL)
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: GSCPI-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     try:
         r = requests.get(NYFED_GSCPI_URL, timeout=20, headers=REQUEST_HEADERS)
         r.raise_for_status()
@@ -850,7 +902,18 @@ def gscpi_series():
         df = df.dropna(subset=["DATE", "GSCPI"]).sort_values("DATE")
         if df.empty:
             raise ValueError("GSCPI Monthly Data enthaelt keine verwertbaren Beobachtungen")
-        return df[["DATE", "GSCPI"]], NYFED_GSCPI_URL
+        result = df[["DATE", "GSCPI"]]
+        if registry is not None:
+            import base64
+            stored = registry.record_frame(
+                key, result, source=NYFED_GSCPI_URL, series_id="GSCPI",
+                raw_payload={"xlsx_base64": base64.b64encode(r.content).decode("ascii")},
+                metadata={"content_sha256": hashlib.sha256(r.content).hexdigest(),
+                          "content_bytes": len(r.content)},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical GSCPI registry conflict: {stored}")
+        return result, NYFED_GSCPI_URL
     except Exception as exc:
         print(f"WARNUNG: GSCPI New-York-Fed-Abruf nicht verfuegbar: {exc}")
         return pd.DataFrame(), None
@@ -1265,6 +1328,17 @@ def _eci_parsed_complete(parsed, expected_period):
 
 def _eci_fetch_api_data(start_year, end_year, expected_period):
     """Ruft alle sechs Pflichtserien gemeinsam ueber die kostenlose BLS Public API ab."""
+    registry = None
+    registry_key = f"macro:BLS_ECI_BUNDLE:{start_year}:{end_year}:{expected_period}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get(registry_key)
+            if existing is not None:
+                return existing["payload"], existing["source"]
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: ECI-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     series_ids = [meta["series_id"] for meta in ECI_REQUIRED_SERIES.values()]
     api_key = os.environ.get(BLS_API_KEY_ENV, "").strip()
     endpoints = []
@@ -1296,8 +1370,19 @@ def _eci_fetch_api_data(start_year, end_year, expected_period):
                 headers={**REQUEST_HEADERS, "Content-type": "application/json"},
             )
             response.raise_for_status()
-            parsed = _parse_eci_api_response(response.json(), start_year, end_year)
+            raw_payload = response.json()
+            parsed = _parse_eci_api_response(raw_payload, start_year, end_year)
             if _eci_parsed_complete(parsed, expected_period):
+                if registry is not None:
+                    stored = registry.record(
+                        registry_key, parsed, source=url, series_id="BLS_ECI_BUNDLE",
+                        observation_date=expected_period, status="REAL",
+                        raw_payload=raw_payload,
+                        metadata={"series_ids": series_ids, "start_year": start_year,
+                                  "end_year": end_year, "expected_period": expected_period},
+                    )
+                    if stored.get("status") == "CONFLICT":
+                        raise RuntimeError(f"Canonical data registry conflict for BLS ECI: {stored}")
                 return parsed, url
             print(
                 "WARNUNG: BLS-ECI-Antwort unvollstaendig/ungueltig "
@@ -1710,6 +1795,17 @@ def _eci_status_line_valid(status_line):
     return True, period
 
 def _bls_series(series_id, years_back=3):
+    registry = None
+    registry_key = f"macro:BLS:{series_id}:years_back={years_back}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get_frame(registry_key)
+            if existing is not None:
+                return existing, existing.attrs.get("registry_record", {}).get("source")
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: BLS-Lookup {series_id} fehlgeschlagen: {type(exc).__name__}: {exc}")
     bls_id = BLS_SERIES.get(series_id)
     if not bls_id:
         return pd.DataFrame(), None
@@ -1740,6 +1836,12 @@ def _bls_series(series_id, years_back=3):
             frame = _parse_bls_api_response(data, bls_id, start_year, end_year)
             if not frame.empty:
                 frame = frame.rename(columns={bls_id: series_id})
+                if registry is not None:
+                    stored = registry.record_frame(registry_key, frame, source=BLS_API_V2_URL,
+                                                    series_id=series_id, raw_payload=data,
+                                                    metadata={"consumer": "_bls_series", "api_version": "v2"})
+                    if stored.get("status") == "CONFLICT":
+                        raise RuntimeError(f"Canonical data registry conflict for {series_id}: {stored}")
                 return frame, BLS_API_V2_URL
             print(f"WARNUNG: BLS V2 lieferte keine verwertbaren Daten fuer {series_id}: {data.get('message', '')}")
         except Exception as exc:
@@ -1760,6 +1862,12 @@ def _bls_series(series_id, years_back=3):
         frame = _parse_bls_api_response(data, bls_id, start_year, end_year)
         if not frame.empty:
             frame = frame.rename(columns={bls_id: series_id})
+            if registry is not None:
+                stored = registry.record_frame(registry_key, frame, source=BLS_API_V1_URL,
+                                                series_id=series_id, raw_payload=data,
+                                                metadata={"consumer": "_bls_series", "api_version": "v1"})
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical data registry conflict for {series_id}: {stored}")
             return frame, BLS_API_V1_URL
         print(f"WARNUNG: BLS V1 lieferte keine verwertbaren Daten fuer {series_id}: {data.get('message', '')}")
     except Exception as exc:
@@ -2082,6 +2190,27 @@ def _official_ecb_deposit_facility_series():
 
 
 def fred_series(series_id, limit_days=5000):
+    registry = None
+    registry_key = f"macro:FRED:{series_id}:limit={limit_days}"
+    def _registry_store(frame, source, status="REAL", raw_payload=None):
+        if registry is not None and frame is not None and not frame.empty:
+            result = registry.record_frame(
+                registry_key, frame, source=source, series_id=series_id,
+                status=status, raw_payload=raw_payload,
+                metadata={"limit_days": limit_days, "consumer": "fred_series"},
+            )
+            if result.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical data registry conflict for {series_id}: {result}")
+        return frame
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            registered = registry.get_frame(registry_key)
+            if registered is not None:
+                return registered
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: FRED-Lookup {series_id} fehlgeschlagen: {type(exc).__name__}: {exc}")
     if series_id == "ECBDFR":
         # ECB policy rates are decision-driven and can change between normal
         # FRED-cache refresh windows. Prefer the current official ECB value.
@@ -2089,7 +2218,7 @@ def fred_series(series_id, limit_days=5000):
         if official is not None and not official.empty:
             _save_series_cache(series_id, official, official_source, "REAL")
             print(f"INFO: ECBDFR official refresh erfolgreich (Datenstand={official['DATE'].iloc[-1].date().isoformat()})")
-            return official
+            return _registry_store(official, official_source)
 
     # Fed target ranges are policy-decision data, not ordinary slow-moving
     # FRED observations. After an FOMC decision the persistent FRED cache may
@@ -2100,7 +2229,7 @@ def fred_series(series_id, limit_days=5000):
         official, official_source = _official_fomc_target_series(series_id)
         if official is not None and not official.empty:
             _save_series_cache(series_id, official, official_source, "REAL")
-            return official
+            return _registry_store(official, official_source)
 
     cache = _cache_load()
     entry = cache.get("fred", {}).get(series_id)
@@ -2134,7 +2263,7 @@ def fred_series(series_id, limit_days=5000):
                 and not provenance_requires_refresh
             ):
                 print(f"INFO: FRED-Cache-Hit fuer {series_id} (Datenstand={latest})")
-                return df
+                return _registry_store(df, entry.get('source', 'FRED cache'), 'REAL_CACHED')
             if cache_requires_refresh:
                 if series_id == "DGS10":
                     print(
@@ -2168,7 +2297,8 @@ def fred_series(series_id, limit_days=5000):
         else:
             r = requests.get(api_url, params=params, timeout=FRED_TIMEOUT, headers=REQUEST_HEADERS)
             r.raise_for_status()
-        observations = r.json().get("observations", [])
+        raw_payload = r.json()
+        observations = raw_payload.get("observations", [])
         parsed = []
         for observation in observations:
             date = pd.to_datetime(observation.get("date"), errors="coerce")
@@ -2182,7 +2312,7 @@ def fred_series(series_id, limit_days=5000):
             df = _us10y_frame_validieren(df, series_id)
         if not df.empty:
             _save_series_cache(series_id, df, api_url, "REAL")
-        return df
+        return _registry_store(df, api_url, "REAL", raw_payload=raw_payload)
     except Exception as exc:
         print(f"WARNUNG: FRED {series_id} nicht verfuegbar: {exc}")
 
@@ -2193,7 +2323,7 @@ def fred_series(series_id, limit_days=5000):
             alt = _us10y_frame_validieren(alt, series_id)
         _save_series_cache(series_id, alt, source, "REAL_PUBLIC_SECONDARY" if series_id == "BAMLH0A0HYM2" and "autario.com" in str(source) else "REAL")
         print(f"INFO: Fallback erfolgreich fuer {series_id}: {source}")
-        return alt
+        return _registry_store(alt, source, "REAL_PUBLIC_SECONDARY" if series_id == "BAMLH0A0HYM2" and "autario.com" in str(source) else "REAL")
 
     # Nur ein noch innerhalb der Datenaltersgrenze liegender echter Cachewert.
     if entry and entry.get("payload"):
@@ -2213,7 +2343,7 @@ def fred_series(series_id, limit_days=5000):
                     print("WARNUNG: US10Y-Cache-Fallback wegen fehlender Statuspersistenz verworfen: "
                           f"{type(cache_status_exc).__name__}: {cache_status_exc}")
                     return pd.DataFrame()
-            return df
+            return _registry_store(df, entry.get('source', 'FRED cache'), 'REAL_CACHED')
     return pd.DataFrame()
 def _fred_yoy(df, series_id):
     """Deterministische 12-Monatsveraenderung fuer monatliche Preisindizes."""
@@ -2315,6 +2445,20 @@ def _lme_official_prices(target_date=None):
     global LME_PRICE_CACHE, LME_PRICE_CACHE_TIME, LME_REQUEST_ATTEMPTED
     if target_date is None:
         target_date = _last_completed_business_day(dt.date.today())
+    registry = None
+    registry_key = f"macro:LME:official:{target_date.isoformat()}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get(registry_key)
+            if existing is not None:
+                LME_PRICE_CACHE = existing["payload"]
+                LME_PRICE_CACHE_TIME = time.time()
+                LME_REQUEST_ATTEMPTED = True
+                return LME_PRICE_CACHE
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: LME-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
 
     # Ein Lauf darf die LME-Seite nur einmal anfragen. Alle vier Metalle
     # verwenden danach exakt denselben Snapshot.
@@ -2377,6 +2521,16 @@ def _lme_official_prices(target_date=None):
             )
         LME_PRICE_CACHE = result
         LME_PRICE_CACHE_TIME = time.time()
+        if registry is not None:
+            stored = registry.record(
+                registry_key, result, source="LME official prices/cache",
+                series_id="LME_OFFICIAL_METALS", observation_date=target_date.isoformat(),
+                status="DEGRADED" if any(item.get("status") == "DEGRADED" for item in result.values()) else "UNAVAILABLE",
+                raw_payload={"http_error": "LME official endpoint unavailable"},
+                metadata={"consumer": "_lme_official_prices"},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical LME registry conflict: {stored}")
         return result
 
     try:
@@ -2436,6 +2590,17 @@ def _lme_official_prices(target_date=None):
 
     LME_PRICE_CACHE = result
     LME_PRICE_CACHE_TIME = time.time()
+    if registry is not None:
+        stored = registry.record(
+            registry_key, result, source=LME_OFFICIAL_PRICES_URL,
+            series_id="LME_OFFICIAL_METALS", observation_date=target_date.isoformat(),
+            status="REAL" if result and all(item.get("status") == "REAL" for item in result.values()) else "DEGRADED",
+            raw_payload={"html": html},
+            metadata={"consumer": "_lme_official_prices",
+                      "html_sha256": hashlib.sha256(html.encode("utf-8")).hexdigest()},
+        )
+        if stored.get("status") == "CONFLICT":
+            raise RuntimeError(f"Canonical LME registry conflict: {stored}")
     return result
 
 
@@ -3243,6 +3408,31 @@ def lme_snapshot(today, _target_override=None, _allow_previous_fallback=True, _a
                 f"STATUS=UNAVAILABLE | SOURCE=LME/TradingEconomics Public | "
                 f"DATENTYP=OFFICIAL_TARGET_NO_EXACT_MATCH | QUELLENWAHL={selection}"
             )
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            payload = {
+                "target_date": target.isoformat(),
+                "selection": selection,
+                "lines": lines,
+                "results": results,
+            }
+            status = "REAL" if results and all(
+                str(item.get("status", "")).startswith("REAL")
+                for item in results.values()
+            ) else "DEGRADED" if results else "UNAVAILABLE"
+            stored = registry.record(
+                f"macro:LME:SNAPSHOT:{target.isoformat()}", payload,
+                source="LME/official public sources", series_id="LME_METALS_SNAPSHOT",
+                observation_date=target.isoformat(), status=status,
+                metadata={"consumer": "lme_snapshot", "source_selection": selection},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical LME snapshot registry conflict: {stored}")
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: LME-Snapshot konnte nicht registriert werden: {type(exc).__name__}: {exc}")
+        raise
     return lines
 
 
@@ -3275,7 +3465,55 @@ def _market_history(ticker, fetcher=None, today=None):
     Wochenende werden fuer klassische Tages-/Futures-/Indexdaten gueltige
     Cachewerte direkt verwendet; Krypto bleibt davon ausgenommen.
     """
+    registry = None
+    registry_key = f"macro:MARKET:{ticker}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            registered = registry.get_frame(registry_key)
+            if registered is not None and "Close" in registered.columns:
+                return pd.to_numeric(registered["Close"], errors="coerce"), str(registered.attrs.get("registry_record", {}).get("status", "REAL"))
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: Market-Lookup {ticker} fehlgeschlagen: {type(exc).__name__}: {exc}")
+
+    def _registry_store(close, source, status, raw_frame=None):
+        if registry is not None and close is not None and not close.empty:
+            payload_frame = (
+                raw_frame.copy() if isinstance(raw_frame, pd.DataFrame) and not raw_frame.empty
+                else close.to_frame("Close")
+            )
+            source_record = registry.get(f"market_cache:dataframe:yf:{ticker}")
+            result = registry.record_frame(
+                registry_key, payload_frame, source=source,
+                series_id=ticker, status=status,
+                metadata={"consumer": "_market_history",
+                          "payload_kind": "validated_ohlcv" if raw_frame is not None else "close_series",
+                          "input_record_key": f"market_cache:dataframe:yf:{ticker}",
+                          "input_record_sha256": source_record.get("sha256") if source_record else None},
+            )
+            if result.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical data registry conflict for {ticker}: {result}")
+        return close, status
+
     today = today or dt.date.today()
+    if registry is not None and fetcher is None:
+        # All macro market series now consume the same per-symbol Yahoo record
+        # as the shared Trading-Radar snapshot; no independent yf.download path.
+        try:
+            canonical = get_yf_histories([ticker]).get(ticker)
+            if canonical is None or canonical.empty or "Close" not in canonical.columns:
+                print(f"WARNUNG: Kanonische Yahoo-Markthistorie fuer {ticker} nicht verfuegbar.")
+                return pd.Series(dtype=float), "UNAVAILABLE"
+            close = pd.to_numeric(canonical["Close"], errors="coerce").dropna()
+            if close.empty:
+                return pd.Series(dtype=float), "UNAVAILABLE"
+            source_record = registry.get(f"market_cache:dataframe:yf:{ticker}")
+            status = source_record.get("status", "REAL") if source_record else "REAL"
+            return _registry_store(close, "Yahoo Finance", status, raw_frame=canonical)
+        except Exception as exc:
+            print(f"WARNUNG: Kanonischer Yahoo-Registry-Pfad fuer {ticker} fehlgeschlagen: {type(exc).__name__}: {exc}")
+            return pd.Series(dtype=float), "UNAVAILABLE"
     cache = _cache_load()
     entry = cache.get("market", {}).get(ticker)
     cached = _parse_market_cache_entry(entry)
@@ -3284,7 +3522,7 @@ def _market_history(ticker, fetcher=None, today=None):
     weekend_closed = today.weekday() >= 5 and ticker not in {"BTC-USD", "ETH-USD"}
     if weekend_closed and cache_ok:
         print(f"INFO: MARKET-CACHE-Hit {ticker} Datenstand={cached.index[-1].date()} Grund=Wochenende")
-        return cached, "REAL_CACHED"
+        return _registry_store(cached, ticker, "REAL_CACHED")
 
     fetcher = fetcher or (lambda: yf.download(ticker, period="2y", interval="1d", auto_adjust=False, progress=False, threads=False))
     try:
@@ -3324,11 +3562,11 @@ def _market_history(ticker, fetcher=None, today=None):
                 "status": "REAL",
             }
             _cache_save(cache)
-        return close, "REAL"
+        return _registry_store(close, ticker, "REAL", raw_frame=frame)
     except Exception as exc:
         if cache_ok:
             print(f"WARNUNG: Marktdaten {ticker} Quelle nicht verfuegbar ({type(exc).__name__}: {exc}) - verwende REAL_CACHED {cached.index[-1].date()}")
-            return cached, "REAL_CACHED"
+            return _registry_store(cached, ticker, "REAL_CACHED")
         print(f"WARNUNG: Marktdaten {ticker} nicht verfuegbar: {exc}")
         return pd.Series(dtype=float), "UNAVAILABLE"
 def market_snapshot(name, ticker, data_type):
@@ -3414,18 +3652,49 @@ def _extract_fed_futures_from_html(html):
 
 
 def get_public_fed_futures():
+    registry = None
+    registry_key = f"macro:FED_FUTURES:{dt.date.today().isoformat()}"
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            existing = registry.get(registry_key)
+            if existing is not None:
+                return existing["payload"]
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: Fed-Futures-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     cache = _cache_load()
     entry = cache.get("fed_futures", {}).get("quotes")
     if entry and entry.get("quotes"):
         # Futureskurse sind intraday marktabhaengig. Ein gespeicherter Stand
         # darf nur innerhalb desselben Handelstags als Fallback verwendet werden.
         if entry.get("data_date") == dt.date.today().isoformat():
+            if registry is not None:
+                stored = registry.record(
+                    registry_key, entry["quotes"], source=entry.get("source", FED_FUTURES_PUBLIC_URL),
+                    series_id="FED_FUNDS_FUTURES_QUOTES",
+                    observation_date=dt.date.today().isoformat(),
+                    status=entry.get("status", "REAL"),
+                    metadata={"consumer": "get_public_fed_futures", "cache_origin": "macro cache"},
+                )
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical Fed-Futures registry conflict: {stored}")
             return entry["quotes"]
     try:
         r = requests.get(FED_FUTURES_PUBLIC_URL, timeout=10, headers=REQUEST_HEADERS)
         r.raise_for_status()
         quotes = _extract_fed_futures_from_html(r.text)
         if quotes:
+            if registry is not None:
+                stored = registry.record(
+                    registry_key, quotes, source=FED_FUTURES_PUBLIC_URL,
+                    series_id="FED_FUNDS_FUTURES_QUOTES",
+                    observation_date=dt.date.today().isoformat(), status="REAL",
+                    raw_payload={"html": r.text},
+                    metadata={"consumer": "get_public_fed_futures"},
+                )
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical Fed-Futures registry conflict: {stored}")
             with CACHE_WRITE_LOCK:
                 cache = _cache_load()
                 cache.setdefault("fed_futures", {})["quotes"] = {
@@ -7488,6 +7757,88 @@ def data_quality_gate(lines):
         data_quality = "VOLLSTAENDIG"
     return gate, critical_missing, data_quality, secondary_missing
 
+_MACRO_SNAPSHOT_REGISTRY_LOCKS = {}
+_MACRO_SNAPSHOT_REGISTRY_LOCKS_GUARD = Lock()
+
+
+def _macro_snapshot_registry_lock(key):
+    with _MACRO_SNAPSHOT_REGISTRY_LOCKS_GUARD:
+        return _MACRO_SNAPSHOT_REGISTRY_LOCKS.setdefault(key, Lock())
+
+
+def _registry_cached_macro_snapshot(function):
+    """Make each macro snapshot function a once-per-run, registry-backed producer."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        try:
+            from trading_radar_data_registry import get_registry
+            registry = get_registry()
+        except Exception as exc:
+            print(f"WARNUNG-DATA-REGISTRY: {function.__name__} Registry nicht verfuegbar: {type(exc).__name__}: {exc}")
+            registry = None
+        if registry is None:
+            return function(*args, **kwargs)
+        signature = json.dumps(
+            {"args": args, "kwargs": kwargs},
+            ensure_ascii=False, sort_keys=True, default=str,
+            separators=(",", ":"),
+        )
+        signature_hash = hashlib.sha256(signature.encode("utf-8")).hexdigest()
+        logical_key = f"macro:snapshot:{function.__name__}:{signature_hash}"
+        with _macro_snapshot_registry_lock(logical_key):
+            existing = registry.get(logical_key)
+            if existing is not None:
+                payload = existing["payload"]
+                if existing["record_type"] == "dataframe":
+                    return registry.get_frame(logical_key)
+                return payload
+            result = function(*args, **kwargs)
+            metadata = {
+                "function": function.__name__,
+                "argument_signature_sha256": signature_hash,
+                "arguments": {"args": args, "kwargs": kwargs},
+                "capture_layer": "macro_snapshot_consumer",
+            }
+            if isinstance(result, pd.DataFrame):
+                stored = registry.record_frame(
+                    logical_key, result, source=f"makro_szenario.{function.__name__}",
+                    series_id=function.__name__, status="CAPTURED",
+                    metadata=metadata,
+                )
+            else:
+                stored = registry.record(
+                    logical_key, result, source=f"makro_szenario.{function.__name__}",
+                    series_id=function.__name__, status="CAPTURED",
+                    metadata=metadata,
+                )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Macro snapshot registry conflict for {function.__name__}: {stored}")
+            return result
+    return wrapped
+
+
+def _install_macro_snapshot_registry():
+    # These are the actual macro report inputs and aggregators assembled by main().
+    # Their outputs are immutable for this workflow run and reused by later consumers.
+    names = (
+        "fred_snapshot", "fred_snapshots_parallel", "fed_expectation_snapshot",
+        "fedwatch_ab_snapshot", "nfp_snapshot", "adp_snapshot", "eci_snapshot",
+        "bea_gdp_snapshot", "ism_snapshot", "spglobal_services_snapshot",
+        "bond_market_snapshot", "gscpi_snapshot", "macro_events_snapshot",
+        "geopolitics_snapshot", "market_snapshot", "market_snapshots_parallel",
+        "lithium_te_snapshot",
+    )
+    for name in names:
+        function = globals().get(name)
+        if callable(function) and not getattr(function, "_registry_wrapped", False):
+            wrapped = _registry_cached_macro_snapshot(function)
+            wrapped._registry_wrapped = True
+            globals()[name] = wrapped
+
+
+_install_macro_snapshot_registry()
+
+
 def main():
     today = dt.date.today()
     cache = _cache_load()
@@ -7577,6 +7928,25 @@ def main():
     lines.append("Horizonte: 1-4 Wochen | 1-3 Monate | 3-6 Monate | >6 Monate.")
     lines.append("Das MAKRO-SZENARIO-GATE ist die einzige autoritative Python-Entscheidung fuer die Freigabe von Punkt 2; Gemini darf das Gate nicht neu bewerten oder wegen TIER-2-/TIER-3-Luecken ueberschreiben.")
     lines.append("Wenn das MAKRO-SZENARIO-GATE GESPERRT ist: KEINE geschaetzten Makro-Prognosewerte und KEINE kuenstliche Szenario-Sicherheit. Konkrete TIER-1-Datenluecken benennen und Zukunftsaussagen entsprechend begrenzen.")
+
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            stored = registry.record(
+                "macro:full_briefing",
+                {"filename": output, "lines": lines,
+                 "macro_gate": gate, "data_quality": data_quality,
+                 "critical_missing": missing, "secondary_missing": secondary_missing},
+                source="makro_szenario.main", series_id="MACRO_FULL_BRIEFING",
+                status="CAPTURED",
+                metadata={"run_date": today.isoformat(), "line_count": len(lines)},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Macro full-briefing registry conflict: {stored}")
+    except Exception as exc:
+        print(f"FEHLER-DATA-REGISTRY: Makro-Datenpaket konnte nicht registriert werden: {type(exc).__name__}: {exc}")
+        raise
 
     with open(output, "w", encoding="utf-8-sig") as f:
         f.write("\n".join(lines) + "\n")

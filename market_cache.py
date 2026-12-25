@@ -118,11 +118,28 @@ def get_or_fetch_dataframe(
     Das DataFrame wird als JSON im Cache gespeichert. Eine Kopie wird an den
     Aufrufer zurueckgegeben, damit lokale Bereinigungen den Cache nicht veraendern.
     """
+    registry = None
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        registered = registry.get_frame(f"market_cache:dataframe:{key}") if registry else None
+        if registered is not None:
+            return registered.copy()
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: DataFrame-Lookup {key} fehlgeschlagen: {type(exc).__name__}: {exc}")
     entry = _get_entry(key)
     if entry is not None:
         try:
             df = pd.read_json(StringIO(entry["payload"]), orient="split")
             df.index = pd.to_datetime(df.index)
+            if registry is not None and not df.empty:
+                stored = registry.record_frame(
+                    f"market_cache:dataframe:{key}", df,
+                    source="Yahoo Finance" if key.startswith("yf:") else "market_cache",
+                    series_id=key, metadata={"cache_origin": "market_cache.json"},
+                )
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical registry conflict for {key}: {stored}")
             return df.copy()
         except Exception as exc:
             print(f"WARNUNG-MARKET-CACHE: Eintrag {key} unlesbar ({type(exc).__name__}: {exc}) - lade neu.")
@@ -150,6 +167,14 @@ def get_or_fetch_dataframe(
             print(f"WARNUNG-MARKET-CACHE: Schreiben von {key} fehlgeschlagen: {exc}")
         finally:
             _release_lock()
+    if registry is not None and not df.empty:
+        stored = registry.record_frame(
+            f"market_cache:dataframe:{key}", df,
+            source="Yahoo Finance" if key.startswith("yf:") else "market_cache",
+            series_id=key, metadata={"cache_origin": "live_fetch"},
+        )
+        if stored.get("status") == "CONFLICT":
+            raise RuntimeError(f"Canonical registry conflict for {key}: {stored}")
     return df.copy()
 
 
@@ -158,11 +183,28 @@ def get_or_fetch_series(
     fetcher: Callable[[], pd.Series | pd.DataFrame],
 ) -> pd.Series | None:
     """Liefert eine gecachte Close-Serie; DataFrame-Eingaben werden auf Close reduziert."""
+    registry = None
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        registered = registry.get_frame(f"market_cache:series:{key}") if registry else None
+        if registered is not None and not registered.empty:
+            return pd.to_numeric(registered.iloc[:, 0], errors="coerce").copy()
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: Series-Lookup {key} fehlgeschlagen: {type(exc).__name__}: {exc}")
     entry = _get_entry(key)
     if entry is not None:
         try:
             df = pd.read_json(StringIO(entry["payload"]), orient="split")
             df.index = pd.to_datetime(df.index)
+            if registry is not None and not df.empty:
+                stored = registry.record_frame(
+                    f"market_cache:series:{key}", df,
+                    source="Yahoo Finance" if key.startswith("yf:") else "market_cache",
+                    series_id=key, metadata={"cache_origin": "market_cache.json"},
+                )
+                if stored.get("status") == "CONFLICT":
+                    raise RuntimeError(f"Canonical registry conflict for {key}: {stored}")
             return df.iloc[:, 0].copy()
         except Exception as exc:
             print(f"WARNUNG-MARKET-CACHE: Serien-Eintrag {key} unlesbar ({type(exc).__name__}: {exc}) - lade neu.")
@@ -200,6 +242,14 @@ def get_or_fetch_series(
             print(f"WARNUNG-MARKET-CACHE: Schreiben von {key} fehlgeschlagen: {exc}")
         finally:
             _release_lock()
+    if registry is not None and not series.empty:
+        stored = registry.record_frame(
+            f"market_cache:series:{key}", series.to_frame("Close"),
+            source="Yahoo Finance" if key.startswith("yf:") else "market_cache", series_id=key,
+            metadata={"cache_origin": "live_fetch"},
+        )
+        if stored.get("status") == "CONFLICT":
+            raise RuntimeError(f"Canonical registry conflict for {key}: {stored}")
     return series.copy()
 
 
@@ -343,6 +393,90 @@ def _get_yf_histories_raw(
 
     result: dict[str, pd.DataFrame] = {}
     missing: list[str] = []
+    source_by_ticker: dict[str, str] = {}
+    registry = None
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+    except Exception as exc:
+        print(f"WARNUNG-DATA-REGISTRY: Yahoo-Batch-Registry nicht verfuegbar: {type(exc).__name__}: {exc}")
+
+    def _persist_registry_records():
+        if registry is None:
+            return result
+        for symbol, frame in result.items():
+            origin = source_by_ticker.get(symbol, "Yahoo Finance")
+            logical_key = (
+                f"market_cache:dataframe:historical_ohlcv:{symbol}"
+                if origin == "historical_ohlcv_release"
+                else f"market_cache:dataframe:yf:{symbol}"
+            )
+            existing_record = registry.get(logical_key)
+            if existing_record is not None and existing_record.get("status") in {"SOURCE_CONFLICT", "UNAVAILABLE"}:
+                continue
+            if frame is None or frame.empty:
+                conflicts = (frame.attrs.get("market_data_conflicts", []) if frame is not None else [])
+                quality = (frame.attrs.get("ohlcv_quality", {}) if frame is not None else {})
+                status = "SOURCE_CONFLICT" if conflicts else "UNAVAILABLE"
+                payload = {
+                    "ticker": symbol, "status": status,
+                    "conflicts": conflicts,
+                    "reason_codes": quality.get("reason_codes", []),
+                }
+                stored = registry.record(
+                    logical_key, payload,
+                    source="Yahoo Finance", series_id=symbol, status=status,
+                    metadata={"consumer": "_get_yf_histories_raw",
+                              "include_persistent_ohlcv": include_persistent_ohlcv,
+                              "origin": origin},
+                )
+            elif frame.attrs.get("market_data_conflicts"):
+                stored = registry.record(
+                    logical_key,
+                    {"ticker": symbol, "status": "SOURCE_CONFLICT",
+                     "conflicts": frame.attrs.get("market_data_conflicts", [])},
+                    source="Yahoo Finance", series_id=symbol, status="SOURCE_CONFLICT",
+                    metadata={"consumer": "_get_yf_histories_raw",
+                              "include_persistent_ohlcv": include_persistent_ohlcv,
+                              "origin": origin},
+                )
+            else:
+                is_cached = origin in {"historical_ohlcv_release", "Yahoo Finance cache"}
+                stored = registry.record_frame(
+                    logical_key, frame,
+                    source="historical_ohlcv_release" if origin == "historical_ohlcv_release" else "Yahoo Finance",
+                    series_id=symbol,
+                    status="REAL_CACHED" if is_cached else "REAL",
+                    metadata={"consumer": "_get_yf_histories_raw",
+                              "include_persistent_ohlcv": include_persistent_ohlcv,
+                              "origin": origin},
+                )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical Yahoo registry conflict for {symbol}: {stored}")
+        return result
+
+    def _restore_registry_record(logical_key):
+        if registry is None:
+            return None, None
+        record = registry.get(logical_key)
+        if record is None:
+            return None, None
+        if record.get("record_type") == "dataframe":
+            return registry.get_frame(logical_key), record
+        frame = pd.DataFrame()
+        payload = record.get("payload") or {}
+        if record.get("status") == "SOURCE_CONFLICT":
+            frame.attrs["market_data_conflicts"] = payload.get("conflicts", [])
+            frame.attrs["ohlcv_quality"] = {
+                "quality_status": "INCOMPLETE",
+                "reason_codes": payload.get("reason_codes", ["YF_SOURCE_CLOSE_CONFLICT"]),
+            }
+        elif record.get("status") == "UNAVAILABLE":
+            frame.attrs["ohlcv_quality"] = {
+                "quality_status": "INCOMPLETE",
+                "reason_codes": payload.get("reason_codes", ["DATA_UNAVAILABLE"]),
+            }
+        return frame, record
 
     # Persistenter Research-Bestand zuerst; der alte Shared-Cache bleibt die
     # zweite Ebene. So verwenden auch Batch-Aufrufer die historische DB, ohne
@@ -362,6 +496,14 @@ def _get_yf_histories_raw(
                 ticker, cached_conflicts if isinstance(cached_conflicts, list) else []
             )
             continue
+        if include_persistent_ohlcv and registry is not None:
+            historical, historical_record = _restore_registry_record(
+                f"market_cache:dataframe:historical_ohlcv:{ticker}"
+            )
+            if historical is not None:
+                result[ticker] = historical
+                source_by_ticker[ticker] = "historical_ohlcv_release"
+                continue
         if isinstance(cached_conflicts, list) and cached_conflicts:
             # For other symbols, the single-source max-only contract invalidates
             # legacy dual-endpoint markers; no second endpoint is queried.
@@ -385,6 +527,7 @@ def _get_yf_histories_raw(
                     f"Quellen-Revalidierung gesperrt ({type(exc).__name__}: {exc})."
                 )
             result[ticker] = refreshed
+            source_by_ticker[ticker] = "Yahoo Finance live"
             continue
         persistent = (
             _load_persistent_historical(ticker)
@@ -392,7 +535,16 @@ def _get_yf_histories_raw(
         )
         if persistent is not None and not persistent.empty:
             result[ticker] = persistent.copy()
+            source_by_ticker[ticker] = "historical_ohlcv_release"
             continue
+        if registry is not None:
+            registered, registered_record = _restore_registry_record(
+                f"market_cache:dataframe:yf:{ticker}"
+            )
+            if registered is not None:
+                result[ticker] = registered
+                source_by_ticker[ticker] = "Yahoo Finance cache"
+                continue
         entry = _get_entry(f"yf:{ticker}")
         if entry is None:
             missing.append(ticker)
@@ -402,6 +554,7 @@ def _get_yf_histories_raw(
             df.index = pd.to_datetime(df.index)
             if not df.empty:
                 result[ticker] = df.copy()
+                source_by_ticker[ticker] = "Yahoo Finance cache"
             else:
                 missing.append(ticker)
         except Exception as exc:
@@ -436,6 +589,7 @@ def _get_yf_histories_raw(
             )
             if refreshed is not None and not refreshed.empty:
                 result[ticker] = refreshed.copy()
+                source_by_ticker[ticker] = "historical_ohlcv_release" if include_persistent_ohlcv else "Yahoo Finance live"
                 print(
                     f"INFO: YF-SHARED-FRESHNESS-REFRESH {ticker} -> "
                     f"letzter Close={pd.to_datetime(refreshed.index).max().date()}"
@@ -444,7 +598,7 @@ def _get_yf_histories_raw(
         print(f"WARNUNG-MARKET-CACHE: Freshness-Guard fehlgeschlagen ({type(exc).__name__}: {exc})")
 
     if not missing:
-        return result
+        return _persist_registry_records()
 
     try:
         import yfinance as yf
@@ -460,7 +614,7 @@ def _get_yf_histories_raw(
     except Exception as exc:
         print(f"WARNUNG-MARKET-CACHE: Shared-YF-Batch fehlgeschlagen "
               f"({type(exc).__name__}: {exc})")
-        return result
+        return _persist_registry_records()
 
     batch: dict[str, pd.DataFrame] = {}
     if isinstance(hist, pd.DataFrame) and not hist.empty:
@@ -519,9 +673,11 @@ def _get_yf_histories_raw(
             finally:
                 _release_lock()
         result.update({ticker: df.copy() for ticker, df in batch.items()})
+        for ticker in batch:
+            source_by_ticker[ticker] = "Yahoo Finance live"
 
     print(f"INFO: YF-SHARED-BATCH Ende erhalten={len(batch)}/{len(missing)}")
-    return result
+    return _persist_registry_records()
 
 def _write_yf_dataframe_cache(
     ticker: str,

@@ -1602,6 +1602,24 @@ def append_live_market_snapshot(
     snapshot_source = str(snapshot_payload.get("source") or "NICHT VERFÜGBAR")
     data.attrs["trading_radar_market_snapshot_sha256"] = snapshot_sha256
     data.attrs["trading_radar_market_snapshot_assembled_at_utc"] = snapshot_clock.isoformat()
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            stored = registry.record(
+                "trading_radar:canonical_market_snapshot", snapshot_payload,
+                source=snapshot_source, series_id="TRADING_RADAR_MARKET_SNAPSHOT",
+                observation_date=session_cutoff.isoformat(), status="REAL",
+                raw_payload={"dataframe_json": snapshot_payload["data"]},
+                metadata={"snapshot_sha256": snapshot_sha256,
+                          "assembled_at_utc": snapshot_clock.isoformat(),
+                          "xnys_session": session_cutoff.isoformat(),
+                          "risk_session": risk_session_cutoff.isoformat()},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Canonical market snapshot conflict: {stored}")
+    except Exception as exc:
+        return report_text, [f"Canonicales Datenregister: Markt-Snapshot konnte nicht unveränderlich registriert werden: {type(exc).__name__}: {exc}"]
 
     # Preserve the shared adapter's rejection map. A rejected symbol stays
     # unavailable in every report field; no per-symbol retry may bypass it.
@@ -2838,6 +2856,30 @@ def append_live_market_snapshot(
         section5 = re.search(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?5[ \t]*[.·][ \t]*Technische Kandidaten[^\r\n]*$", report_text)
         if section4 and section5 and section4.start() < section5.start():
             report_text = report_text[:section5.start()] + "\n" + matrix_block + "\n" + report_text[section5.start():]
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            derived_payload = {
+                "relative_strength_matrix": matrix_block,
+                "market_breadth": breadth_observation,
+                "market_breadth_summary": breadth_summary,
+                "snapshot_sha256": snapshot_sha256,
+                "xnys_session": session_cutoff.isoformat(),
+                "risk_session": risk_session_cutoff.isoformat(),
+            }
+            stored = registry.record(
+                "trading_radar:derived:rs_and_breadth", derived_payload,
+                source="Trading Radar deterministic derivation",
+                series_id="TRADING_RADAR_RS_MATRIX_AND_BREADTH",
+                observation_date=session_cutoff.isoformat(), status="CALCULATED",
+                metadata={"input_snapshot_sha256": snapshot_sha256,
+                          "calculation_function": "append_live_market_snapshot"},
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Derived RS/breadth registry conflict: {stored}")
+    except Exception as exc:
+        return report_text, [f"Canonicales Datenregister: RS-/Marktbreiten-Ergebnis konnte nicht registriert werden: {type(exc).__name__}: {exc}"]
     return report_text, []
 
 

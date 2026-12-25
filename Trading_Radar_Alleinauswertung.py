@@ -133,6 +133,19 @@ def _trading_radar_persist_dxy_validator_input_audit(report_text: str):
     """Persist the exact final public report and its instrument-bound DXY index."""
     raw = str(report_text or "").encode("utf-8")
     audit = build_dxy_validator_input_audit(report_text)
+    binding = audit.get("canonical_registry_binding")
+    if isinstance(binding, dict):
+        binding_status = binding.get("status")
+        if binding_status in {"MISMATCH", "REGISTRY_ERROR"}:
+            raise RuntimeError(
+                "DXY-Validator-Eingabe stimmt nicht mit dem kanonischen "
+                f"Run-Datenregister ueberein: {binding}"
+            )
+        if binding_status == "UNAVAILABLE" and audit.get("dxy_observations"):
+            raise RuntimeError(
+                "DXY-Validator enthaelt Report-Beobachtungen, aber keinen "
+                f"verifizierbaren kanonischen Registerwert: {binding}"
+            )
     input_path = Path.cwd() / "trading_radar_dxy_validator_input.txt"
     audit_path = Path.cwd() / "trading_radar_dxy_validator_input_audit.json"
     input_path.write_bytes(raw)

@@ -1251,12 +1251,72 @@ def build_dxy_validator_input_audit(text: str) -> dict[str, object]:
                 "instrument": "DX-Y.NYB",
                 "text": line,
             })
-    return {
+    audit = {
         "encoding": "utf-8",
         "byte_length": len(raw),
         "sha256": _hashlib.sha256(raw).hexdigest(),
         "dxy_observations": observations,
     }
+    # Bind the report-text audit to the same run-scoped canonical market record
+    # consumed by the snapshot. This is an audit cross-check, not a second fetch.
+    try:
+        from trading_radar_data_registry import get_registry
+        registry = get_registry()
+        if registry is not None:
+            snapshot = registry.get("trading_radar:canonical_market_snapshot")
+            market_frame = registry.get_frame("market_cache:dataframe:yf:DX-Y.NYB")
+            binding = {
+                "status": "UNAVAILABLE",
+                "registry_record_id": snapshot.get("record_id") if snapshot else None,
+                "snapshot_sha256": (
+                    (snapshot.get("metadata") or {}).get("snapshot_sha256")
+                    if snapshot else None
+                ),
+                "observation_date": None,
+                "value": None,
+                "source": None,
+                "matched_report_observations": 0,
+                "report_observation_count": len(observations),
+            }
+            if snapshot and market_frame is not None and "Close" in market_frame.columns:
+                risk_date = (snapshot.get("metadata") or {}).get("risk_session")
+                if risk_date:
+                    import pandas as pd
+                    index = pd.to_datetime(market_frame.index, errors="coerce")
+                    if getattr(index, "tz", None) is not None:
+                        index = index.tz_localize(None)
+                    mask = index.date == pd.Timestamp(risk_date).date()
+                    values = pd.to_numeric(market_frame.loc[mask, "Close"], errors="coerce").dropna()
+                    if len(values) == 1:
+                        canonical_value = float(values.iloc[0])
+                        matched = 0
+                        for observation in observations:
+                            try:
+                                report_value = float(str(observation["value"]).replace(",", "."))
+                            except (TypeError, ValueError):
+                                continue
+                            if (
+                                observation.get("date") == risk_date
+                                and round(report_value, 2) == round(canonical_value, 2)
+                            ):
+                                matched += 1
+                        binding.update({
+                            "status": (
+                                "PASS" if observations and matched == len(observations)
+                                else "MISMATCH"
+                            ),
+                            "observation_date": risk_date,
+                            "value": canonical_value,
+                            "source": "Yahoo Finance (DX-Y.NYB)",
+                            "matched_report_observations": matched,
+                        })
+            audit["canonical_registry_binding"] = binding
+    except Exception as exc:
+        audit["canonical_registry_binding"] = {
+            "status": "REGISTRY_ERROR",
+            "error_type": type(exc).__name__,
+        }
+    return audit
 
 
 def _real_macro_observation(macro_text: str, label: str, *, series_id: str):
