@@ -3333,3 +3333,13 @@ def test_five_part_uup_fallback_is_not_mistaken_for_dxy_or_1m_3m_price():
     )
     errors = gate._validate_five_part_live_market_delta_consistency(report)
     assert errors == [], errors
+
+
+def test_sp500_gap_does_not_misclassify_nasdaq_or_russell_returns_on_same_summary_line():
+    report = _sp500_conflict_gap_report(
+        "Indizes/Marktbreite: S&P 500 (^GSPC): NICHT VERFÜGBAR; "
+        "1M NICHT VERFÜGBAR; 3M NICHT VERFÜGBAR; "
+        "Index Nasdaq Composite (^IXIC): letzter Schluss 25187.15; 1M +6.12%; 3M -6.95%; "
+        "Index Russell 2000 (^RUT): letzter Schluss 2701.40; 1M +0.61%; 3M -4.80%."
+    )
+    assert gate._validate_five_part_live_market_delta_consistency(report) == []

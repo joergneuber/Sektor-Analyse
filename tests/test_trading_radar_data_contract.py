@@ -640,9 +640,17 @@ class TradingRadarDataContractTests(unittest.TestCase):
             self.radar_source,
         )
         self.assertIn(
-            "final_report_gate_findings = _trading_radar_validate_report_with_dxy_audit(\n"
+            "final_report_gate_findings = validate_trading_radar_report(\n"
             "                final_report_gate_input\n"
             "            )",
+            self.radar_source,
+        )
+        self.assertNotIn(
+            "final_report_gate_findings = _trading_radar_validate_report_with_dxy_audit(",
+            self.radar_source,
+        )
+        self.assertIn(
+            "_trading_radar_persist_dxy_validator_input_audit(persisted_report_text)",
             self.radar_source,
         )
         self.assertNotIn("validate_trading_radar_report(report_gate_input)", self.radar_source)
