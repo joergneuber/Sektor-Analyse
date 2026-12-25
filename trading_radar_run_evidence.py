@@ -67,6 +67,7 @@ RUNTIME_DISTRIBUTIONS = (
 # API. The workflow file itself is SHA-256 fingerprinted in run_identity, so an
 # unmapped step is still tied to an immutable workflow definition.
 WORKFLOW_COMPONENT_FILES = {
+    "Run-Datenregister fuer Produktionsdatenpfad aktivieren": (".github/workflows/main.yml",),
     "Trading-Radar-Thesenregister bei Bedarf aus Artifact wiederherstellen": ("trading_radar_thesen_persistence.py",),
     "Erfolgreichen Tageslauf prüfen": (".github/workflows/main.yml",),
     "Trading-Radar Regression-Freigabe fuer diesen Commit pruefen": (".github/workflows/main.yml",),
