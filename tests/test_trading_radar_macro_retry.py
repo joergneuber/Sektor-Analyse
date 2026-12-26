@@ -1,0 +1,85 @@
+"""Regression tests for the targeted canonical MAKROPHASE retry."""
+
+import Trading_Radar_Alleinauswertung as production
+from trading_radar_neuauswertung import validate_macro_phase_block
+
+REQUIRED = (
+    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
+    "4. Assetklassenvergleich", "5. Technische Kandidaten",
+    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
+)
+
+ORIGINAL = """### 1. Trading-Radar
+Marktregime: Datenlage gemischt.
+### 2. Thesen-Update
+Keine neue oder aktualisierte These; Thesenregister geprüft, keine Änderung.
+### 3. Ereignisradar
+Keine relevanten Ereignisse.
+### 4. Assetklassenvergleich
+Rotation uneinheitlich.
+### 5. Technische Kandidaten
+Keine belastbaren technischen Kandidaten.
+### 6. Portfolio & Risiko
+Risiko geprüft.
+### 7. MSCI-Vergleich
+Benchmark geprüft.
+### 8. Daten-/Prüfanhang
+Daten geprüft."""
+
+VALID_MACRO_RETRY = """### MAKROPHASE
+Status: GEMISCHT
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Die verfügbaren Indikatoren zeigen kein einheitliches Phasenbild.
+Stützende Evidenz: Die gelieferten Wachstums- und Preisdaten weisen unterschiedliche Richtungen auf.
+Gegenbelege: Einzelne Frühindikatoren sprechen für eine Stabilisierung.
+Datenlücken und Revisionen: Mehrere Zeitreihen sind verzögert oder revisionsanfällig.
+Makro-Gate: GESPERRT"""
+
+
+def test_missing_macro_block_is_repaired_and_other_report_sections_are_preserved():
+    sections = production._gemini_radar_abschnitte(ORIGINAL, REQUIRED)
+    assert any("kanonischer Block fehlt" in error
+               for error in validate_macro_phase_block(sections[REQUIRED[0]]))
+
+    repaired, errors = production._gemini_radar_macro_block_repair(
+        ORIGINAL, VALID_MACRO_RETRY, REQUIRED
+    )
+
+    assert errors == []
+    assert "### MAKROPHASE" in repaired
+    assert "Marktregime: Datenlage gemischt." in repaired
+    assert "Keine neue oder aktualisierte These" in repaired
+    assert "Rotation uneinheitlich." in repaired
+    repaired_sections = production._gemini_radar_abschnitte(repaired, REQUIRED)
+    assert validate_macro_phase_block(repaired_sections[REQUIRED[0]]) == []
+
+
+def test_invalid_macro_retry_is_rejected_without_changing_original_report():
+    invalid_retry = """### MAKROPHASE
+Status: EINDEUTIG
+Phase: Aufschwung
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Wachstum robust.
+Stützende Evidenz: Mehrere Datenreihen.
+Gegenbelege: Einzelne schwache Daten.
+Datenlücken und Revisionen: Revisionsrisiken bestehen."""
+
+    unchanged, errors = production._gemini_radar_macro_block_repair(
+        ORIGINAL, invalid_retry, REQUIRED
+    )
+
+    assert unchanged == ORIGINAL
+    assert errors
+    assert any("Makro-Gate" in error for error in errors)
+
+
+def test_duplicate_macro_retry_headings_are_rejected():
+    ambiguous = VALID_MACRO_RETRY + "\n\n### MAKROPHASE\nDuplikat."
+    unchanged, errors = production._gemini_radar_macro_block_repair(
+        ORIGINAL, ambiguous, REQUIRED
+    )
+    assert unchanged == ORIGINAL
+    assert any("keinen eindeutigen Einzelblock" in error for error in errors)
