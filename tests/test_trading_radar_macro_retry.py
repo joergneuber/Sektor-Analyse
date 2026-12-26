@@ -83,3 +83,80 @@ def test_duplicate_macro_retry_headings_are_rejected():
     )
     assert unchanged == ORIGINAL
     assert any("keinen eindeutigen Einzelblock" in error for error in errors)
+
+
+def test_production_retry_merge_runs_end_to_end_and_preserves_every_legacy_section():
+    repaired, missing, macro_errors = production._gemini_radar_completeness_retry_merge(
+        ORIGINAL,
+        VALID_MACRO_RETRY,
+        REQUIRED,
+        [],
+        ["MAKROPHASE: kanonischer Block fehlt"],
+    )
+
+    assert missing == []
+    assert macro_errors == []
+    sections = production._gemini_radar_abschnitte(repaired, REQUIRED)
+    assert tuple(sections) == REQUIRED
+    assert "Marktregime: Datenlage gemischt." in sections[REQUIRED[0]]
+    assert "### MAKROPHASE" in sections[REQUIRED[0]]
+    assert "Keine neue oder aktualisierte These" in sections[REQUIRED[1]]
+    assert "Keine relevanten Ereignisse." in sections[REQUIRED[2]]
+    assert "Rotation uneinheitlich." in sections[REQUIRED[3]]
+    assert "Keine belastbaren technischen Kandidaten." in sections[REQUIRED[4]]
+    assert "Risiko geprüft." in sections[REQUIRED[5]]
+    assert "Benchmark geprüft." in sections[REQUIRED[6]]
+    assert "Daten geprüft." in sections[REQUIRED[7]]
+    assert validate_macro_phase_block(sections[REQUIRED[0]]) == []
+
+
+def test_production_retry_merge_fails_closed_when_any_required_section_remains_missing():
+    incomplete = ORIGINAL.rsplit("### 8. Daten-/Prüfanhang", 1)[0].rstrip()
+    repaired, missing, macro_errors = production._gemini_radar_completeness_retry_merge(
+        incomplete,
+        VALID_MACRO_RETRY,
+        REQUIRED,
+        ["8. Daten-/Prüfanhang"],
+        ["MAKROPHASE: kanonischer Block fehlt"],
+    )
+
+    assert repaired is None
+    assert missing == ["8. Daten-/Prüfanhang"]
+    assert macro_errors
+
+
+def test_public_five_part_report_sections_remain_distinct_after_retry_contract():
+    public_report = """1. Gesamtmarkt und Marktregime
+Executive-Sentinel.
+### MAKROPHASE
+Status: GEMISCHT
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Test.
+Stützende Evidenz: Test.
+Gegenbelege: Test.
+Datenlücken und Revisionen: Test.
+Makro-Gate: GESPERRT
+
+2. Relative Stärke und Kapitalrotation
+RS-Sentinel.
+
+3. Thesen, Szenarien und Vorschau
+Thesen-Sentinel.
+
+4. Technische Kandidaten und Trading
+Kandidaten-Sentinel.
+
+5. Portfolio-Auswirkung
+Portfolio-Sentinel.
+"""
+    sections = production._trading_radar_report_sections(public_report)
+
+    assert set(sections) == {1, 2, 3, 4, 5, 6}
+    assert sections[3] == ""
+    assert "Executive-Sentinel." in sections[1]
+    assert "Thesen-Sentinel." in sections[2]
+    assert "RS-Sentinel." in sections[4]
+    assert "Kandidaten-Sentinel." in sections[5]
+    assert "Portfolio-Sentinel." in sections[6]
