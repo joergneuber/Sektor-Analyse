@@ -8790,6 +8790,24 @@ def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     return repaired_report, []
 
 
+def _gemini_radar_completeness_retry_merge(
+    report_text, retry_text, required, missing, macro_errors
+):
+    """Run the production completeness-retry merge and validate the macro repair."""
+    merged_report, remaining_sections = _gemini_radar_abschnitte_zusammenfuehren(
+        report_text, retry_text, required, missing
+    )
+    if remaining_sections:
+        return merged_report, remaining_sections, list(macro_errors or [])
+
+    remaining_macro_errors = []
+    if macro_errors:
+        merged_report, remaining_macro_errors = _gemini_radar_macro_block_repair(
+            merged_report, retry_text, required
+        )
+    return merged_report, remaining_sections, remaining_macro_errors
+
+
 def _trading_radar_thesenregister_prompt_context(register_path=None):
     """Compact, hash-bound register context for Gemini; never truncate JSON."""
     path = Path(register_path or (Path.cwd() / ".trading_radar_thesen.json"))
@@ -9284,8 +9302,10 @@ __QUELLEN__
             )
             _gemini_radar_response_diagnose(response, retry_label)
             retry_text = str(getattr(response, "text", response) or "").strip()
-            radar_text, missing = _gemini_radar_abschnitte_zusammenfuehren(
-                radar_text, retry_text, required, missing
+            radar_text, missing, remaining_macro_errors = (
+                _gemini_radar_completeness_retry_merge(
+                    radar_text, retry_text, required, missing, macro_errors
+                )
             )
             if missing:
                 print(
@@ -9293,9 +9313,6 @@ __QUELLEN__
                     + ", ".join(missing)
                 )
             if macro_errors:
-                radar_text, remaining_macro_errors = _gemini_radar_macro_block_repair(
-                    radar_text, retry_text, required
-                )
                 if remaining_macro_errors:
                     print(
                         "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
