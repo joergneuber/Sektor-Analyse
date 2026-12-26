@@ -69,13 +69,6 @@ IPO_LISTING_DATES = {"ANT": "2026-11-19"}
 # XAU/USD wird im Positionscheck ausschliesslich ueber TwelveData geladen.
 NON_YFINANCE_POSITION_TICKERS = frozenset({"XAU/USD", "XAUUSD"})
 
-# PPFD.SG is the Stuttgart listing of iShares Physical Silver ETC. Yahoo's
-# daily history omits recent XSTU sessions that are present in the exchange's
-# delayed/EOD feed. Use the same-venue, ISIN-bound Sparcero EOD endpoint only
-# when its optional free API key is configured; never substitute another venue.
-SPARCERO_XSTU_ISIN_BY_TICKER = {"PPFD.SG": "IE00B4NCWG09"}
-SPARCERO_XSTU_EOD_URL = "https://mifid.sparcero.com/api/1.0/cgi/eod/"
-
 # Explizit ausgeschlossene obsolete oder nicht mehr relevante Instrumentenkennungen.
 # Diese Kennungen bleiben aus dem aktiven OHLCV-Universum ausgeschlossen.
 EXCLUDED_TICKERS = frozenset({
@@ -805,7 +798,7 @@ def init_db(db_path: Path = DEFAULT_DB) -> None:
         conn.execute("INSERT OR REPLACE INTO metadata(key,value) VALUES('schema_version',?)", (str(SCHEMA_VERSION),))
         conn.execute(
             "INSERT OR REPLACE INTO metadata(key,value) VALUES('source_convention',?)",
-            ("daily_ohlcv;provider_per_bar=bars.source;yfinance:auto_adjust=False;TwelveData:XAU/USD;Sparcero:XSTU:PPFD.SG:unadjusted_eod",),
+            ("daily_ohlcv;provider_per_bar=bars.source;yfinance:auto_adjust=False;TwelveData:XAU/USD",),
         )
 
 
@@ -866,79 +859,6 @@ def _extract_ticker_frame(hist: pd.DataFrame, ticker: str) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def _download_sparcero_xstu_history(ticker: str) -> pd.DataFrame:
-    """Fetch exact-venue XSTU EOD bars for the explicitly mapped PPFD.SG ISIN.
-
-    Sparcero supplies unadjusted OHLCV only. Adj Close is intentionally left
-    missing rather than fabricated from Close; the source and venue are kept
-    on the frame and persisted per bar.
-    """
-    normalized = _normalize_market_ticker(ticker)
-    isin = SPARCERO_XSTU_ISIN_BY_TICKER.get(normalized)
-    if not isin:
-        raise ValueError(f"Kein freigegebenes XSTU-ISIN-Mapping fuer {ticker!r}")
-    api_key = str(os.getenv("SPARCERO_API_KEY", "")).strip()
-    if not api_key:
-        raise RuntimeError("SPARCERO_API_KEY fehlt; XSTU-EOD-Fallback ist nicht verfuegbar.")
-
-    import requests
-
-    response = requests.get(
-        SPARCERO_XSTU_EOD_URL,
-        params={"isin": isin, "operatingVenue": "XSTU", "api_key": api_key},
-        timeout=30,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    currency_payload = payload.get("EUR") if isinstance(payload, dict) else None
-    if not isinstance(currency_payload, dict) or not currency_payload:
-        raise RuntimeError(
-            f"Sparcero lieferte keine EUR-EOD-Historie fuer ISIN {isin} / XSTU."
-        )
-
-    records = []
-    for raw_date, raw_bar in sorted(currency_payload.items()):
-        try:
-            date_value = pd.Timestamp(raw_date).normalize()
-            if pd.isna(date_value) or not isinstance(raw_bar, dict):
-                continue
-            volume = float(raw_bar["v"])
-            trades = int(raw_bar["n"])
-            # Incomplete/no-trade days are not promoted to OHLCV bars.
-            if trades <= 0 or volume <= 0:
-                continue
-            record = {
-                "Open": float(raw_bar["o"]),
-                "High": float(raw_bar["h"]),
-                "Low": float(raw_bar["l"]),
-                "Close": float(raw_bar["c"]),
-                "Adj Close": pd.NA,
-                "Volume": volume,
-            }
-        except (KeyError, TypeError, ValueError, OverflowError):
-            continue
-        records.append((date_value, record))
-
-    if not records:
-        raise RuntimeError(
-            f"Sparcero lieferte keine vollstaendigen, gehandelten EOD-Bars fuer {ticker}."
-        )
-    frame = pd.DataFrame([record for _, record in records], index=[date for date, _ in records])
-    frame.index.name = "Date"
-    frame = _normalise_frame(frame)
-    frame.attrs["ohlcv_source"] = "sparcero_xstu"
-    frame.attrs["ohlcv_source_instrument_isin"] = isin
-    frame.attrs["ohlcv_source_venue"] = "XSTU"
-    frame.attrs["ohlcv_source_currency"] = "EUR"
-    frame.attrs["ohlcv_adjustment"] = "unadjusted_eod_adj_close_unavailable"
-    print(
-        f"HIST-OHLCV-SPARCERO: ticker={ticker} isin={isin} venue=XSTU "
-        f"currency=EUR rows={len(frame)} first={frame.index.min().date()} "
-        f"last={frame.index.max().date()}"
-    )
-    return frame
-
-
 def _download_batch(
     tickers: list[str],
     *,
@@ -946,51 +866,32 @@ def _download_batch(
     end: str | None = None,
     repair: bool = False,
 ) -> dict[str, pd.DataFrame]:
-    """Download daily bars; optionally ask Yahoo to repair known price-data defects."""
+    """Download daily bars from Yahoo; optionally repair known price-data defects."""
     if not tickers:
         return {}
+    import yfinance as yf
 
-    api_key_configured = bool(str(os.getenv("SPARCERO_API_KEY", "")).strip())
-    sparcero_tickers = [
-        ticker for ticker in tickers
-        if ticker in SPARCERO_XSTU_ISIN_BY_TICKER and api_key_configured
-    ]
-    yahoo_tickers = [ticker for ticker in tickers if ticker not in sparcero_tickers]
-    frames: dict[str, pd.DataFrame] = {}
+    kwargs = dict(
+        tickers=tickers if len(tickers) > 1 else tickers[0],
+        interval="1d",
+        auto_adjust=False,
+        repair=bool(repair),
+        progress=False,
+        threads=True,
+    )
+    if start is None:
+        kwargs["period"] = "max"
+    else:
+        kwargs["start"] = start
+        kwargs["end"] = end or (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    hist = yf.download(**kwargs)
+    frames = {ticker: _extract_ticker_frame(hist, ticker) for ticker in tickers}
 
-    if yahoo_tickers:
-        import yfinance as yf
-        kwargs = dict(
-            tickers=yahoo_tickers if len(yahoo_tickers) > 1 else yahoo_tickers[0],
-            interval="1d",
-            auto_adjust=False,
-            repair=bool(repair),
-            progress=False,
-            threads=True,
-        )
-        if start is None:
-            kwargs["period"] = "max"
-        else:
-            kwargs["start"] = start
-            kwargs["end"] = end or (dt.date.today() + dt.timedelta(days=1)).isoformat()
-        hist = yf.download(**kwargs)
-        frames.update({ticker: _extract_ticker_frame(hist, ticker) for ticker in yahoo_tickers})
-
-    # One explicit same-venue source for PPFD.SG only. Do not merge Yahoo bars
-    # for this ticker when the Sparcero key is configured; the per-bar source
-    # remains auditable and the quality gate still rejects missing sessions.
-    for ticker in sparcero_tickers:
-        try:
-            frames[ticker] = _download_sparcero_xstu_history(ticker)
-        except Exception as exc:
-            print(
-                f"WARNUNG-HIST-OHLCV-SPARCERO: {ticker}: {type(exc).__name__}: {exc}",
-                file=sys.stderr,
-            )
-            frames[ticker] = pd.DataFrame(columns=REQUIRED_COLUMNS)
-
-    # Do not retry Yahoo through separate chart-range endpoints (5d/1mo) and
-    # do not estimate or forward-fill missing sessions.
+    # One request is the complete provider contract for this update. Do not
+    # retry the same symbol through separate chart-range endpoints (5d/1mo)
+    # and do not merge a second Yahoo response into the incremental frame.
+    # A stale/missing session remains missing and is handled by the existing
+    # OHLCV quality and persistence gates.
     return frames
 
 
@@ -1136,13 +1037,10 @@ def _upsert_frames(
     valid_frames = _validated_frames(frames)
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     tickers_with_valid_rows = set()
-    source_by_ticker = {}
     for ticker, df in valid_frames.items():
-        ticker_source = str((getattr(df, "attrs", {}) or {}).get("ohlcv_source") or source)
-        source_by_ticker[ticker] = ticker_source
         for idx, row in df.iterrows():
             date = pd.Timestamp(idx).strftime("%Y-%m-%d")
-            rows.append((ticker, date, *[None if pd.isna(row[c]) else float(row[c]) for c in REQUIRED_COLUMNS], ticker_source))
+            rows.append((ticker, date, *[None if pd.isna(row[c]) else float(row[c]) for c in REQUIRED_COLUMNS], str(source)))
             tickers_with_valid_rows.add(ticker)
     if not rows:
         return 0
@@ -1154,16 +1052,12 @@ def _upsert_frames(
     if updated_tickers is not None:
         updated_tickers.update(tickers_with_valid_rows)
     for ticker in tickers_with_valid_rows:
-        source_count = conn.execute(
-            "SELECT COUNT(DISTINCT source) FROM bars WHERE ticker=?", (ticker,)
-        ).fetchone()[0]
-        instrument_source = "mixed_per_bar" if int(source_count or 0) > 1 else source_by_ticker[ticker]
         conn.execute(
             """INSERT INTO instruments(ticker,first_date,last_date,row_count,last_update_utc,source)
                SELECT ?, MIN(date), MAX(date), COUNT(*), ?, ? FROM bars WHERE ticker=?
                ON CONFLICT(ticker) DO UPDATE SET first_date=excluded.first_date,last_date=excluded.last_date,
                row_count=excluded.row_count,last_update_utc=excluded.last_update_utc,source=excluded.source""",
-            (ticker, now, instrument_source, ticker),
+            (ticker, now, str(source), ticker),
         )
     return len(rows)
 
@@ -1810,10 +1704,7 @@ def _insert_missing_frames(
     """
     valid_frames = _validated_frames(frames)
     rows_by_ticker = {}
-    source_by_ticker = {}
     for ticker, df in valid_frames.items():
-        ticker_source = str((getattr(df, "attrs", {}) or {}).get("ohlcv_source") or "yfinance")
-        source_by_ticker[ticker] = ticker_source
         rows = []
         for idx, row in df.iterrows():
             date_value = pd.Timestamp(idx).strftime("%Y-%m-%d")
@@ -1821,7 +1712,7 @@ def _insert_missing_frames(
                 ticker,
                 date_value,
                 *[None if pd.isna(row[column]) else float(row[column]) for column in REQUIRED_COLUMNS],
-                ticker_source,
+                "yfinance",
             ))
         if rows:
             rows_by_ticker[ticker] = rows
@@ -1847,16 +1738,12 @@ def _insert_missing_frames(
 
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     for ticker in actually_updated:
-        source_count = conn.execute(
-            "SELECT COUNT(DISTINCT source) FROM bars WHERE ticker=?", (ticker,)
-        ).fetchone()[0]
-        instrument_source = "mixed_per_bar" if int(source_count or 0) > 1 else source_by_ticker[ticker]
         conn.execute(
             """INSERT INTO instruments(ticker,first_date,last_date,row_count,last_update_utc,source)
                SELECT ?, MIN(date), MAX(date), COUNT(*), ?, ? FROM bars WHERE ticker=?
                ON CONFLICT(ticker) DO UPDATE SET first_date=excluded.first_date,last_date=excluded.last_date,
                row_count=excluded.row_count,last_update_utc=excluded.last_update_utc,source=excluded.source""",
-            (ticker, now, instrument_source, ticker),
+            (ticker, now, "yfinance", ticker),
         )
     return inserted
 
