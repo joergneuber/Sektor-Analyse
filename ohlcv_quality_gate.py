@@ -151,6 +151,12 @@ def historical_frame_as_of(frame: pd.DataFrame, ticker: str | None = None):
     if frame is None or frame.empty:
         return None
     index = pd.to_datetime(frame.index, errors="coerce")
+    # Daily OHLCV indexes may carry the exchange timezone (yfinance commonly
+    # returns America/New_York). Keep the exchange-local session date and drop
+    # only the timezone before constructing the UTC as-of boundary. Calling
+    # tz_localize("UTC") on an aware Timestamp raises and used to block PPFD.SG.
+    if isinstance(index, pd.DatetimeIndex) and index.tz is not None:
+        index = index.tz_localize(None)
     index = index[~index.isna()]
     if len(index) == 0:
         return None

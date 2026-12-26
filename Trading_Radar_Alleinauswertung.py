@@ -3396,7 +3396,7 @@ def _trading_radar_kennzahlwerte(text, key):
         "SP500_1M_RETURN": (
             r"(?i)(?:S&P\s*500(?:\s+Index)?\s*\(\^GSPC\)|\^GSPC)"
             r"[^\r\n]{0,100}?\b1M(?:[- ](?:Performance|Return))?\s*[:=]?\s*"
-            r"(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"
+            r"(?:von\s*)?(?P<value>[+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"
         ),
         "US2Y_TREASURY": (
             r"(?<!\w)US\s*2Y\s+Treasury(?!\w)"
@@ -3865,6 +3865,27 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         return result
 
     current_values = snapshot_values(current_section.group("body"))
+    current_snapshot_match = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        current_section.group("body"),
+    )
+    current_sp_conflict = False
+    current_sp_snapshot_date = None
+    if current_snapshot_match:
+        sp_snapshot_line = next((
+            line for line in current_snapshot_match.group(1).splitlines()
+            if re.search(r"(?i)^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:", line)
+        ), "")
+        current_sp_conflict = bool(
+            re.search(r"(?i)SOURCE_CONFLICT|YF_SOURCE_CLOSE_CONFLICT", sp_snapshot_line)
+            and re.search(r"(?i)NICHT VERFÜGBAR", sp_snapshot_line)
+        )
+        sp_date = re.search(
+            r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+            sp_snapshot_line,
+        )
+        current_sp_snapshot_date = sp_date.group(1) if sp_date else None
     previous_values = snapshot_values(previous_section_body) if previous_section_body else None
     previous_snapshot_available = previous_values is not None
     previous_values = previous_values or {}
@@ -3903,9 +3924,18 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         return text
     tail = body[heading.end():]
     boundary = re.search(
-        r"(?im)^[ \t]*(?:\*\*|__|\*)?Stärkste Belege(?:\*\*|__|\*)?[ \t]*:",
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
+        r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
+        r"Nächste beobachtbare|Marktregime(?:-Datenstichtag)?|"
+        r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+        r"Dollar/Liquidität/Volatilität)(?:\*\*|__|\*)?[ \t]*:",
         tail,
     )
+    if not boundary:
+        boundary = re.search(
+            r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START",
+            tail,
+        )
     if not boundary:
         return text
 
@@ -3966,10 +3996,25 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
         if not indexes:
             continue
         if key not in current_values:
-            # A current delta without a numeric same-run snapshot is not a
-            # defensible observation. Remove the stale/model-authored row;
-            # the full-report comparison will classify it as no longer current.
-            remove_indexes.update(indexes)
+            if key == "SP500" and current_sp_conflict and current_sp_snapshot_date:
+                # A dated predecessor comparison may remain as historical
+                # evidence when the same-run snapshot explicitly reports a
+                # source conflict. It is not a current S&P observation.
+                historical_indexes = []
+                for row_index in indexes:
+                    row_date = re.search(
+                        r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                        lines[row_index],
+                    )
+                    if row_date and row_date.group(1) < current_sp_snapshot_date:
+                        historical_indexes.append(row_index)
+                remove_indexes.update(
+                    row_index for row_index in indexes if row_index not in historical_indexes
+                )
+            else:
+                # Without a current snapshot observation, an undated or current
+                # model-authored claim is not defensible and is removed.
+                remove_indexes.update(indexes)
             continue
         index = indexes[0]
         prior = previous_values.get(key)
@@ -4123,6 +4168,74 @@ def _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
     return repaired_text
 
 
+def _trading_radar_vorbericht_delta_original_provenienz(report_text, metric_key, value):
+    """Return unique source/date from the original delta statement for one metric."""
+    text = str(report_text or "")
+    public_matches = _trading_radar_public_section_matches(text)
+    if public_matches and len(public_matches) == 5:
+        section_text = text[public_matches[0].start():public_matches[1].start()]
+    else:
+        section = re.search(
+            r"(?is)^\s*(?:#{1,6}\s*)?1[.)·]\s*Trading-Radar\b(.*?)(?=^\s*(?:#{1,6}\s*)?2[.)·]\s*Thesen-Update\s*$)",
+            text,
+            re.MULTILINE,
+        )
+        if not section:
+            return None
+        section_text = section.group(1)
+    heading = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?\s*:",
+        section_text,
+    )
+    if not heading:
+        return None
+    tail = section_text[heading.end():]
+    boundary = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
+        r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
+        r"Nächste beobachtbare|Marktregime(?:-Datenstichtag)?|"
+        r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+        r"Dollar/Liquidität/Volatilität)(?:\*\*|__|\*)?\s*:",
+        tail,
+    )
+    if not boundary:
+        boundary = re.search(
+            r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END",
+            tail,
+        )
+    if not boundary:
+        return None
+    delta_block = tail[:boundary.start()]
+    candidates = []
+    for line in delta_block.splitlines():
+        if metric_key not in _trading_radar_delta_metric_keys(line):
+            continue
+        if float(value) not in _trading_radar_kennzahlwerte(line, metric_key):
+            continue
+        candidates.append(line)
+    if len(candidates) != 1:
+        return None
+    original_line = candidates[0]
+    after_quote = re.search(
+        r'(?is)Nachher\s*:\s*[„"](?P<claim>.*?)[“"]',
+        original_line,
+    )
+    provenance_text = after_quote.group("claim") if after_quote else original_line
+    dates = re.findall(
+        r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        provenance_text,
+    )
+    sources = re.findall(
+        r"(?i)Quelle\s*:\s*(.*?)(?=\s*[,;]?\s*Datenstichtag\s*:|$)",
+        provenance_text,
+    )
+    unique_sources = {source.strip() for source in sources if source.strip()}
+    if len(dates) != 1 or len(unique_sources) != 1:
+        return None
+    return next(iter(unique_sources)), dates[0]
+
+
 def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
     aktueller_bericht, vorheriger_vorbericht
 ):
@@ -4163,7 +4276,82 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
             claim = _trading_radar_delta_metric_claim(new_key, new_value)
             before = _trading_radar_delta_evidence_value(old_key, old_value)
             after = _trading_radar_delta_evidence_value(new_key, new_value)
-            claim += f" (Vorher: {before} → Nachher: {after})."
+            if new_key in {"SP500_CLOSE", "SP500_1M_RETURN"}:
+                old_provenance = _trading_radar_vorbericht_delta_original_provenienz(
+                    vorheriger_vorbericht, old_key, old_value
+                )
+                new_provenance = _trading_radar_vorbericht_delta_original_provenienz(
+                    text, new_key, new_value
+                )
+                if (
+                    not old_provenance
+                    or not new_provenance
+                    or old_provenance[0] != new_provenance[0]
+                    or old_provenance[1] > new_provenance[1]
+                ):
+                    return text
+                claim += (
+                    f" (Vorher: {before} (Datenstichtag: {old_provenance[1]}) "
+                    f"→ Nachher: {after} (Datenstichtag: {new_provenance[1]}); "
+                    f"Quelle: {new_provenance[0]})."
+                )
+            else:
+                claim += f" (Vorher: {before} → Nachher: {after})."
+        elif len(old_metrics) > 1 and len(new_metrics) > 1:
+            # Split a multi-metric predecessor pair only when both complete
+            # original statements can be decomposed into the same unique
+            # one-metric claims. The current source/date must be explicit;
+            # otherwise keep the original text for the independent gate.
+            old_split = _trading_radar_delta_aussagen_aufspalten(
+                [old_statement], vorheriger_vorbericht, None
+            )
+            new_split = _trading_radar_delta_aussagen_aufspalten(
+                [new_statement], text, vorheriger_vorbericht
+            )
+            new_dates = re.findall(
+                r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                new_statement,
+            )
+            new_sources = re.findall(
+                r"(?i)Quelle\s*:\s*(.*?)(?=\s*[,;]?\s*Datenstichtag\s*:|$)",
+                new_statement,
+            )
+            unique_sources = {source.strip() for source in new_sources if source.strip()}
+            if (
+                len(old_split) != len(new_split)
+                or len(old_split) < 2
+                or len(new_dates) not in {1, 2}
+                or len(unique_sources) != 1
+            ):
+                return text
+            before_date = new_dates[0] if len(new_dates) == 2 else None
+            after_date = new_dates[-1]
+            source_label = next(iter(unique_sources))
+            if before_date and before_date > after_date:
+                return text
+            for old_claim, new_claim in zip(old_split, new_split):
+                old_metric = _trading_radar_erkannte_kennzahlen(old_claim)
+                new_metric = _trading_radar_erkannte_kennzahlen(new_claim)
+                if len(old_metric) != 1 or len(new_metric) != 1:
+                    return text
+                old_key, old_value = old_metric[0]
+                new_key, new_value = new_metric[0]
+                if old_key != new_key:
+                    return text
+                claim = _trading_radar_delta_metric_claim(new_key, new_value)
+                before = _trading_radar_delta_evidence_value(old_key, old_value)
+                after = _trading_radar_delta_evidence_value(new_key, new_value)
+                before_display = (
+                    f"{before} (Datenstichtag: {before_date})"
+                    if before_date else before
+                )
+                after_display = f"{after} (Datenstichtag: {after_date})"
+                claim += (
+                    f" (Vorher: {before_display} → Nachher: {after_display}; "
+                    f"Quelle: {source_label})."
+                )
+                rendered.append(("GEÄNDERT", claim))
+            continue
         elif not old_metrics and not new_metrics and old_statement and new_statement:
             # Some legitimate changes are narrative observations rather than
             # registered scalar metrics (e.g. an index trend description with
@@ -4188,7 +4376,7 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
             claim = _trading_radar_delta_metric_claim(key, value)
         rendered.append(("UNVERÄNDERT", claim))
 
-    if not rendered:
+    if not rendered and not comparison.get("entfallen"):
         return text
 
     # Similarity pairing can produce different iteration orders after the
@@ -4249,9 +4437,18 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
     if not heading:
         return text
     strongest = re.search(
-        r"(?im)^[ \t]*(?:\*\*|__|\*)?Stärkste Belege(?:\*\*|__|\*)?\s*:",
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
+        r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
+        r"Nächste beobachtbare|Marktregime(?:-Datenstichtag)?|"
+        r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+        r"Dollar/Liquidität/Volatilität)(?:\*\*|__|\*)?\s*:",
         section_text[heading.end():],
     )
+    if not strongest:
+        strongest = re.search(
+            r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START",
+            section_text[heading.end():],
+        )
     if not strongest:
         return text
     block_end = heading.end() + strongest.start()
@@ -4560,14 +4757,18 @@ def _trading_radar_vorbericht_status_ergänzen(bericht, status):
 def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbericht):
     """Prüft Status und jede Delta-Klassifikation gegen beide vollständigen Reports."""
     text = str(aktueller_bericht or "")
-    section = re.search(
-        r"(?is)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
-        text,
-        re.MULTILINE,
-    )
-    if not section:
-        return ["Vorberichtvergleich: Abschnitt 1 konnte nicht eindeutig abgegrenzt werden."]
-    body = section.group(1)
+    public_matches = _trading_radar_public_section_matches(text)
+    if public_matches and len(public_matches) == 5:
+        body = text[public_matches[0].end():public_matches[1].start()]
+    else:
+        section = re.search(
+            r"(?is)^\s*(?:#{1,6}\s*)?1[.·]\s*Trading-Radar\b(.*?)(?=^\s*(?:#{1,6}\s*)?2[.·]\s*Thesen-Update\s*$)",
+            text,
+            re.MULTILINE,
+        )
+        if not section:
+            return ["Vorberichtvergleich: Abschnitt 1 konnte nicht eindeutig abgegrenzt werden."]
+        body = section.group(1)
     all_status_lines = re.findall(
         r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*)?Vorberichtvergleich(?:\*\*)?[ \t]*:[^\r\n]*$",
         body,
@@ -4864,7 +5065,12 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
             ).strip()
             if re.match(
                 r"(?i)^(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|"
-                r"Verlierer-Kandidaten|Nächste beobachtbare)",
+                r"Verlierer-Kandidaten|Nächste beobachtbare|Marktregime|"
+                r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+                r"Dollar/Liquidität/Volatilität)",
+                boundary_text,
+            ) or re.match(
+                r"(?i)^<!--[ \\t]*TRADING_RADAR_HISTORICAL_DELTA_END",
                 boundary_text,
             ):
                 break
@@ -8755,6 +8961,46 @@ def _gemini_radar_macro_block_extract(text):
     return block if block else None
 
 
+def _gemini_radar_macro_block_deduplizieren_identische_felder(block):
+    """Collapse only identical duplicate canonical fields; reject conflicting values."""
+    text = str(block or "")
+    labels = (
+        "Status", "Phase", "Sonderzustand", "Übergang nach",
+        "Kurzbegründung", "Stützende Evidenz", "Gegenbelege",
+        "Datenlücken und Revisionen", "Makro-Datenpaket-Gate",
+        "Makrophasen-Gate", "Makro-Gate",
+    )
+    lines = text.splitlines(keepends=True)
+    remove_indexes = set()
+    for label in labels:
+        pattern = re.compile(
+            r"^[ \t]*(?:[-*•][ \t]*)*(?:\*\*|__)?"
+            + re.escape(label)
+            + r"(?:\*\*|__)?[ \t]*:[ \t]*(?P<value>[^\r\n]*)",
+            re.IGNORECASE,
+        )
+        matches = [
+            (index, match)
+            for index, line in enumerate(lines)
+            if (match := pattern.match(line))
+        ]
+        if len(matches) <= 1:
+            continue
+        values = {
+            re.sub(r"\s+", " ", match.group("value")).strip()
+            for _, match in matches
+        }
+        if len(values) != 1:
+            return text, [
+                f"MAKROPHASE: doppeltes Feld '{label}' enthält widersprüchliche Werte; "
+                "keine automatische Auswahl."
+            ]
+        remove_indexes.update(index for index, _ in matches[1:])
+    return "".join(
+        line for index, line in enumerate(lines) if index not in remove_indexes
+    ), []
+
+
 def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     """Übernimmt nur einen vollständig validierten Makrophasenblock aus dem Retry."""
     sections = _gemini_radar_abschnitte(report_text, required)
@@ -8764,6 +9010,11 @@ def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     candidate = _gemini_radar_macro_block_extract(retry_text)
     if not candidate:
         return report_text, ["MAKROPHASE: Retry lieferte keinen eindeutigen Einzelblock"]
+    candidate, duplicate_field_errors = _gemini_radar_macro_block_deduplizieren_identische_felder(
+        candidate
+    )
+    if duplicate_field_errors:
+        return report_text, duplicate_field_errors
 
     heading_pattern = re.compile(
         r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$"
@@ -9278,7 +9529,9 @@ __QUELLEN__
                     "\n\nZUSÄTZLICHE PFLICHT: Der Abschnitt 1 enthält keinen gültigen "
                     "kanonischen MAKROPHASE-Block. Gib zusätzlich ausschließlich einen "
                     "vollständigen Block ab '### MAKROPHASE' mit sämtlichen Feldern des "
-                    "unveränderten Fünf-Phasen-Reportvertrags aus. Keine Phase, Evidenz, "
+                    "unveränderten Fünf-Phasen-Reportvertrags aus. Jedes kanonische Feldlabel "
+                    "muss exakt einmal vorkommen; wiederhole weder Status noch Gegenbelege. "
+                    "Keine Phase, Evidenz, "
                     "Quelle, Zahl oder Gate-Freigabe erfinden. Bei fehlender Grundlage die "
                     "vorgesehenen Status-/Datenlückenfelder korrekt ausweisen."
                 )
@@ -22516,6 +22769,107 @@ def _trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text):
     return text
 
 
+def _trading_radar_vorbericht_delta_nicht_verifizierbar(report_text):
+    """Remove unverified predecessor claims while retaining the current evidence."""
+    text = str(report_text or "")
+    headings = _trading_radar_public_section_matches(text)
+    if len(headings) != 5:
+        legacy_headings = re.findall(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?[1-8][.)][ \t]*"
+            r"(?:Trading-Radar|Thesen-Update|Ereignisradar|Assetklassenvergleich|"
+            r"Technische Kandidaten|Portfolio[ \t]*&[ \t]*Risiko|"
+            r"MSCI-Vergleich|Daten-/Prüfanhang)\b",
+            text,
+        )
+        if len(legacy_headings) == 8:
+            return text, []
+        return text, ["fünf öffentliche Hauptabschnitte fehlen."]
+    body_start, body_end = headings[0].end(), headings[1].start()
+    body = text[body_start:body_end]
+    start_markers = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_START[ \t]*-->[ \t]*$",
+        body,
+    ))
+    end_markers = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
+        body,
+    ))
+    if len(start_markers) == 1 and len(end_markers) == 1:
+        start, end = start_markers[0].start(), end_markers[0].end()
+        heading = re.search(
+            r"(?im)^[ \t]*(?:\*\*|__|\*)?Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__|\*)?\s*:[ \t]*$",
+            body[start:end],
+        )
+        if heading:
+            heading_line = heading.group(0).strip()
+            replacement = (
+                "<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->\n"
+                + heading_line
+                + "\nVorberichtvergleich: NICHT VERIFIZIERBAR"
+                + "\nKeine verifizierbaren Delta-Aussagen."
+                + "\n<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->"
+            )
+            updated_body = body[:start] + replacement + body[end:]
+            return text[:body_start] + updated_body + text[body_end:], []
+    return text, ["historischer Delta-Block konnte nicht eindeutig abgegrenzt werden."]
+
+
+def _trading_radar_historische_delta_grenzen_markieren(report_text):
+    """Mark predecessor deltas so same-run snapshot repairs cannot rewrite history."""
+    text = str(report_text or "")
+    headings = _trading_radar_public_section_matches(text)
+    if len(headings) != 5:
+        return text, ["fünf öffentliche Hauptabschnitte fehlen."]
+    body_start, body_end = headings[0].end(), headings[1].start()
+    body = text[body_start:body_end]
+    start_markers = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_START[ \t]*-->[ \t]*$",
+        body,
+    ))
+    end_markers = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
+        body,
+    ))
+    if len(start_markers) == 1 and len(end_markers) == 1:
+        if start_markers[0].end() < end_markers[0].start():
+            return text, []
+    if start_markers or end_markers:
+        return text, ["Marker sind unvollständig oder mehrfach vorhanden."]
+    heading = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?Wichtigste Veränderungen seit dem letzten Bericht"
+        r"(?:\*\*|__|\*)?\s*:[ \t]*$",
+        body,
+    )
+    if not heading:
+        return text, ["Delta-Überschrift fehlt."]
+    boundary = re.search(
+        r"(?im)^[ \t]*(?:\*\*|__|\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
+        r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
+        r"Nächste beobachtbare|Marktregime(?:-Datenstichtag)?|"
+        r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+        r"Dollar/Liquidität/Volatilität)(?:\*\*|__|\*)?\s*:",
+        body[heading.end():],
+    )
+    if not boundary:
+        boundary = re.search(
+            r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START",
+            body[heading.end():],
+        )
+    if not boundary:
+        return text, ["Beginn der aktuellen Evidenz ist nicht eindeutig."]
+    absolute_start = body_start + heading.start()
+    absolute_end = body_start + heading.end() + boundary.start()
+    marked = (
+        text[:absolute_start]
+        + "<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->\n"
+        + text[absolute_start:absolute_end].rstrip()
+        + "\n<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->\n"
+        + text[absolute_end:]
+    )
+    return marked, []
+
+
 def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     """Bind current VIX/DXY/US10Y prose to the exact same-run live snapshot.
 
@@ -22621,28 +22975,45 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         )),
     }
     body_without_snapshot = body[:snapshot_match.start()] + body[snapshot_match.end():]
-    history_start = re.search(
-        r"(?im)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
-        r"(?:\*\*|__)?\s*:",
+    marker_start = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_START[ \t]*-->[ \t]*$",
         body_without_snapshot,
-    )
-    if history_start:
-        tail = body_without_snapshot[history_start.end():]
-        boundary = re.search(
-            r"(?im)^[ \t]*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", tail
-        )
+    ))
+    marker_end = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
+        body_without_snapshot,
+    ))
+    if len(marker_start) == 1 and len(marker_end) == 1 and marker_start[0].end() < marker_end[0].start():
+        before = body_without_snapshot[:marker_start[0].start()]
+        protected = body_without_snapshot[marker_start[0].start():marker_end[0].end()]
+        after = body_without_snapshot[marker_end[0].end():]
     else:
-        boundary = None
-    if not history_start or not boundary:
-        return text, [
-            "Finale Live-Markt-Synchronisierung: Grenzen des historischen Delta-Blocks "
-            "und der aktuellen Belege sind nicht eindeutig; keine Umschreibung erfolgt."
-        ]
-    split_at = history_start.end() + boundary.start()
-    before = body_without_snapshot[:history_start.start()]
-    protected = body_without_snapshot[history_start.start():split_at]
-    after = body_without_snapshot[split_at:]
-
+        history_start = re.search(
+            r"(?im)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__)?\s*:",
+            body_without_snapshot,
+        )
+        if history_start:
+            tail = body_without_snapshot[history_start.end():]
+            boundary = re.search(
+                r"(?im)^[ \t]*(?:\*\*|__)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
+                r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
+                r"Nächste beobachtbare|Marktregime(?:-Datenstichtag)?|"
+                r"Indizes/Marktbreite|Indizes und Marktbreite|Zinsen/Renditen|"
+                r"Dollar/Liquidität/Volatilität)(?:\*\*|__)?\s*:",
+                tail,
+            )
+        else:
+            boundary = None
+        if not history_start or not boundary:
+            return text, [
+                "Finale Live-Markt-Synchronisierung: Grenzen des historischen Delta-Blocks "
+                "und der aktuellen Belege sind nicht eindeutig; keine Umschreibung erfolgt."
+            ]
+        split_at = history_start.end() + boundary.start()
+        before = body_without_snapshot[:history_start.start()]
+        protected = body_without_snapshot[history_start.start():split_at]
+        after = body_without_snapshot[split_at:]
     def is_explicit_predecessor_value(fragment, match):
         """Protect only values inside the explicit Vorher/Nachher clauses."""
         line_start = fragment.rfind("\n", 0, match.start()) + 1
@@ -29223,6 +29594,11 @@ def speichere_ergebnis(text, eingabedateien=None):
                         "Markt-Snapshot-Erhalt nach öffentlichem Renderer: " + item
                         for item in snapshot_restore_findings
                     )
+                text, historical_delta_findings = _trading_radar_historische_delta_grenzen_markieren(text)
+                validation_errors.extend(
+                    "Historische Delta-Abgrenzung: " + finding
+                    for finding in historical_delta_findings
+                )
                 text, final_dxy_findings = _trading_radar_five_part_live_market_summary_synchronisieren(text)
                 validation_errors.extend(
                     "Finale Live-Markt-Synchronisierung: " + item
@@ -29357,24 +29733,74 @@ def speichere_ergebnis(text, eingabedateien=None):
             _lese_validen_trading_radar_vorbericht(vorbericht_pfad)
             if vorbericht_pfad and os.path.isfile(vorbericht_pfad) else None
         )
-        delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
-        audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
-        text, post_render_status_findings = _trading_radar_post_render_vorbericht_status_pruefen(
-            text, audit_status
-        )
-        if post_render_status_findings:
-            validation_errors.extend(post_render_status_findings)
-            with open(radar_output, "w", encoding="utf-8") as report_handle:
-                report_handle.write(text.rstrip() + "\n")
-            print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
-        elif audit_status == "VERIFIZIERT":
-            print(
-                "TRADING_RADAR_VORBERICHTSVERGLEICH=VERIFIZIERT | "
-                f"neu={len(delta_audit['neu'])} | geaendert={len(delta_audit['geaendert'])} | "
-                f"unveraendert={len(delta_audit['unveraendert'])} | entfallen={len(delta_audit['entfallen'])}"
+        # The public renderer can alter section boundaries and delta content.
+        # Run this audit only on the canonical public five-section report. Legacy
+        # eight-section fixtures/fallbacks retain their own contract and must not
+        # be downgraded by a public-format audit that cannot apply to them.
+        public_sections_after_render = _trading_radar_public_section_matches(text)
+        historical_delta_findings = []
+        post_render_delta_findings = []
+        post_render_status_findings = []
+        if len(public_sections_after_render) == 5:
+            if vorbericht_text is not None:
+                text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+                    text, vorbericht_text
+                )
+            text, historical_delta_findings = _trading_radar_historische_delta_grenzen_markieren(text)
+            if historical_delta_findings:
+                validation_errors.extend(
+                    "Historische Delta-Abgrenzung: " + finding
+                    for finding in historical_delta_findings
+                )
+            else:
+                # A pre-render boundary check can be stale if the public renderer
+                # restores the canonical heading. The final post-render check wins.
+                validation_errors = [
+                    error for error in validation_errors
+                    if not error.startswith("Historische Delta-Abgrenzung: ")
+                ]
+            post_render_delta_findings = _pruefe_trading_radar_vorberichtsausgabe(
+                text, vorbericht_text
             )
-        else:
-            print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
+            validation_errors.extend(
+                "Post-Render Vorbericht-Gate: " + finding
+                for finding in post_render_delta_findings
+            )
+            if post_render_delta_findings:
+                text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(text)
+                validation_errors.extend(
+                    "Vorbericht-Fail-Closed: " + finding
+                    for finding in delta_clear_findings
+                )
+            delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
+            audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
+            if post_render_delta_findings:
+                audit_status = "NICHT_VERIFIZIERBAR"
+            text, post_render_status_findings = _trading_radar_post_render_vorbericht_status_pruefen(
+                text, audit_status
+            )
+            if post_render_status_findings:
+                validation_errors.extend(post_render_status_findings)
+                print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
+            elif audit_status == "VERIFIZIERT":
+                print(
+                    "TRADING_RADAR_VORBERICHTSVERGLEICH=VERIFIZIERT | "
+                    f"neu={len(delta_audit['neu'])} | geaendert={len(delta_audit['geaendert'])} | "
+                    f"unveraendert={len(delta_audit['unveraendert'])} | entfallen={len(delta_audit['entfallen'])}"
+                )
+            else:
+                print("TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR")
+        # Findings discovered after the first finality marker was written must
+        # also downgrade that marker. Persist the exact post-render bytes even
+        # when the displayed predecessor status already matched.
+        if validation_errors:
+            text = re.sub(
+                r"(?m)^TRADING_RADAR_FACHLICH_FINAL=FINAL\s*$",
+                "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
+                text,
+            )
+        with open(radar_output, "w", encoding="utf-8") as report_handle:
+            report_handle.write(text.rstrip() + "\n")
         status_matches = re.findall(
             r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$", text
         )

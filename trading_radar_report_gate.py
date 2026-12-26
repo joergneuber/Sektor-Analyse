@@ -4165,17 +4165,50 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
     )
     expected_dxy_date = expected_dxy_date_match.group(1) if expected_dxy_date_match else None
 
-    # Isolate the historical predecessor comparison. Its Vorher values are
-    # expected to differ from today's snapshot and must never be compared.
-    delta_match = re.search(
-        r"(?ims)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
-        r"(?:\*\*|__)?\s*:\s*(?P<block>.*?)(?=^\s*(?:\*\*|__)?Stärkste Belege"
-        r"(?:\*\*|__)?\s*:)", executive,
-    )
+    # Isolate the historical predecessor comparison. Prefer explicit paired
+    # markers written by the final renderer; legacy reports use a conservative
+    # heading boundary. This prevents a dated predecessor value from being
+    # mistaken for a current snapshot observation.
+    delta_block = None
     current_executive = executive
-    if delta_match:
-        current_executive = executive[:delta_match.start()] + executive[delta_match.end():]
-        for line in delta_match.group("block").splitlines():
+    history_starts = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_START[ \t]*-->[ \t]*$",
+        executive,
+    ))
+    history_ends = list(re.finditer(
+        r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
+        executive,
+    ))
+    if history_starts or history_ends:
+        if (
+            len(history_starts) != 1
+            or len(history_ends) != 1
+            or history_starts[0].end() >= history_ends[0].start()
+        ):
+            errors.append(
+                "Live-Markt-Konsistenz: historische Delta-Marker sind unvollständig oder mehrdeutig."
+            )
+        else:
+            delta_block = executive[history_starts[0].end():history_ends[0].start()]
+            current_executive = (
+                executive[:history_starts[0].start()]
+                + executive[history_ends[0].end():]
+            )
+    else:
+        delta_match = re.search(
+            r"(?ims)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__)?\s*:\s*(?P<block>.*?)(?=^[ \t]*(?:\*\*|__)?"
+            r"(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top(?:-Profiteur-Kandidaten)?|"
+            r"Belegte Verlierer(?:-Kandidaten)?|Nächste beobachtbare|"
+            r"Marktregime(?:-Datenstichtag)?|Indizes/Marktbreite|Indizes und Marktbreite|"
+            r"Zinsen/Renditen|Dollar/Liquidität/Volatilität)(?:\*\*|__)?\s*:)",
+            executive,
+        )
+        if delta_match:
+            delta_block = delta_match.group("block")
+            current_executive = executive[:delta_match.start()] + executive[delta_match.end():]
+    if delta_block is not None:
+        for line in delta_block.splitlines():
             if not re.search(r"(?i)\^GSPC|S&P\s*500|\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line):
                 continue
             is_sp = bool(re.search(r"(?i)\^GSPC|S&P\s*500", line))
@@ -4192,6 +4225,20 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             ):
                 # A dated predecessor observation remains historical. It is
                 # not rewritten or compared with a later live snapshot.
+                continue
+            sp_snapshot_date_match = re.search(
+                r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
+                sp_snapshot_line,
+            )
+            if (
+                is_sp
+                and sp_conflict_gap
+                and sp_snapshot_date_match
+                and delta_date_match
+                and delta_date_match.group(1) < sp_snapshot_date_match.group(1)
+            ):
+                # A dated S&P observation predating an explicit same-run source
+                # conflict is historical evidence, not a current close/return.
                 continue
             after_matches = list(re.finditer(
                 r"(?i)Nachher\s*:\s*[\"„]?\s*([+-]?[0-9]+(?:[.,][0-9]+)?)", line
