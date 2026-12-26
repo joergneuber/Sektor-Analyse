@@ -67,7 +67,25 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
             for symbol in requested:
                 frame = registry.get_frame(f"trading_radar:alpaca_adjusted:{symbol}:ALL:IEX")
                 if frame is not None and not frame.empty:
+                    record_meta = (frame.attrs.get("registry_record", {}) or {}).get("metadata", {}) or {}
+                    if record_meta.get("run_id") != os.environ.get("GITHUB_RUN_ID"):
+                        raise RuntimeError(
+                            f"Alpaca-Registry-Datensatz {symbol} gehört nicht zu diesem Workflow-Run."
+                        )
+                    frame.attrs.update({
+                        "source_provider": "Alpaca",
+                        "source_retrieved_at_utc": record_meta.get("source_retrieved_at_utc"),
+                        "source_observation_timestamp": record_meta.get("source_observation_timestamp"),
+                        "adjustment": record_meta.get("adjustment", "ALL"),
+                        "feed": record_meta.get("feed", "IEX"),
+                        "request_start_utc": record_meta.get("request_start_utc"),
+                        "request_end_utc": record_meta.get("request_end_utc"),
+                    })
                     registered[symbol] = frame
+    except RuntimeError as exc:
+        if "gehört nicht zu diesem Workflow-Run" in str(exc):
+            raise
+        print(f"WARNUNG-DATA-REGISTRY: Alpaca-Panel-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     except Exception as exc:
         print(f"WARNUNG-DATA-REGISTRY: Alpaca-Panel-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
     if len(registered) == len(requested):
@@ -102,6 +120,9 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
         bars = getattr(response, "df", None)
         if not isinstance(bars, pd.DataFrame) or bars.empty:
             return {}, [(symbol, "ALPACA_PANEL_EMPTY") for symbol in requested]
+        retrieved_at_utc = datetime.now(timezone.utc).isoformat()
+        request_start_utc = start.isoformat()
+        request_end_utc = end.isoformat()
     except Exception as exc:
         return {}, [(symbol, f"ALPACA_PANEL_REQUEST_FAILED:{type(exc).__name__}") for symbol in requested]
 
@@ -126,13 +147,27 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
                 rejected.append((symbol, "ALPACA_ADJUSTED_CLOSE_MISSING"))
                 continue
             accepted[symbol] = pd.DataFrame({"Adj Close": adjusted}, index=adjusted.index)
+            accepted[symbol].attrs.update({
+                "source_provider": "Alpaca",
+                "source_retrieved_at_utc": retrieved_at_utc,
+                "source_observation_timestamp": pd.Timestamp(adjusted.index.max()).isoformat(),
+                "adjustment": "ALL",
+                "feed": "IEX",
+                "request_start_utc": request_start_utc,
+                "request_end_utc": request_end_utc,
+            })
             if registry is not None:
                 stored = registry.record_frame(
                     f"trading_radar:alpaca_adjusted:{symbol}:ALL:IEX",
                     accepted[symbol], source="Alpaca Adjustment.ALL IEX",
                     series_id=symbol, status="REAL",
                     unit="USD/share",
-                    metadata={"adjustment": "ALL", "feed": "IEX",
+                    metadata={"run_id": os.environ.get("GITHUB_RUN_ID"),
+                              "adjustment": "ALL", "feed": "IEX",
+                              "source_retrieved_at_utc": retrieved_at_utc,
+                              "source_observation_timestamp": pd.Timestamp(adjusted.index.max()).isoformat(),
+                              "request_start_utc": request_start_utc,
+                              "request_end_utc": request_end_utc,
                               "request_symbols": requested},
                 )
                 if stored.get("status") == "CONFLICT":
@@ -152,6 +187,7 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
     substitute for the ETF panel.
     """
     def fetcher(symbols):
+        import os
         import pandas as pd
         import market_cache
 
@@ -165,6 +201,14 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
                 prior = registry.get_frame(registry_key)
                 if prior is not None:
                     record_meta = (prior.attrs.get("registry_record", {}) or {}).get("metadata", {}) or {}
+                    if record_meta.get("run_id") != os.environ.get("GITHUB_RUN_ID"):
+                        raise RuntimeError(
+                            "Shared-Market-Registry-Datensatz gehört nicht zu diesem Workflow-Run."
+                        )
+                    if record_meta.get("columns_multiindex"):
+                        prior.columns = pd.MultiIndex.from_tuples(
+                            [tuple(column) for column in record_meta.get("columns", [])]
+                        )
                     prior.attrs["trading_radar_market_source"] = "canonical_registry"
                     prior.attrs["trading_radar_market_symbols_requested"] = record_meta.get("requested_symbols", requested)
                     prior.attrs["trading_radar_market_symbols_accepted"] = record_meta.get("accepted_symbols", [])
@@ -173,7 +217,13 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
                     prior.attrs["trading_radar_adjusted_panel_adjustment"] = "ALL"
                     prior.attrs["trading_radar_adjusted_panel_feed"] = "IEX"
                     prior.attrs["trading_radar_adjusted_panel_symbols"] = list(ALPACA_ADJUSTED_PANEL_SYMBOLS)
+                    prior.attrs["trading_radar_source_metadata_by_symbol"] = record_meta.get("source_metadata_by_symbol", {})
+                    prior.attrs["trading_radar_feed_retrieved_at_utc"] = record_meta.get("feed_retrieved_at_utc", {})
                     return prior
+        except RuntimeError as exc:
+            if "gehört nicht zu diesem Workflow-Run" in str(exc):
+                raise
+            print(f"WARNUNG-DATA-REGISTRY: Shared-Snapshot-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
         except Exception as exc:
             print(f"WARNUNG-DATA-REGISTRY: Shared-Snapshot-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
         panel_symbols = [symbol for symbol in ALPACA_ADJUSTED_PANEL_SYMBOLS if symbol in requested]
@@ -233,6 +283,71 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
         result.attrs["trading_radar_adjusted_panel_adjustment"] = "ALL"
         result.attrs["trading_radar_adjusted_panel_feed"] = "IEX"
         result.attrs["trading_radar_adjusted_panel_symbols"] = panel_symbols
+        source_metadata_by_symbol = {}
+        feed_retrieved_at_utc = {}
+        for symbol, frame in accepted.items():
+            provider = "Alpaca" if symbol in panel_symbols else "Yahoo Finance"
+            attrs = dict(getattr(frame, "attrs", {}) or {})
+            observation_timestamp = attrs.get("source_observation_timestamp")
+            if not observation_timestamp and not frame.empty:
+                try:
+                    observation_timestamp = pd.Timestamp(frame.index.max()).isoformat()
+                except Exception:
+                    observation_timestamp = None
+            retrieved_at = attrs.get("source_retrieved_at_utc")
+            if not retrieved_at and provider == "Yahoo Finance":
+                retrieved_at = attrs.get("market_cache_saved_at")
+            if isinstance(retrieved_at, (int, float)):
+                try:
+                    retrieved_at = pd.Timestamp(retrieved_at, unit="s", tz="UTC").isoformat()
+                except (TypeError, ValueError, OverflowError):
+                    retrieved_at = None
+            elif retrieved_at is not None:
+                try:
+                    parsed_retrieved_at = pd.Timestamp(retrieved_at)
+                    if parsed_retrieved_at.tzinfo is None:
+                        parsed_retrieved_at = parsed_retrieved_at.tz_localize("UTC")
+                    retrieved_at = parsed_retrieved_at.tz_convert("UTC").isoformat()
+                except (TypeError, ValueError, OverflowError):
+                    retrieved_at = str(retrieved_at)
+            source_metadata_by_symbol[symbol] = {
+                "provider": provider,
+                "observation_timestamp": observation_timestamp,
+                "retrieved_at_utc": retrieved_at,
+                "cache_key": attrs.get("market_cache_key"),
+                "cache_source": attrs.get("market_cache_source"),
+                "adjustment": attrs.get("adjustment", "ALL" if provider == "Alpaca" else None),
+                "feed": attrs.get("feed", "IEX" if provider == "Alpaca" else None),
+                "request_start_utc": attrs.get("request_start_utc"),
+                "request_end_utc": attrs.get("request_end_utc"),
+            }
+            if retrieved_at:
+                feed_retrieved_at_utc.setdefault(provider, []).append(retrieved_at)
+        feed_retrieved_at_utc = {
+            provider: sorted(set(values))
+            for provider, values in feed_retrieved_at_utc.items()
+        }
+        result.attrs["trading_radar_source_metadata_by_symbol"] = source_metadata_by_symbol
+        result.attrs["trading_radar_feed_retrieved_at_utc"] = feed_retrieved_at_utc
+        if registry is not None:
+            stored = registry.record_frame(
+                registry_key, result, source="Yahoo Finance + Alpaca Adjustment.ALL",
+                series_id="TRADING_RADAR_SHARED_MARKET_PANEL", status="REAL",
+                metadata={
+                    "run_id": os.environ.get("GITHUB_RUN_ID"),
+                    "requested_symbols": requested,
+                    "accepted_symbols": sorted(accepted),
+                    "rejected_symbols": rejected,
+                    "source_metadata_by_symbol": source_metadata_by_symbol,
+                    "feed_retrieved_at_utc": feed_retrieved_at_utc,
+                    "columns_multiindex": isinstance(result.columns, pd.MultiIndex),
+                    "columns": [list(column) if isinstance(column, tuple) else str(column) for column in result.columns],
+                    "adjustment": "ALL",
+                    "feed": "IEX",
+                },
+            )
+            if stored.get("status") == "CONFLICT":
+                raise RuntimeError(f"Frozen shared market panel registry conflict: {stored}")
         return result
     return fetcher
 

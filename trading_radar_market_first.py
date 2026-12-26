@@ -1500,6 +1500,7 @@ def append_live_market_snapshot(
     import pandas as pd
     import hashlib
     import json
+    import os
     # Capture one immutable clock for every symbol, cutoff decision and report stamp.
     snapshot_clock = pd.Timestamp.now(tz="UTC") if as_of_time is None else pd.Timestamp(as_of_time)
     if snapshot_clock.tzinfo is None:
@@ -1590,6 +1591,14 @@ def append_live_market_snapshot(
         "adjusted_panel_symbols": (getattr(data, "attrs", {}) or {}).get(
             "trading_radar_adjusted_panel_symbols", []
         ),
+        "source_metadata_by_symbol": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_source_metadata_by_symbol", {}
+        ),
+        "feed_retrieved_at_utc": (getattr(data, "attrs", {}) or {}).get(
+            "trading_radar_feed_retrieved_at_utc", {}
+        ),
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "as_of_date": session_cutoff.isoformat(),
         "xnys_session": session_cutoff.isoformat(),
         "risk_session": risk_session_cutoff.isoformat(),
         "data": data.sort_index().sort_index(axis=1).to_json(
@@ -1612,7 +1621,11 @@ def append_live_market_snapshot(
                 observation_date=session_cutoff.isoformat(), status="REAL",
                 raw_payload={"dataframe_json": snapshot_payload["data"]},
                 metadata={"snapshot_sha256": snapshot_sha256,
+                          "run_id": os.environ.get("GITHUB_RUN_ID"),
+                          "as_of_date": session_cutoff.isoformat(),
                           "assembled_at_utc": snapshot_clock.isoformat(),
+                          "source_metadata_by_symbol": snapshot_payload["source_metadata_by_symbol"],
+                          "feed_retrieved_at_utc": snapshot_payload["feed_retrieved_at_utc"],
                           "xnys_session": session_cutoff.isoformat(),
                           "risk_session": risk_session_cutoff.isoformat()},
             )
@@ -2900,7 +2913,9 @@ def append_live_market_snapshot(
                 source="Trading Radar deterministic derivation",
                 series_id="TRADING_RADAR_RS_MATRIX_AND_BREADTH",
                 observation_date=session_cutoff.isoformat(), status="CALCULATED",
-                metadata={"input_snapshot_sha256": snapshot_sha256,
+                metadata={"run_id": os.environ.get("GITHUB_RUN_ID"),
+                          "as_of_date": session_cutoff.isoformat(),
+                          "input_snapshot_sha256": snapshot_sha256,
                           "calculation_function": "append_live_market_snapshot"},
             )
             if stored.get("status") == "CONFLICT":

@@ -1321,6 +1321,13 @@ _gemini_last_503_request_info = {}
 # Exakte Eingabedateien desselben Gemini-Laufs; werden auch fuer deterministische
 # Nachbearbeitung (u.a. Abschnitt 2.4) weitergereicht, statt Quellen neu zu suchen.
 _GEMINI_EINGABEDATEIEN_AUSWERTUNG = None
+# One immutable Market-First package per production run. The same memoized
+# fetcher and cutoff are reused by every Gemini retry and final report render.
+_TRADING_RADAR_FROZEN_MARKET_FETCHER = None
+_TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = None
+_TRADING_RADAR_MARKET_PACKAGE_PATH = None
+_TRADING_RADAR_MARKET_EVIDENCE_PATH = None
+_TRADING_RADAR_MARKET_PACKAGE_SHA256 = None
 
 # Dateimuster fuer die Eingabedateien (glob-Muster, nimmt jeweils den
 # alphabetisch letzten Treffer -> passt zu "Setups(2026-07-19).csv" etc.)
@@ -8941,9 +8948,13 @@ def _gemini_radar_abschnitte_zusammenfuehren(original, ergaenzung, required, feh
         ):
             merged[heading] = retry_sections[heading]
     remaining = [heading for heading in required if heading not in merged]
-    if remaining:
-        return None, remaining
-    return "\n\n".join(merged[heading] for heading in required), []
+    # Preserve every valid original/retried section even when another section is
+    # still missing. A partial response remains non-final (remaining is non-empty),
+    # but successful independent repairs must not be discarded.
+    partial_report = "\n\n".join(
+        merged[heading] for heading in required if heading in merged
+    )
+    return (partial_report or None), remaining
 
 
 def _gemini_radar_macro_block_extract(text):
@@ -9037,7 +9048,12 @@ def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     if errors:
         return report_text, errors
     sections["1. Trading-Radar"] = repaired_executive.strip()
-    repaired_report = "\n\n".join(sections[heading] for heading in required)
+    # A macro repair is independent of unrelated missing report sections.
+    # Preserve the validated partial report; the caller still fails closed while
+    # any required section remains absent.
+    repaired_report = "\n\n".join(
+        sections[heading] for heading in required if heading in sections
+    )
     return repaired_report, []
 
 
@@ -9048,15 +9064,245 @@ def _gemini_radar_completeness_retry_merge(
     merged_report, remaining_sections = _gemini_radar_abschnitte_zusammenfuehren(
         report_text, retry_text, required, missing
     )
-    if remaining_sections:
-        return merged_report, remaining_sections, list(macro_errors or [])
-
     remaining_macro_errors = []
     if macro_errors:
-        merged_report, remaining_macro_errors = _gemini_radar_macro_block_repair(
-            merged_report, retry_text, required
+        # Validate/repair MAKROPHASE even if another report section is still
+        # absent. The old early return coupled two independent requirements and
+        # discarded a valid macro block whenever (for example) section 2 was
+        # missing. The report remains non-final while remaining_sections exists.
+        macro_base = merged_report or report_text
+        macro_base, remaining_macro_errors = _gemini_radar_macro_block_repair(
+            macro_base, retry_text, required
         )
+        if macro_base:
+            merged_report = macro_base
     return merged_report, remaining_sections, remaining_macro_errors
+
+
+def _gemini_radar_targeted_retry_source_context(eingabedateien, purpose):
+    """Build a bounded, source-hashed context for one missing report component."""
+    from pathlib import Path
+    import hashlib
+
+    priorities = {
+        "2. Thesen-Update": (
+            "Trading-Radar Market-First Datenpaket", ".trading_radar_thesen", "Briefing(", "Makro_Briefing",
+            "Trade_Story_Universum", "Trade_Story_Aktienuniversum",
+            "Struktur_Trend_Briefing", "Trendwende_Briefing",
+            "Setups(", "Edelmetalle_Briefing", "Short_Briefing",
+        ),
+        "8. Daten-/Prüfanhang": (
+            "Trading-Radar Market-First Datenpaket", "Makro_Briefing", "Briefing(", "Offene Positionen+Check",
+            "Setups(", "Trade_Story_Universum", "Trendwende_Briefing",
+        ),
+        "1. Trading-Radar": ("Trading-Radar Market-First Datenpaket", "Makro_Briefing", "Briefing(", "FOMC", "FRED"),
+        "3. Ereignisradar": (
+            "Trading-Radar Market-First Datenpaket", "Makro_Briefing", "ForexFactory", "FOMC", "GDELT",
+            "Kalender", "Ereignis", "Briefing(",
+        ),
+        "4. Assetklassenvergleich": (
+            "Trading-Radar Market-First Datenpaket", "Briefing(", "Makro_Briefing", "Trade_Story_Universum",
+            "Gold", "Silber", "Bitcoin", "Edelmetalle_Briefing",
+        ),
+        "5. Technische Kandidaten": (
+            "Trading-Radar Market-First Datenpaket", "Setups(", "Trendwende", "Edelmetalle", "Short_Briefing",
+            "Langfrist", "Hebeltrader", "Scanner",
+        ),
+        "6. Portfolio & Risiko": (
+            "Trading-Radar Market-First Datenpaket", "Offene Positionen+Check", "Offene_Positionen", "Portfolio",
+            "Position", "Performance",
+        ),
+        "7. MSCI-Vergleich": (
+            "Trading-Radar Market-First Datenpaket", "Benchmark_Live", "Performance", "Offene Positionen+Check",
+            "Offene_Positionen", "MSCI",
+        ),
+        "MAKROPHASE": ("Trading-Radar Market-First Datenpaket", "Makro_Briefing", "FOMC", "macro"),
+    }
+    selected = []
+    items = sorted((eingabedateien or {}).items(), key=lambda item: str(item[0]))
+    used_paths = set()
+    for marker in priorities.get(purpose, ()):
+        for name, path in items:
+            if marker.casefold() not in str(name).casefold():
+                continue
+            if not path or not os.path.isfile(path):
+                continue
+            resolved = str(Path(path).resolve())
+            if resolved in used_paths:
+                continue
+            used_paths.add(resolved)
+            try:
+                raw = Path(path).read_bytes()
+                is_market_package = "market-first datenpaket" in str(name).casefold()
+                content = raw[:1_000_000 if is_market_package else 36_000].decode(
+                    "utf-8-sig", errors="replace"
+                )
+            except Exception as exc:
+                selected.append(
+                    f"QUELLE {name}: NICHT LESBAR ({type(exc).__name__}: {exc})"
+                )
+                continue
+            selected.append(
+                f"QUELLE {name} | DATEI={Path(path).name} | "
+                f"SIZE={len(raw)} | SHA256={hashlib.sha256(raw).hexdigest()}\n"
+                + content[:42000 if is_market_package else 9000]
+            )
+            if sum(len(item) for item in selected) >= 42000:
+                break
+        if sum(len(item) for item in selected) >= 42000:
+            break
+
+    if purpose == "8. Daten-/Prüfanhang":
+        inventory = []
+        for name, path in items:
+            if not path or not os.path.isfile(path):
+                inventory.append(f"{name}: NICHT VERFÜGBAR")
+                continue
+            try:
+                source = Path(path)
+                stat = source.stat()
+                inventory.append(
+                    f"{name}: {source.name} | bytes={stat.st_size}"
+                )
+            except OSError:
+                inventory.append(f"{name}: DATEI NICHT PRÜFBAR")
+        selected.append("QUELLENINVENTAR:\n" + "\n".join(inventory))
+    return "\n\n".join(selected)[:52000]
+
+
+def _gemini_radar_targeted_retry_prompt(
+    heading, report_text, eingabedateien, required,
+):
+    """Ask for exactly one missing section using a compact, relevant source set."""
+    sections = _gemini_radar_abschnitte(report_text, required)
+    keep = {
+        "2. Thesen-Update": (
+            "1. Trading-Radar", "3. Ereignisradar", "4. Assetklassenvergleich",
+            "5. Technische Kandidaten", "6. Portfolio & Risiko",
+            "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
+        ),
+        "8. Daten-/Prüfanhang": tuple(required[:-1]),
+    }.get(heading, tuple(required))
+    report_context = "\n\n".join(
+        sections[item] for item in keep if item in sections
+    )[:30000]
+    source_context = _gemini_radar_targeted_retry_source_context(
+        eingabedateien, heading
+    )
+    frozen_market_retry_rule = (
+        "\n\nMARKET-FIRST-RETRY-VERTRAG: Verwende ausschließlich das bereits vor Gemini "
+        "erfasste und eingefrorene Market-First-Datenpaket einschließlich run_id, "
+        "as_of_date, Quell-Timestamps, Feed-Metadaten und Hash. Kein neuer Pull, keine "
+        "Live-Ergänzung und kein Austausch einzelner Feed-Daten. Dieser Retry muss "
+        "denselben Datenstand verwenden wie der erste Request. Fehlende/stale Werte "
+        "bleiben explizit NICHT VERFÜGBAR; keine Imputation."
+    )
+
+    if heading == "2. Thesen-Update":
+        register_context = _trading_radar_thesenregister_prompt_context()
+        return (
+            frozen_market_retry_rule
+            + "\n\nErzeuge ausschließlich den fehlenden vollständigen Abschnitt "
+            + "'2. Thesen-Update'. Keine anderen nummerierten Abschnitte und "
+            "keinen JSON-Codeblock ausgeben; der strukturierte JSON-Block wird "
+            "anschließend separat validiert und erzeugt.\n"
+            "Führe jede aktive These des verifizierten Registers unter identischer "
+            "thesis_id und Version fort. Bewerte sie anhand der aktuellen "
+            "Berichtsfakten und der bereitgestellten Originalquellen. Verwende "
+            "BESTÄTIGT, ABGESCHWÄCHT, WARTET AUF EREIGNIS, INVALIDIERT, ERSETZT "
+            "oder NEU nur bei belegbarer Grundlage. Für jede These ausdrücklich "
+            "Gegenbelege, Alternative, Bestätigungstrigger und Invalidierungstrigger "
+            "nennen. Wenn keine neue oder aktualisierte These vorliegt, nur dann "
+            "exakt schreiben: 'Keine neue oder aktualisierte These; Thesenregister "
+            "geprüft, keine Änderung.' Keine IDs, Zahlen, Quellen oder Datenstände "
+            "erfinden. Jede im Abschnitt genannte thesis_id muss aus dem Register "
+            "stammen oder als neue ID deterministisch aus einem tatsächlich neuen "
+            "Thema und Datenstichtag gebildet werden.\n\n"
+            "VERIFIZIERTER REGISTERKONTEXT:\n" + register_context
+            + "\n\nVORHANDENE BERICHTSFAKTEN:\n" + report_context
+            + "\n\nRELEVANTE ORIGINALQUELLEN:\n" + source_context
+        )
+
+    if heading == "8. Daten-/Prüfanhang":
+        return (
+            frozen_market_retry_rule
+            + "\n\nErzeuge ausschließlich den fehlenden vollständigen Abschnitt "
+            + "'8. Daten-/Prüfanhang'. Keine anderen nummerierten Abschnitte "
+            "ausgeben. Dokumentiere Datenquellen, Datenstände/Cutoffs, Aktualität, "
+            "Vollständigkeit, Widersprüche, fehlende Werte und die konkrete "
+            "Auswirkung jeder Datenlücke auf die Analyse. Quelle/Datum/Status nur "
+            "aus den gelieferten Fakten übernehmen. Fehlende Werte ausdrücklich "
+            "als NICHT VERFÜGBAR kennzeichnen. Keine Vollständigkeit behaupten, "
+            "wenn sie nicht durch die Quellen belegt ist. Keine Schätzung, "
+            "Interpolation, Forward-Fills oder Ersatzwerte.\n\n"
+            "VORHANDENE BERICHTSFAKTEN:\n" + report_context
+            + "\n\nQUELLENINVENTAR UND RELEVANTE QUELLEN:\n" + source_context
+        )
+
+    if heading == "1. Trading-Radar":
+        return (
+            frozen_market_retry_rule
+            + "\n\nErzeuge ausschließlich den fehlenden Abschnitt '1. Trading-Radar' "
+            + "einschließlich des vollständigen kanonischen MAKROPHASE-Blocks. "
+            "Nutze ausschließlich den Fünf-Phasen-Reportvertrag und die "
+            "bereitgestellten Makrodaten. Keine Zahlen, Quellen oder Gate-Status "
+            "erfinden.\n\nFÜNF-PHASEN-REPORTVERTRAG:\n"
+            + FIVE_PHASE_REPORT_CONTRACT
+            + "\n\nRELEVANTE ORIGINALQUELLEN:\n" + source_context
+        )
+
+    return (
+        frozen_market_retry_rule
+        + f"\n\nErzeuge ausschließlich den fehlenden vollständigen Abschnitt '{heading}'. "
+        + "Keine anderen nummerierten Abschnitte ausgeben. Nutze ausschließlich "
+        "die bereitgestellten Fakten und Originalquellen. Fehlende Daten als "
+        "NICHT VERFÜGBAR kennzeichnen; nichts schätzen oder erfinden.\n\n"
+        "VORHANDENE BERICHTSFAKTEN:\n" + report_context
+        + "\n\nRELEVANTE ORIGINALQUELLEN:\n" + source_context
+    )
+
+
+def _gemini_radar_targeted_macro_retry_prompt(report_text, eingabedateien, required):
+    """Create a small, macro-only retry prompt with the canonical five-phase contract."""
+    sections = _gemini_radar_abschnitte(report_text, required)
+    section_one = sections.get("1. Trading-Radar", "")[:12000]
+    source_context = _gemini_radar_targeted_retry_source_context(
+        eingabedateien, "MAKROPHASE"
+    )
+    return (
+        "MARKET-FIRST-RETRY-VERTRAG: Verwende ausschließlich das bereits vor Gemini "
+        "erfasste und eingefrorene Market-First-Datenpaket mit identischem Hash. "
+        "Kein neuer Pull, keine Live-Ergänzung und keine Imputation. Fehlende oder "
+        "zeitlich nicht kompatible Beobachtungen bleiben NICHT VERFÜGBAR.\n\n"
+        "Erzeuge ausschließlich einen vollständigen, eigenständigen Block "
+        "ab der Überschrift '### MAKROPHASE'. Keine weitere Überschrift, "
+        "keinen Bericht und keine Einleitung ausgeben. Alle Felder des "
+        "unveränderten Fünf-Phasen-Reportvertrags müssen exakt einmal vorkommen. "
+        "Status, Phase, Sonderzustand, Übergang, Evidenz, Gegenbelege, "
+        "Datenlücken und Gate-Status müssen aus den Originalquellen ableitbar "
+        "sein. Bei uneindeutiger Grundlage die vorgesehenen NICHT EINDEUTIG/"
+        "GESPERRT-Felder verwenden. Keine Phase, Zahl, Quelle oder Freigabe erfinden.\n\n"
+        "FÜNF-PHASEN-REPORTVERTRAG:\n" + FIVE_PHASE_REPORT_CONTRACT
+        + "\n\nVORHANDENER ABSCHNITT 1:\n" + section_one
+        + "\n\nAUTORITATIVE MAKROQUELLEN:\n" + source_context
+    )
+
+
+def _gemini_radar_run_targeted_retry(
+    client, preferred_modell, contents, label, logical_request_id,
+):
+    """Run a bounded, quota-safe one-component retry through the existing model pool."""
+    preferred_modell = globals().get("_gemini_last_request_model") or preferred_modell
+    response, actual_model = _gemini_thesenregister_struktur_retry_aufruf(
+        client=client,
+        contents=contents,
+        preferred_modell=preferred_modell,
+        token_label=label,
+        logical_request_id=logical_request_id,
+    )
+    _gemini_radar_response_diagnose(response, label)
+    print(f"TRADING_RADAR_TARGETED_RETRY_MODEL | {label} | model={actual_model}")
+    return str(getattr(response, "text", response) or "").strip()
 
 
 def _trading_radar_thesenregister_prompt_context(register_path=None):
@@ -9202,10 +9448,12 @@ def _gemini_trading_radar_eigenstaendig(client, preferred_modell, eingabedateien
         try:
             if not path or not os.path.isfile(path):
                 continue
+            is_market_package = "market-first datenpaket" in str(name).casefold()
             with open(path, "rb") as handle:
-                raw = handle.read(180_000)
+                raw = handle.read(1_000_000 if is_market_package else 180_000)
             content = raw.decode("utf-8-sig", errors="replace")
-            quellen.append(f"\n### QUELLE: {name} | Datei={os.path.basename(path)} | SHA256={_hashlib.sha256(raw).hexdigest()}\n" + content[:18000])
+            content_limit = 100_000 if is_market_package else 18_000
+            quellen.append(f"\n### QUELLE: {name} | Datei={os.path.basename(path)} | SHA256={_hashlib.sha256(raw).hexdigest()}\n" + content[:content_limit])
         except Exception as exc:
             quellen.append(f"\n### QUELLE: {name} | QUELLFEHLER={type(exc).__name__}: {exc}\n")
     offene_positionen_fakten = _offene_positionen_quellblock(
@@ -9224,6 +9472,7 @@ def _gemini_trading_radar_eigenstaendig(client, preferred_modell, eingabedateien
     _GEMINI_GESCHLOSSENE_10_5_FINAL = geschlossene_positionen_fakten or ""
     prompt = """Du erstellst eine eigenstaendige Trading-Radar-Auswertung fuer Sektor-Analyse.
 Daten-Cutoff: CUTOFF
+MARKET-FIRST-DATENPAKET (VERBINDLICH): Verwende ausschließlich die bereitgestellte Quelle "Trading-Radar Market-First Datenpaket" als Markt-Datenbasis. Das Paket wurde vor diesem Request einmalig erfasst und eingefroren. Verwende dessen run_id, as_of_date, Quell-Timestamps, Feed-Metadaten, Cutoffs, Lücken- und Stale-Markierungen sowie Snapshot-/Paket-Hash. Keine neuen Markt-Pulls, keine Live-Ergänzungen und keine Aktualisierung einzelner Feeds. Jeder Retry und jede Nachforderung muss denselben unveränderten Datenstand und Hash verwenden. Fehlende oder zeitlich nicht kompatible Beobachtungen bleiben NICHT VERFÜGBAR; keine Schätzung, Interpolation, Imputation oder Ersatzquelle. Die abschließende Berichtskonsistenz wird ausschließlich gegen dieses Paket geprüft.
 AUFTRAG: Erstelle einen entscheidungsorientierten Trading-Radar-Bericht nach Zielarchitektur v2.1. Die fachliche Reihenfolge ist verbindlich und darf NICHT durch das Portfolio umgekehrt werden:
 1) GESAMTMARKT/MARKTREGIME: Indizes, Marktbreite, Volatilität, nominale/reale Renditen, Dollar, Liquidität, Konjunktur und Ereignisse zu einem gemeinsamen Marktbild verbinden.
 2) RELATIVE STÄRKE/KAPITALROTATION: Märkte, Regionen, Sektoren und Assetklassen über vergleichbare Zeitfenster vergleichen; Divergenzen, Gewinner, Verlierer und mögliche Trendwechsel benennen.
@@ -9501,78 +9750,135 @@ __QUELLEN__
             parsed_sections.get("1. Trading-Radar", "")
         )
 
-        # Der Vollständigkeits-Retry prüft neben den acht Überschriften auch den
-        # kanonischen Makrophasenblock. Ein fehlender/ungültiger Block wird gezielt
-        # nachgefordert; die übrigen bereits gelieferten Abschnitte bleiben erhalten.
+        # Fehlende Abschnitte werden einzeln und mit kleinem, quellenspezifischem
+        # Kontext nachgefordert. Ein gemeinsamer Vollprompt-Retry hatte im
+        # Produktionslauf trotz FinishReason.STOP erneut Pflichtabschnitte
+        # ausgelassen; getrennte Requests verhindern, dass ein Abschnitt
+        # den Ausgaberaum eines anderen verbraucht.
         if radar_text and (missing or macro_errors):
-            retry_target = (
-                ", ".join(missing) if missing
-                else "ausschließlich den ungültigen kanonischen MAKROPHASE-Block in Abschnitt 1"
-            )
-            print(
-                "TRADING_RADAR_RETRY | unvollstaendige Antwort; fehlend/ungueltig="
-                + retry_target
-                + " | starte genau einen Vollstaendigkeits-Retry."
-            )
-            retry_prompt = (
-                prompt
-                + "\n\nVERBINDLICHER ABSCHNITTS-RETRY: Die vorherige Antwort enthielt "
-                "bereits einen Bericht, aber folgende Pflichtbestandteile fehlten oder waren "
-                "ungültig: " + retry_target
-                + ". Gib NUR diese fehlenden Bestandteile vollständig aus und verwende dafür "
-                "die exakten vorgegebenen Überschriften. Wiederhole keine anderen Abschnitte. "
-                "Halte die Antwort auf die angeforderten Bestandteile beschränkt. Fehlende Daten "
-                "ausdrücklich als nicht verfügbar kennzeichnen und nichts erfinden."
-            )
-            if macro_errors:
-                retry_prompt += (
-                    "\n\nZUSÄTZLICHE PFLICHT: Der Abschnitt 1 enthält keinen gültigen "
-                    "kanonischen MAKROPHASE-Block. Gib zusätzlich ausschließlich einen "
-                    "vollständigen Block ab '### MAKROPHASE' mit sämtlichen Feldern des "
-                    "unveränderten Fünf-Phasen-Reportvertrags aus. Jedes kanonische Feldlabel "
-                    "muss exakt einmal vorkommen; wiederhole weder Status noch Gegenbelege. "
-                    "Keine Phase, Evidenz, "
-                    "Quelle, Zahl oder Gate-Freigabe erfinden. Bei fehlender Grundlage die "
-                    "vorgesehenen Status-/Datenlückenfelder korrekt ausweisen."
-                )
-            retry_contents = [retry_prompt]
-            retry_label = "Trading-Radar-Eigenlauf-Vollstaendigkeitsretry"
-            retry_token_count = _gemini_tokenzahl(
-                client, modell, retry_contents, None, label=retry_label
-            )
-            response = _gemini_generate_content_quota_safe(
-                client,
-                modell,
-                retry_contents,
-                {"temperature": 0.2},
-                retry_token_count,
-                retry_label,
-                logical_request_id=(
-                    "Trading-Radar-Eigenlauf:"
-                    + datetime.date.today().isoformat()
-                    + ":vollstaendigkeits-retry"
-                ),
-            )
-            _gemini_radar_response_diagnose(response, retry_label)
-            retry_text = str(getattr(response, "text", response) or "").strip()
-            radar_text, missing, remaining_macro_errors = (
-                _gemini_radar_completeness_retry_merge(
-                    radar_text, retry_text, required, missing, macro_errors
-                )
-            )
             if missing:
                 print(
-                    "TRADING_RADAR_RETRY_SECTION_MISSING | fehlend nach gezielter Ergänzung="
+                    "TRADING_RADAR_TARGETED_RETRY_START | fehlende Abschnitte="
                     + ", ".join(missing)
                 )
-            if macro_errors:
-                if remaining_macro_errors:
-                    print(
-                        "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
-                        + " | ".join(remaining_macro_errors)
+            for missing_heading in list(missing):
+                if missing_heading not in missing:
+                    continue
+                retry_label = "Trading-Radar-Abschnittsretry-" + re.sub(
+                    r"[^A-Za-z0-9]+", "-", missing_heading
+                ).strip("-")
+                retry_prompt = _gemini_radar_targeted_retry_prompt(
+                    missing_heading, radar_text, eingabedateien, required
+                )
+                try:
+                    retry_text = _gemini_radar_run_targeted_retry(
+                        client,
+                        modell,
+                        [retry_prompt],
+                        retry_label,
+                        (
+                            "Trading-Radar-Eigenlauf:"
+                            + datetime.date.today().isoformat()
+                            + ":section-retry:"
+                            + missing_heading
+                        ),
                     )
-                else:
-                    print("TRADING_RADAR_RETRY_MACROPHASE_REPAIRED | kanonischer Block validiert")
+                    radar_text, _remaining_sections = (
+                        _gemini_radar_abschnitte_zusammenfuehren(
+                            radar_text, retry_text, required, missing
+                        )
+                    )
+                    parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
+                    missing = [
+                        heading for heading in required
+                        if heading not in parsed_sections
+                    ]
+                    if missing_heading in missing:
+                        print(
+                            "TRADING_RADAR_TARGETED_RETRY_SECTION_MISSING | "
+                            + missing_heading
+                        )
+                    else:
+                        print(
+                            "TRADING_RADAR_TARGETED_RETRY_SECTION=PASS | "
+                            + missing_heading
+                        )
+                except Exception as retry_exc:
+                    print(
+                        "TRADING_RADAR_TARGETED_RETRY_ERROR | "
+                        + missing_heading
+                        + " | "
+                        + f"{type(retry_exc).__name__}: {retry_exc}"
+                    )
+                    parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
+                    missing = [
+                        heading for heading in required
+                        if heading not in parsed_sections
+                    ]
+
+            # Makrophase ist ein eigener, unabhängig validierter Pflichtblock.
+            # Sie wird auch dann nachgefordert, wenn ein anderer Abschnitt fehlt.
+            parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
+            macro_errors = validate_macro_phase_block(
+                parsed_sections.get("1. Trading-Radar", "")
+            )
+            if macro_errors:
+                macro_retry_label = "Trading-Radar-MAKROPHASE-Retry"
+                macro_retry_prompt = _gemini_radar_targeted_macro_retry_prompt(
+                    radar_text or "", eingabedateien, required
+                )
+                try:
+                    macro_retry_text = _gemini_radar_run_targeted_retry(
+                        client,
+                        modell,
+                        [macro_retry_prompt],
+                        macro_retry_label,
+                        (
+                            "Trading-Radar-Eigenlauf:"
+                            + datetime.date.today().isoformat()
+                            + ":macrophase-retry"
+                        ),
+                    )
+                    radar_text, remaining_macro_errors = (
+                        _gemini_radar_macro_block_repair(
+                            radar_text or "", macro_retry_text, required
+                        )
+                    )
+                    macro_errors = remaining_macro_errors
+                    if macro_errors:
+                        print(
+                            "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
+                            + " | ".join(macro_errors)
+                        )
+                    else:
+                        print(
+                            "TRADING_RADAR_RETRY_MACROPHASE_REPAIRED | "
+                            "kanonischer Block separat validiert"
+                        )
+                except Exception as macro_retry_exc:
+                    macro_errors = [
+                        "MAKROPHASE: gezielter Retry fehlgeschlagen: "
+                        f"{type(macro_retry_exc).__name__}: {macro_retry_exc}"
+                    ]
+                    print(
+                        "TRADING_RADAR_TARGETED_RETRY_ERROR | MAKROPHASE | "
+                        + f"{type(macro_retry_exc).__name__}: {macro_retry_exc}"
+                    )
+
+            parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
+            missing = [
+                heading for heading in required if heading not in parsed_sections
+            ]
+            if missing:
+                print(
+                    "TRADING_RADAR_RETRY_SECTION_MISSING | fehlend nach "
+                    "gezielten Einzel-Retries=" + ", ".join(missing)
+                )
+            if macro_errors:
+                print(
+                    "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
+                    + " | ".join(macro_errors)
+                )
 
         # The standalone Radar prompt must produce the structured thesis payload
         # consumed by update_register(). It is requested immediately after section 2;
@@ -9821,7 +10127,7 @@ __QUELLEN__
         if not radar_text or missing:
             _GEMINI_TRADING_RADAR_STATUS = "NICHT_FINAL"
             fehlermeldung = (
-                "Trading-Radar-Eigenlauf unvollstaendig nach einem Vollstaendigkeits-Retry; "
+                "Trading-Radar-Eigenlauf unvollstaendig nach gezielten Einzel-Retries; "
                 "fehlende Pflichtabschnitte: "
                 + (", ".join(missing) if missing else "leere Gemini-Antwort")
             )
@@ -9856,6 +10162,391 @@ __QUELLEN__
                 f"{type(status_exc).__name__}: {status_exc}"
             )
         return None
+
+def _trading_radar_market_package_stub_report():
+    """Minimal five-part shell used only to derive and register market evidence."""
+    return "\n\n".join((
+        "## 1. Gesamtmarkt und Marktregime\nDiagnose: Datenpaket-Erfassung.",
+        "## 2. Relative Stärke und Kapitalrotation\nNoch nicht durch Gemini erzeugt.",
+        "## 3. Thesen, Szenarien und Vorschau\nNoch nicht durch Gemini erzeugt.",
+        "## 4. Technische Kandidaten und Trading\nNoch nicht durch Gemini erzeugt.",
+        "## 5. Portfolio Impact\nNoch nicht durch Gemini erzeugt.",
+    ))
+
+
+def _trading_radar_prepare_market_first_package():
+    """Capture, validate and freeze the run's market evidence before Gemini.
+
+    The returned package contains raw provider data, source/feed provenance,
+    cutoffs, missing/stale markers and deterministic RS/breadth derivations.
+    A memoized fetcher guarantees that final rendering reuses these exact bytes.
+    """
+    global _TRADING_RADAR_FROZEN_MARKET_FETCHER
+    global _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME
+    global _TRADING_RADAR_MARKET_PACKAGE_PATH, _TRADING_RADAR_MARKET_EVIDENCE_PATH
+    global _TRADING_RADAR_MARKET_PACKAGE_SHA256
+
+    import hashlib
+    import json
+    import pandas as pd
+    from trading_radar_market_first import append_live_market_snapshot
+    from trading_radar_data_registry import get_registry
+
+    # Reset all run-local handles before beginning a new production run.
+    _TRADING_RADAR_FROZEN_MARKET_FETCHER = None
+    _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = pd.Timestamp.now(tz="UTC").floor("s")
+    _TRADING_RADAR_MARKET_PACKAGE_PATH = os.path.abspath(
+        "Trading_Radar_Market_First_Datenpaket.json"
+    )
+    _TRADING_RADAR_MARKET_EVIDENCE_PATH = os.path.abspath(
+        "Trading_Radar_Market_First_Gemini_Evidenz.txt"
+    )
+    _TRADING_RADAR_MARKET_PACKAGE_SHA256 = None
+
+    fetcher_factory = build_shared_market_snapshot_fetchers
+    base_fetcher = fetcher_factory()["fetcher"]
+    frozen = {"key": None, "frame": None, "calls": 0, "attempted": False, "error": None}
+
+    def frozen_fetcher(symbols):
+        key = tuple(sorted(dict.fromkeys(str(item).strip() for item in symbols)))
+        if frozen["attempted"] and frozen["frame"] is None:
+            raise RuntimeError(
+                "Market-First-Freeze: der einmalige Provider-Abruf ist fehlgeschlagen; "
+                "ein erneuter Pull ist im selben Lauf verboten. "
+                + str(frozen["error"] or "Ursache nicht verfügbar")
+            )
+        if not frozen["attempted"]:
+            frozen["attempted"] = True
+            frozen["key"] = key
+            frozen["calls"] += 1
+            try:
+                frame = base_fetcher(symbols)
+                frozen["frame"] = frame.copy(deep=True) if hasattr(frame, "copy") else frame
+            except Exception as exc:
+                frozen["error"] = f"{type(exc).__name__}: {exc}"
+                raise
+        elif key != frozen["key"]:
+            raise RuntimeError(
+                "Market-First-Freeze: nach dem ersten Abruf wurde ein abweichendes Symboluniversum angefordert."
+            )
+        return frozen["frame"].copy(deep=True) if hasattr(frozen["frame"], "copy") else frozen["frame"]
+
+    _TRADING_RADAR_FROZEN_MARKET_FETCHER = frozen_fetcher
+    market_symbols = [
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    ]
+    # Force the one and only pull before any report/Gemini processing. Even a
+    # calendar/derivation failure below cannot cause a later retry to fetch again.
+    try:
+        frozen_fetcher(market_symbols)
+    except Exception as fetch_exc:
+        print(
+            "TRADING_RADAR_MARKET_FIRST_RAW_CAPTURE=FAIL | "
+            f"{type(fetch_exc).__name__}: {fetch_exc}"
+        )
+    stub_report = _trading_radar_market_package_stub_report()
+    snapshot_report, findings = append_live_market_snapshot(
+        stub_report,
+        fetcher=frozen_fetcher,
+        as_of_time=_TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME,
+    )
+
+    package = {
+        "schema_version": "1.0",
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "captured_at_utc": _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME.isoformat(),
+        "capture_status": "FAILED",
+        "as_of_date": None,
+        "snapshot_sha256": None,
+        "source": "Yahoo Finance + Alpaca Adjustment.ALL",
+        "source_metadata_by_symbol": {},
+        "feed_retrieved_at_utc": {},
+        "requested_symbols": [],
+        "accepted_symbols": [],
+        "rejected_symbols": [],
+        "package_validation": {
+            "status": "FAILED",
+            "findings": list(findings),
+            "missing_symbols": [],
+            "symbol_freshness": {},
+            "feed_timestamp_spread_seconds": None,
+            "imputation": "NONE",
+        },
+        "raw_market_data_json": None,
+        "derived_rs_and_breadth": None,
+        "gemini_evidence_sha256": None,
+    }
+
+    captured_frame = frozen.get("frame")
+    if captured_frame is not None and hasattr(captured_frame, "to_json"):
+        frame_attrs = dict(getattr(captured_frame, "attrs", {}) or {})
+        package.update({
+            "capture_status": "RAW_CAPTURED_VALIDATION_PENDING",
+            "source": frame_attrs.get("trading_radar_market_source"),
+            "source_metadata_by_symbol": frame_attrs.get("trading_radar_source_metadata_by_symbol", {}),
+            "feed_retrieved_at_utc": frame_attrs.get("trading_radar_feed_retrieved_at_utc", {}),
+            "requested_symbols": frame_attrs.get("trading_radar_market_symbols_requested", []),
+            "accepted_symbols": frame_attrs.get("trading_radar_market_symbols_accepted", []),
+            "rejected_symbols": frame_attrs.get("trading_radar_market_symbols_rejected", []),
+            "raw_market_data_json": captured_frame.sort_index().sort_index(axis=1).to_json(
+                orient="split", date_format="iso", double_precision=15
+            ),
+        })
+
+    try:
+        registry = get_registry()
+    except Exception as registry_exc:
+        registry = None
+        findings = list(findings) + [
+            f"Run-Registry nicht lesbar: {type(registry_exc).__name__}: {registry_exc}"
+        ]
+    snapshot_record = registry.get("trading_radar:canonical_market_snapshot") if registry else None
+    derived_record = registry.get("trading_radar:derived:rs_and_breadth") if registry else None
+    current_run_id = os.environ.get("GITHUB_RUN_ID")
+    if snapshot_record and (snapshot_record.get("metadata") or {}).get("run_id") != current_run_id:
+        findings = list(findings) + ["Canonicaler Market-Snapshot stammt nicht aus diesem Workflow-Run"]
+        snapshot_record = None
+    if snapshot_record:
+        existing_meta = snapshot_record.get("metadata") or {}
+        expected_capture_time = _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME.isoformat()
+        if existing_meta.get("assembled_at_utc") != expected_capture_time:
+            findings = list(findings) + [
+                "Canonicaler Market-Snapshot gehört nicht zum eingefrorenen Erfassungszeitpunkt"
+            ]
+            snapshot_record = None
+        elif captured_frame is not None:
+            current_raw_json = captured_frame.sort_index().sort_index(axis=1).to_json(
+                orient="split", date_format="iso", double_precision=15
+            )
+            existing_raw_json = (snapshot_record.get("raw_payload") or {}).get("dataframe_json")
+            if existing_raw_json != current_raw_json:
+                findings = list(findings) + [
+                    "Canonicaler Market-Snapshot enthält nicht exakt den eingefrorenen Rohdatenstand"
+                ]
+                snapshot_record = None
+    if derived_record and (derived_record.get("metadata") or {}).get("run_id") != current_run_id:
+        findings = list(findings) + ["RS-/Breadth-Ableitung stammt nicht aus diesem Workflow-Run"]
+        derived_record = None
+    if snapshot_record:
+        payload = snapshot_record.get("payload") or {}
+        metadata = snapshot_record.get("metadata") or {}
+        raw_payload = snapshot_record.get("raw_payload") or {}
+        package.update({
+            "capture_status": "CAPTURED",
+            "as_of_date": payload.get("as_of_date") or metadata.get("as_of_date"),
+            "snapshot_sha256": metadata.get("snapshot_sha256"),
+            "source": payload.get("source"),
+            "source_metadata_by_symbol": payload.get("source_metadata_by_symbol", {}),
+            "feed_retrieved_at_utc": payload.get("feed_retrieved_at_utc", {}),
+            "requested_symbols": payload.get("requested", []),
+            "accepted_symbols": payload.get("accepted", []),
+            "rejected_symbols": payload.get("rejected", []),
+            "raw_market_data_json": raw_payload.get("dataframe_json"),
+        })
+        if derived_record:
+            package["derived_rs_and_breadth"] = derived_record.get("payload")
+            derived_payload = derived_record.get("payload") or {}
+            if derived_payload.get("snapshot_sha256") != package.get("snapshot_sha256"):
+                findings = list(findings) + [
+                    "RS-/Breadth-Ableitung referenziert einen anderen Market-Snapshot-Hash"
+                ]
+
+        expected = list(package["requested_symbols"] or [])
+        accepted = set(package["accepted_symbols"] or [])
+        missing = sorted(set(expected) - accepted)
+        source_meta = package["source_metadata_by_symbol"] or {}
+        risk_symbols = {"^VIX", "DX-Y.NYB", "^TNX"}
+        freshness = {}
+        for symbol in expected:
+            item = source_meta.get(symbol) or {}
+            observed = item.get("observation_timestamp")
+            target = (
+                (payload.get("risk_session") or metadata.get("risk_session"))
+                if symbol in risk_symbols else
+                (payload.get("xnys_session") or metadata.get("xnys_session"))
+            )
+            observed_date = str(observed or "")[:10] or None
+            if symbol not in accepted:
+                status = "MISSING_OR_REJECTED"
+            elif observed_date is None:
+                status = "TIMESTAMP_UNAVAILABLE"
+            elif target and observed_date < target:
+                status = "STALE_OR_CUTOFF_GAP"
+            elif target and observed_date > target:
+                status = "AFTER_CUTOFF_PRESENT"
+            else:
+                status = "AT_CUTOFF"
+
+            observation_count = None
+            missing_session_dates = []
+            gap_status = "UNAVAILABLE"
+            if captured_frame is not None and target and symbol != "BTC-USD":
+                try:
+                    import exchange_calendars as xc
+                    calendar = xc.get_calendar("XNYS")
+                    values = None
+                    if isinstance(captured_frame.columns, pd.MultiIndex):
+                        fields = ("Adj Close",) if symbol in set(payload.get("adjusted_panel_symbols", [])) else (
+                            ("Close", "Adj Close") if symbol in {"^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP"}
+                            else ("Adj Close", "Close")
+                        )
+                        for field in fields:
+                            if (symbol, field) in captured_frame.columns:
+                                candidate = pd.to_numeric(captured_frame[(symbol, field)], errors="coerce").dropna()
+                                if not candidate.empty:
+                                    values = candidate
+                                    break
+                    if values is not None:
+                        value_index = pd.DatetimeIndex(pd.to_datetime(values.index, errors="coerce"))
+                        if value_index.tz is not None:
+                            value_index = value_index.tz_localize(None)
+                        values = values.copy()
+                        values.index = value_index.normalize()
+                        values = values[~values.index.isna()]
+                        values = values[values.index.date <= pd.Timestamp(target).date()]
+                        observation_count = int(len(values))
+                        if observation_count:
+                            first_date = values.index.min().date().isoformat()
+                            schedule = calendar.schedule.loc[first_date:target]
+                            expected_dates = {
+                                pd.Timestamp(value).date().isoformat() for value in schedule.index
+                            }
+                            actual_dates = {value.date().isoformat() for value in values.index}
+                            missing_session_dates = sorted(expected_dates - actual_dates)
+                            gap_status = "GAP" if missing_session_dates else "NO_GAP"
+                        else:
+                            gap_status = "NO_VALID_OBSERVATIONS"
+                    else:
+                        gap_status = "NO_VALID_OBSERVATIONS"
+                except Exception as gap_exc:
+                    gap_status = f"GAP_CHECK_UNAVAILABLE:{type(gap_exc).__name__}"
+            elif symbol == "BTC-USD":
+                gap_status = "NOT_CHECKED_NON_XNYS_ASSET"
+
+            freshness[symbol] = {
+                "provider": item.get("provider"),
+                "observation_timestamp": observed,
+                "retrieved_at_utc": item.get("retrieved_at_utc"),
+                "required_cutoff": target,
+                "status": status,
+                "observation_count_through_cutoff": observation_count,
+                "gap_status": gap_status,
+                "missing_session_count": len(missing_session_dates),
+                "missing_session_dates": missing_session_dates,
+            }
+        retrieval_values = []
+        feed_ranges = {}
+        for provider, provider_values in (package["feed_retrieved_at_utc"] or {}).items():
+            if not isinstance(provider_values, (list, tuple)):
+                provider_values = [provider_values]
+            parsed_values = []
+            for value in provider_values:
+                try:
+                    parsed = pd.Timestamp(value)
+                    if parsed.tzinfo is None:
+                        parsed = parsed.tz_localize("UTC")
+                    parsed_values.append(parsed.tz_convert("UTC"))
+                except Exception:
+                    continue
+            if parsed_values:
+                retrieval_values.extend(parsed_values)
+                feed_ranges[provider] = {
+                    "earliest_retrieved_at_utc": min(parsed_values).isoformat(),
+                    "latest_retrieved_at_utc": max(parsed_values).isoformat(),
+                    "spread_seconds": (max(parsed_values) - min(parsed_values)).total_seconds(),
+                }
+        spread = None
+        if len(retrieval_values) >= 2:
+            spread = (max(retrieval_values) - min(retrieval_values)).total_seconds()
+        validation_findings = list(findings)
+        if not derived_record:
+            validation_findings.append("Abgeleitete RS-/Breadth-Daten nicht im Run-Registry registriert")
+        if missing:
+            validation_findings.append("Fehlende/abgelehnte Symbole: " + ", ".join(missing))
+        stale = [symbol for symbol, row in freshness.items()
+                 if row["status"] == "STALE_OR_CUTOFF_GAP"]
+        if stale:
+            validation_findings.append("Stale-/Cutoff-Lücken: " + ", ".join(stale))
+        missing_timestamps = [symbol for symbol, row in freshness.items()
+                              if row["status"] == "TIMESTAMP_UNAVAILABLE"]
+        if missing_timestamps:
+            validation_findings.append(
+                "Quell-Timestamps fehlen: " + ", ".join(missing_timestamps)
+            )
+        data_gap_symbols = [symbol for symbol, row in freshness.items()
+                            if row.get("missing_session_count", 0) > 0]
+        if data_gap_symbols:
+            validation_findings.append(
+                "Fehlende XNYS-Beobachtungssitzungen: " + ", ".join(
+                    f"{symbol}={freshness[symbol]['missing_session_count']}"
+                    for symbol in data_gap_symbols
+                )
+            )
+        package["package_validation"] = {
+            "status": "VALIDATED" if not validation_findings else "PARTIAL",
+            "findings": validation_findings,
+            "missing_symbols": missing,
+            "symbol_freshness": freshness,
+            "feed_timestamp_spread_seconds": spread,
+            "feed_timestamp_ranges_by_provider": feed_ranges,
+            "feed_timestamp_spread_status": (
+                "RECORDED_REQUIRES_DEFINED_FRESHNESS_RULE"
+                if spread is not None else "UNAVAILABLE"
+            ),
+            "feed_timestamp_spread_is_classification": False,
+            "imputation": "NONE",
+        }
+
+    # The model receives the deterministic evidence rendering derived from the
+    # frozen raw panel. The complete raw payload remains available for audit.
+    evidence_text = (
+        "TRADING RADAR MARKET-FIRST DATENPAKET\n"
+        f"run_id={package.get('run_id')}\n"
+        f"as_of_date={package.get('as_of_date')}\n"
+        f"captured_at_utc={package.get('captured_at_utc')}\n"
+        f"capture_status={package.get('capture_status')}\n"
+        f"snapshot_sha256={package.get('snapshot_sha256')}\n"
+        f"package_validation={json.dumps(package.get('package_validation'), ensure_ascii=False, sort_keys=True)}\n"
+        "REGEL: Dieser Datenstand ist eingefroren. Keine neuen Markt-Pulls, keine Live-Ergänzungen, "
+        "keine Imputation. Alle Nachforderungen müssen denselben Datenstand und Hash verwenden.\n\n"
+        + snapshot_report
+    )
+    try:
+        with open(_TRADING_RADAR_MARKET_PACKAGE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(package, handle, ensure_ascii=False, sort_keys=True, indent=2, default=str)
+        with open(_TRADING_RADAR_MARKET_EVIDENCE_PATH, "w", encoding="utf-8") as handle:
+            handle.write(evidence_text)
+        evidence_bytes = Path(_TRADING_RADAR_MARKET_EVIDENCE_PATH).read_bytes()
+        package["gemini_evidence_sha256"] = hashlib.sha256(evidence_bytes).hexdigest()
+        canonical_package_bytes = json.dumps(
+            package, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        _TRADING_RADAR_MARKET_PACKAGE_SHA256 = hashlib.sha256(canonical_package_bytes).hexdigest()
+        package["package_content_sha256"] = _TRADING_RADAR_MARKET_PACKAGE_SHA256
+        with open(_TRADING_RADAR_MARKET_PACKAGE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(package, handle, ensure_ascii=False, sort_keys=True, indent=2, default=str)
+    except OSError as exc:
+        findings = list(findings) + [f"Market-First-Paket konnte nicht geschrieben werden: {type(exc).__name__}: {exc}"]
+        print("TRADING_RADAR_MARKET_PACKAGE_WRITE=FAIL | " + str(exc))
+
+    print(
+        "TRADING_RADAR_MARKET_FIRST_PRE_GEMINI="
+        f"{package.get('capture_status')} | run_id={package.get('run_id')} | "
+        f"as_of_date={package.get('as_of_date')} | "
+        f"package_content_sha256={_TRADING_RADAR_MARKET_PACKAGE_SHA256} | "
+        f"fetch_calls={frozen['calls']} | findings={len(package['package_validation'].get('findings', []))}"
+    )
+    return {
+        "package_path": _TRADING_RADAR_MARKET_PACKAGE_PATH,
+        "evidence_path": _TRADING_RADAR_MARKET_EVIDENCE_PATH,
+        "package_sha256": _TRADING_RADAR_MARKET_PACKAGE_SHA256,
+        "capture_status": package.get("capture_status"),
+        "validation_status": package["package_validation"].get("status"),
+        "findings": package["package_validation"].get("findings", []),
+    }
+
 
 def gemini_auswertung_starten():
     global _GEMINI_TRADING_RADAR_TEXT, _GEMINI_TRADING_RADAR_STATUS, _GEMINI_TRADING_RADAR_ONLY_MODE
@@ -9903,6 +10594,18 @@ def gemini_auswertung_starten():
     # (insbesondere Abschnitt 2.4). Die kompakte A3-Historie ist nur für Gemini
     # und dessen Input-Manifest bestimmt und darf den Rohpfad nicht ersetzen.
     _GEMINI_EINGABEDATEIEN_AUSWERTUNG = dict(eingabedateien)
+
+    # Market-First wird vor dem ersten Gemini-Request erfasst. Der kompakte,
+    # hashgebundene Evidenzblock geht an Gemini; das vollständige Rohpaket bleibt
+    # zusätzlich als Laufartefakt für Diagnose und Reproduzierbarkeit erhalten.
+    market_package = _trading_radar_prepare_market_first_package()
+    if market_package.get("package_path"):
+        eingabedateien["Trading-Radar Market-First Rohdatenpaket"] = market_package["package_path"]
+        _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Trading-Radar Market-First Rohdatenpaket"] = market_package["package_path"]
+    if market_package.get("evidence_path"):
+        eingabedateien_gemini["Trading-Radar Market-First Datenpaket"] = market_package["evidence_path"]
+        eingabedateien["Trading-Radar Market-First Datenpaket"] = market_package["evidence_path"]
+        _GEMINI_EINGABEDATEIEN_AUSWERTUNG["Trading-Radar Market-First Datenpaket"] = market_package["evidence_path"]
     _speichere_gemini_input_manifest(eingabedateien_gemini)
 
     # EXKLUSIVER TRADING-RADAR-LAUF: Die alte Auswertungspipeline wird ab
@@ -9926,7 +10629,8 @@ def gemini_auswertung_starten():
             + "\nKeine Vergleichsbasis verfügbar."
         )
     radar_text = _gemini_trading_radar_eigenstaendig(
-        client, MODELL, eingabedateien_gemini, bestehende_auswertung=bestehende_auswertung
+        client, MODELL, eingabedateien_gemini,
+        bestehende_auswertung=bestehende_auswertung,
     )
     if not isinstance(radar_text, str) or not radar_text.strip():
         raise RuntimeError(
@@ -29211,9 +29915,17 @@ def speichere_ergebnis(text, eingabedateien=None):
         # früheren, unprovenanzierten Zwischenstand doppelt dokumentiert.
         live_market_snapshot_source_block = None
         try:
+            frozen_market_fetcher = globals().get("_TRADING_RADAR_FROZEN_MARKET_FETCHER")
+            frozen_market_as_of = globals().get("_TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME")
+            if frozen_market_fetcher is None or frozen_market_as_of is None:
+                raise RuntimeError(
+                    "Market-First-Datenpaket wurde vor Gemini nicht eingefroren; "
+                    "kein nachgelagerter Live-Pull ist zulässig."
+                )
             text, market_snapshot_findings = append_live_market_snapshot(
                 text,
-                **build_shared_market_snapshot_fetchers(),
+                fetcher=frozen_market_fetcher,
+                as_of_time=frozen_market_as_of,
             )
             _snapshot_before_quality_suppression = text
             text, _index_quality_findings = suppress_market_index_quality_conflicts(text, makro_text)
