@@ -136,6 +136,10 @@ class TradingRadarDataContractTests(unittest.TestCase):
                     ])
                 radar._GEMINI_TRADING_RADAR_ONLY_MODE = True
                 radar._GEMINI_TRADING_RADAR_STATUS = "EIGENSTAENDIG_ERZEUGT"
+                # Production now requires the pre-Gemini frozen package; this
+                # isolated report-save test supplies its already-frozen handle.
+                radar._TRADING_RADAR_FROZEN_MARKET_FETCHER = lambda _symbols: None
+                radar._TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = "2026-10-27T00:00:00+00:00"
                 radar._GEMINI_GESCHLOSSENE_10_5_FINAL = (
                     "TAB-2-ANZAHL=2\nTAB-2-QUELLE=Geschlossene Positionen\n"
                     "Quellzeile: 3 | Ticker: AAA | Einstiegsdatum: 01.01.2026 | Status: Gestoppt\n"
@@ -627,8 +631,9 @@ class TradingRadarDataContractTests(unittest.TestCase):
         merged, missing = radar._gemini_radar_abschnitte_zusammenfuehren(
             original, report, required, ["2. Thesen-Update"]
         )
-        self.assertIsNone(merged)
+        self.assertIsNotNone(merged)
         self.assertEqual(missing, ["2. Thesen-Update"])
+        self.assertNotIn("2. Thesen-Update", radar._gemini_radar_abschnitte(merged, required))
 
     def test_report_gate_runs_on_final_normalized_text_before_final_status_is_written(self):
         # The authoritative gate must validate the exact report after all
@@ -729,8 +734,10 @@ class TradingRadarDataContractTests(unittest.TestCase):
         end = source.index("\ndef gemini_auswertung_starten(", start)
         function = source[start:end]
 
-        self.assertIn("Trading-Radar-Eigenlauf-Vollstaendigkeitsretry", function)
-        self.assertIn(":vollstaendigkeits-retry", function)
+        self.assertIn("_gemini_radar_targeted_retry_prompt", function)
+        self.assertIn("_gemini_radar_run_targeted_retry", function)
+        self.assertIn("Trading-Radar-Abschnittsretry-", function)
+        self.assertIn("Trading-Radar-MAKROPHASE-Retry", function)
         self.assertIn("if radar_text and (missing or macro_errors):", function)
         self.assertIn("_gemini_fallback_status_datei(\"write\", fehlermeldung)", function)
         self.assertIn('_gemini_fallback_status_datei(\n                "write", f"{type(exc).__name__}: {exc}"', function)
@@ -776,6 +783,10 @@ class TradingRadarDataContractTests(unittest.TestCase):
                     })
                 radar._GEMINI_TRADING_RADAR_ONLY_MODE = True
                 radar._GEMINI_TRADING_RADAR_STATUS = "EIGENSTAENDIG_ERZEUGT"
+                # Production now requires the pre-Gemini frozen package; this
+                # isolated report-save test supplies its already-frozen handle.
+                radar._TRADING_RADAR_FROZEN_MARKET_FETCHER = lambda _symbols: None
+                radar._TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = "2026-10-27T00:00:00+00:00"
                 radar._GEMINI_GESCHlossene_10_5_FINAL = ""
                 radar._GEMINI_GESCHLOSSENE_10_5_FINAL = (
                     "TAB-2-ANZAHL=1\nTAB-2-QUELLE=Geschlossene Positionen\n"
@@ -805,6 +816,8 @@ class TradingRadarDataContractTests(unittest.TestCase):
                     report_parts.append(f"{i}. {title}\n{body}")
                 report = "\n".join(report_parts) + "\nTRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL\n"
                 def fake_market_snapshot(text, **_fetchers):
+                    self.assertIs(_fetchers.get("fetcher"), radar._TRADING_RADAR_FROZEN_MARKET_FETCHER)
+                    self.assertEqual(_fetchers.get("as_of_time"), radar._TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME)
                     evidence = (
                         "\n<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
                         "**Live-Marktbelege (Yahoo Finance; Schlusskurse, keine Prognose):**\n"

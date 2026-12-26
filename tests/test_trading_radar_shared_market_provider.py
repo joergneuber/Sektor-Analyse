@@ -240,3 +240,88 @@ def test_shared_fetcher_rejects_duplicate_daily_session_labels_after_timezone_no
     assert result.attrs["trading_radar_market_symbols_rejected"] == [
         ("^VIX", "INVALID_DAILY_SESSION_INDEX:ValueError")
     ]
+
+
+def test_shared_market_panel_is_frozen_in_registry_and_reused_without_provider_pull(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADING_RADAR_DATA_REGISTRY_PATH", str(tmp_path / "registry.sqlite"))
+    index = pd.date_range("2026-12-21", periods=3, freq="B")
+    yahoo = pd.DataFrame(
+        {"Close": [100.0, 101.0, 102.0], "Adj Close": [99.0, 100.0, 101.0]},
+        index=index,
+    )
+    calls = []
+    monkeypatch.setattr(
+        market_cache, "get_yf_market_histories",
+        lambda symbols: (calls.append(list(symbols)) or {"^GSPC": yahoo.copy()}),
+    )
+
+    first = build_shared_market_snapshot_fetcher()(["^GSPC"])
+    second = build_shared_market_snapshot_fetcher()(["^GSPC"])
+
+    assert calls == [["^GSPC"]]
+    assert isinstance(first.columns, pd.MultiIndex)
+    assert isinstance(second.columns, pd.MultiIndex)
+    assert second["^GSPC"]["Close"].tolist() == [100.0, 101.0, 102.0]
+    assert second.attrs["trading_radar_market_symbols_accepted"] == ["^GSPC"]
+
+
+def test_alpaca_registry_preserves_feed_timestamps_and_run_provenance(tmp_path, monkeypatch):
+    from trading_radar_shared_market import _fetch_alpaca_adjusted_panel
+    from trading_radar_data_registry import TradingRadarDataRegistry
+
+    monkeypatch.setenv("TRADING_RADAR_DATA_REGISTRY_PATH", str(tmp_path / "registry.sqlite"))
+    monkeypatch.setenv("GITHUB_RUN_ID", "run-1473-test")
+    index = pd.date_range("2026-12-21", periods=3, freq="B")
+    bars = pd.DataFrame(
+        [("SPY", date, 500.0 + offset) for offset, date in enumerate(index)],
+        columns=["symbol", "timestamp", "close"],
+    ).set_index(["symbol", "timestamp"])
+
+    class Client:
+        def get_stock_bars(self, _request):
+            return type("Response", (), {"df": bars})()
+
+    accepted, rejected = _fetch_alpaca_adjusted_panel(
+        ["SPY"], client=Client(), request_factory=lambda **kwargs: kwargs
+    )
+    assert not rejected
+    registry = TradingRadarDataRegistry(tmp_path / "registry.sqlite")
+    record = registry.get("trading_radar:alpaca_adjusted:SPY:ALL:IEX")
+    assert record["metadata"]["run_id"] == "run-1473-test"
+    assert record["metadata"]["source_retrieved_at_utc"]
+    assert record["metadata"]["source_observation_timestamp"].startswith("2026-12-23")
+
+    restored, restored_rejected = _fetch_alpaca_adjusted_panel(["SPY"])
+    assert not restored_rejected
+    assert restored["SPY"].attrs["source_provider"] == "Alpaca"
+    assert restored["SPY"].attrs["source_retrieved_at_utc"] == record["metadata"]["source_retrieved_at_utc"]
+
+
+def test_shared_market_registry_never_reuses_another_workflow_runs_panel(tmp_path, monkeypatch):
+    import pytest
+    from trading_radar_data_registry import TradingRadarDataRegistry
+
+    registry_path = tmp_path / "registry.sqlite"
+    monkeypatch.setenv("TRADING_RADAR_DATA_REGISTRY_PATH", str(registry_path))
+    monkeypatch.setenv("GITHUB_RUN_ID", "current-run")
+    index = pd.date_range("2026-12-21", periods=2, freq="B")
+    frame = pd.DataFrame(
+        {("^GSPC", "Close"): [100.0, 101.0]}, index=index
+    )
+    registry = TradingRadarDataRegistry(registry_path)
+    registry.record_frame(
+        "trading_radar:shared_market_snapshot:^GSPC", frame,
+        source="Yahoo Finance", series_id="TRADING_RADAR_SHARED_MARKET_PANEL",
+        metadata={
+            "run_id": "previous-run", "requested_symbols": ["^GSPC"],
+            "accepted_symbols": ["^GSPC"], "rejected_symbols": [],
+            "columns_multiindex": True, "columns": [["^GSPC", "Close"]],
+        },
+    )
+    monkeypatch.setattr(
+        market_cache, "get_yf_market_histories",
+        lambda _symbols: (_ for _ in ()).throw(AssertionError("cross-run cache must not trigger a provider fallback")),
+    )
+
+    with pytest.raises(RuntimeError, match="gehört nicht zu diesem Workflow-Run"):
+        build_shared_market_snapshot_fetcher()(["^GSPC"])

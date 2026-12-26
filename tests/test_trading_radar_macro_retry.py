@@ -110,7 +110,7 @@ def test_production_retry_merge_runs_end_to_end_and_preserves_every_legacy_secti
     assert validate_macro_phase_block(sections[REQUIRED[0]]) == []
 
 
-def test_production_retry_merge_fails_closed_when_any_required_section_remains_missing():
+def test_production_retry_merge_repairs_macro_independently_when_section_is_missing():
     incomplete = ORIGINAL.rsplit("### 8. Daten-/Prüfanhang", 1)[0].rstrip()
     repaired, missing, macro_errors = production._gemini_radar_completeness_retry_merge(
         incomplete,
@@ -120,9 +120,38 @@ def test_production_retry_merge_fails_closed_when_any_required_section_remains_m
         ["MAKROPHASE: kanonischer Block fehlt"],
     )
 
-    assert repaired is None
+    assert repaired is not None
     assert missing == ["8. Daten-/Prüfanhang"]
-    assert macro_errors
+    assert macro_errors == []
+    sections = production._gemini_radar_abschnitte(repaired, REQUIRED)
+    assert validate_macro_phase_block(sections[REQUIRED[0]]) == []
+    assert "Benchmark geprüft." in sections[REQUIRED[6]]
+
+
+def test_partial_retry_keeps_successful_section_and_macro_when_thesis_section_is_missing():
+    incomplete = ORIGINAL.replace(
+        "### 2. Thesen-Update\nKeine neue oder aktualisierte These; "
+        "Thesenregister geprüft, keine Änderung.\n",
+        "",
+    ).rsplit("### 8. Daten-/Prüfanhang", 1)[0].rstrip()
+    retry = (
+        "### 8. Daten-/Prüfanhang\nDatenstand und Lücken geprüft.\n\n"
+        + VALID_MACRO_RETRY
+    )
+    repaired, missing, macro_errors = production._gemini_radar_completeness_retry_merge(
+        incomplete,
+        retry,
+        REQUIRED,
+        ["2. Thesen-Update", "8. Daten-/Prüfanhang"],
+        ["MAKROPHASE: kanonischer Block fehlt"],
+    )
+
+    assert repaired is not None
+    assert missing == ["2. Thesen-Update"]
+    assert macro_errors == []
+    sections = production._gemini_radar_abschnitte(repaired, REQUIRED)
+    assert "Datenstand und Lücken geprüft." in sections[REQUIRED[7]]
+    assert validate_macro_phase_block(sections[REQUIRED[0]]) == []
 
 
 def test_public_five_part_report_sections_remain_distinct_after_retry_contract():
@@ -193,3 +222,44 @@ def test_conflicting_duplicate_macro_fields_are_rejected_without_selection():
     )
     assert unchanged == ORIGINAL
     assert any("widersprüchliche Werte" in error for error in errors)
+
+
+def test_targeted_retry_prompts_use_component_specific_bounded_sources(tmp_path):
+    briefing = tmp_path / "Briefing(2026-12-26).txt"
+    macro = tmp_path / "Makro_Briefing(2026-12-26).txt"
+    trade_story = tmp_path / "Trade_Story_Universum(2026-12-26).json"
+    unrelated = tmp_path / "unrelated_large_source.txt"
+    market_package = tmp_path / "Trading_Radar_Market_First_Gemini_Evidenz.txt"
+    briefing.write_text("MARKET_FACT_SENTINEL", encoding="utf-8")
+    macro.write_text("MACRO_FACT_SENTINEL", encoding="utf-8")
+    trade_story.write_text("THESIS_FACT_SENTINEL", encoding="utf-8")
+    unrelated.write_text("UNRELATED_SENTINEL", encoding="utf-8")
+    market_package.write_text("FROZEN_MARKET_EVIDENCE_SENTINEL", encoding="utf-8")
+    inputs = {
+        "Briefing(2026-12-26).txt": str(briefing),
+        "Makro_Briefing(2026-12-26).txt": str(macro),
+        "Trade_Story_Universum(2026-12-26).json": str(trade_story),
+        "Unrelated": str(unrelated),
+        "Trading-Radar Market-First Datenpaket": str(market_package),
+    }
+
+    thesis_prompt = production._gemini_radar_targeted_retry_prompt(
+        "2. Thesen-Update", ORIGINAL, inputs, REQUIRED
+    )
+    assert "ausschließlich den fehlenden vollständigen Abschnitt" in thesis_prompt
+    assert "MARKET_FACT_SENTINEL" in thesis_prompt
+    assert "THESIS_FACT_SENTINEL" in thesis_prompt
+    assert "FROZEN_MARKET_EVIDENCE_SENTINEL" in thesis_prompt
+    assert "MARKET-FIRST-RETRY-VERTRAG" in thesis_prompt
+    assert "UNRELATED_SENTINEL" not in thesis_prompt
+    assert len(thesis_prompt) < 60000
+
+    macro_prompt = production._gemini_radar_targeted_macro_retry_prompt(
+        ORIGINAL, inputs, REQUIRED
+    )
+    assert "ausschließlich einen vollständigen, eigenständigen Block" in macro_prompt
+    assert "MACRO_FACT_SENTINEL" in macro_prompt
+    assert "FROZEN_MARKET_EVIDENCE_SENTINEL" in macro_prompt
+    assert "MARKET-FIRST-RETRY-VERTRAG" in macro_prompt
+    assert "FÜNF-PHASEN-REPORTVERTRAG" in macro_prompt
+    assert len(macro_prompt) < 30000
