@@ -3343,3 +3343,29 @@ def test_sp500_gap_does_not_misclassify_nasdaq_or_russell_returns_on_same_summar
         "Index Russell 2000 (^RUT): letzter Schluss 2701.40; 1M +0.61%; 3M -4.80%."
     )
     assert gate._validate_five_part_live_market_delta_consistency(report) == []
+
+
+
+def test_live_market_gate_keeps_dated_predecessor_sp500_delta_separate_from_conflict_snapshot():
+    report = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte (Vorher: 6984.58 (Datenstichtag: 2026-12-14) → Nachher: 6974.08 (Datenstichtag: 2026-12-16); Quelle: Yahoo Finance (^GSPC)).
+2. [GEÄNDERT] S&P 500 Index (^GSPC) 1M-Performance -5.97% (Vorher: -8.01% (Datenstichtag: 2026-12-14) → Nachher: -5.97% (Datenstichtag: 2026-12-16); Quelle: Yahoo Finance (^GSPC)).
+<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->
+Marktregime: Datenlage gemischt.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; 1M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^GSPC); Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.06 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+    assert gate._validate_five_part_live_market_delta_consistency(report) == []

@@ -160,3 +160,36 @@ Portfolio-Sentinel.
     assert "RS-Sentinel." in sections[4]
     assert "Kandidaten-Sentinel." in sections[5]
     assert "Portfolio-Sentinel." in sections[6]
+
+
+
+def test_identical_duplicate_macro_fields_are_collapsed_before_validation():
+    duplicate_retry = VALID_MACRO_RETRY.replace(
+        "Status: GEMISCHT",
+        "Status: GEMISCHT\nStatus: GEMISCHT",
+    ).replace(
+        "Gegenbelege: Einzelne Frühindikatoren sprechen für eine Stabilisierung.",
+        "Gegenbelege: Einzelne Frühindikatoren sprechen für eine Stabilisierung.\n"
+        "Gegenbelege: Einzelne Frühindikatoren sprechen für eine Stabilisierung.",
+    )
+    repaired, errors = production._gemini_radar_macro_block_repair(
+        ORIGINAL, duplicate_retry, REQUIRED
+    )
+    assert errors == []
+    section = production._gemini_radar_abschnitte(repaired, REQUIRED)[REQUIRED[0]]
+    macro = production._gemini_radar_macro_block_extract(section)
+    assert len(__import__("re").findall(r"(?im)^Status:", macro)) == 1
+    assert len(__import__("re").findall(r"(?im)^Gegenbelege:", macro)) == 1
+    assert validate_macro_phase_block(section) == []
+
+
+def test_conflicting_duplicate_macro_fields_are_rejected_without_selection():
+    conflicting_retry = VALID_MACRO_RETRY.replace(
+        "Status: GEMISCHT",
+        "Status: GEMISCHT\nStatus: EINDEUTIG",
+    )
+    unchanged, errors = production._gemini_radar_macro_block_repair(
+        ORIGINAL, conflicting_retry, REQUIRED
+    )
+    assert unchanged == ORIGINAL
+    assert any("widersprüchliche Werte" in error for error in errors)

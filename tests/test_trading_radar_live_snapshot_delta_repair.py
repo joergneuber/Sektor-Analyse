@@ -645,3 +645,95 @@ def test_final_sync_updates_flattened_current_claims_but_preserves_embedded_pred
     assert "[GEÄNDERT] DXY erreicht 106.16" in summary
     assert "(Vorher: VIX bei 24.61 → Nachher: VIX bei 23.77)" in summary
     assert "(Vorher: DXY bei 105.92 → Nachher: DXY bei 106.62)" in summary
+
+
+
+def test_dated_sp500_delta_is_preserved_as_history_when_current_snapshot_has_source_conflict():
+    report = """1. Trading-Radar
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte (Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-16) (Vorher: 6984.58 → Nachher: 6974.08).
+2. [GEÄNDERT] S&P 500 Index (^GSPC) 1M-Performance -5.97% (Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-16) (Vorher: -8.01% → Nachher: -5.97%).
+
+Indizes/Marktbreite: S&P 500 aktuell nicht verfügbar.
+Zinsen/Renditen: US-10J-Rendite: 5.03%.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; 1M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^GSPC); Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.06 | Datenstichtag: 2026-12-24
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Thesen-Update
+Thesen.
+3. Ereignisradar
+Keine.
+4. Assetklassenvergleich
+Beispiel.
+5. Technische Kandidaten
+Keine.
+6. Portfolio & Risiko
+Keine.
+7. MSCI-Vergleich
+Keine.
+8. Daten-/Prüfanhang
+Keine.
+"""
+    repaired = radar._trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+        report, None
+    )
+    assert "S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte" in repaired
+    assert "S&P 500 Index (^GSPC) 1M-Performance -5.97%" in repaired
+    assert "Datenstichtag: 2026-12-16" in repaired
+    assert "Datenstichtag: 2026-12-24" in repaired
+
+
+
+def test_final_five_part_sync_uses_explicit_history_markers_without_legacy_evidence_heading():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte (Datenstichtag: 2026-12-16) (Vorher: 6984.58 → Nachher: 6974.08).
+
+Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 4.98% (Quelle: Yahoo Finance (^TNX), Datenstichtag: 2026-12-17).
+Dollar/Liquidität/Volatilität: US-Dollar-Index DXY (DX-Y.NYB): 106.62 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-16); VIX: 15.0 (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-16).
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 14.82 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-24
+- Dollar-Proxy DXY (DX-Y.NYB): 106.06 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24
+- US-10J-Rendite (^TNX): 5.03% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-24
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+    marked, marker_findings = radar._trading_radar_historische_delta_grenzen_markieren(report)
+    assert marker_findings == []
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(marked)
+
+    assert findings == []
+    assert "S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte" in updated
+    assert "DXY (DX-Y.NYB) 106.06" in updated
+    assert "VIX: 14.82" in updated
+    assert "US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 5.03%" in updated
+    assert updated.count("TRADING_RADAR_HISTORICAL_DELTA_START") == 1
+    assert updated.count("TRADING_RADAR_HISTORICAL_DELTA_END") == 1
+
+
+
+def test_public_renderer_marks_historical_delta_before_final_live_market_sync():
+    with open(radar.__file__, encoding="utf-8") as source_file:
+        source = source_file.read()
+    render_start = source.index(
+        "text, _five_part_findings = _render_trading_radar_five_part_report("
+    )
+    marker_call = source.index(
+        "text, historical_delta_findings = _trading_radar_historische_delta_grenzen_markieren(text)",
+        render_start,
+    )
+    sync_call = source.index(
+        "text, final_dxy_findings = _trading_radar_five_part_live_market_summary_synchronisieren(text)",
+        render_start,
+    )
+    assert marker_call < sync_call

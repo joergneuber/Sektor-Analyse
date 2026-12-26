@@ -1047,3 +1047,119 @@ def test_sp500_delta_evidence_keeps_strict_single_metric_rule_for_wrong_pairs():
     )
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
     assert any("Vorher-/Nachher-Belege" in error for error in errors), errors
+
+
+
+def public_report(delta_lines):
+    return f"""1. Gesamtmarkt und Marktregime
+Hauptthese: Beispiel.
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+{delta_lines}
+
+Marktregime: Datenlage gemischt.
+Zinsen/Renditen: 4.8%.
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Portfolio.
+"""
+
+
+def test_public_delta_canonicalizer_uses_current_evidence_boundary_and_emits_removed_list():
+    previous = public_report(
+        "1. ISM Manufacturing PMI bei 55.5.\n2. VIX bei 23.81."
+    )
+    current = public_report("1. [GEÄNDERT] ISM Manufacturing PMI bei 56.0.")
+
+    canonical = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+
+    assert "[GEÄNDERT] ISM Manufacturing PMI 56.0 (Vorher: 55.5 → Nachher: 56.0)." in canonical
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" in canonical
+    assert "- VIX bei 23.81." in canonical
+    assert canonical.index("ENTFALLEN AUS DER DELTA-LISTE:") < canonical.index("Marktregime:")
+
+
+def test_public_post_render_audit_accepts_canonical_delta_and_markers():
+    previous = public_report(
+        "1. ISM Manufacturing PMI bei 55.5.\n2. VIX bei 23.81."
+    )
+    current = public_report("1. [GEÄNDERT] ISM Manufacturing PMI bei 56.0.")
+    canonical = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    marked, findings = radar._trading_radar_historische_delta_grenzen_markieren(canonical)
+
+    assert findings == []
+    assert marked.count("TRADING_RADAR_HISTORICAL_DELTA_START") == 1
+    assert marked.count("TRADING_RADAR_HISTORICAL_DELTA_END") == 1
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(marked, previous) == []
+
+
+
+def test_public_delta_canonicalizer_lists_all_removed_claims_when_no_current_claim_remains():
+    previous = public_report("1. VIX bei 23.81.")
+    current = public_report("")
+    canonical = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+    assert "Vorberichtvergleich: VERIFIZIERT" in canonical
+    assert "ENTFALLEN AUS DER DELTA-LISTE:" in canonical
+    assert "- VIX bei 23.81." in canonical
+
+
+def test_post_render_delta_fail_closed_removes_unverified_classifications():
+    current = public_report(
+        "1. [GEÄNDERT] S&P 500 (^GSPC) bei 6974.08 "
+        "(Vorher: 6984.58 → Nachher: 6974.08)."
+    )
+    marked, findings = radar._trading_radar_historische_delta_grenzen_markieren(current)
+    assert findings == []
+    safe, findings = radar._trading_radar_vorbericht_delta_nicht_verifizierbar(marked)
+    assert findings == []
+    assert "Vorberichtvergleich: NICHT VERIFIZIERBAR" in safe
+    assert "Keine verifizierbaren Delta-Aussagen." in safe
+    assert "[GEÄNDERT]" not in safe
+    assert "6974.08" not in safe
+
+
+
+def test_sp500_multi_metric_delta_is_split_and_keeps_original_before_after_provenance():
+    previous_claim = (
+        "Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von 6984.58 "
+        "bei einer 1M-Performance von -8.01% "
+        "(Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-14)."
+    )
+    current_claim = (
+        "Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von 6974.08 "
+        "bei einer 1M-Performance von -5.97% "
+        "(Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-16) "
+        "(Vorher: „Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von "
+        "6984.58 bei einer 1M-Performance von -8.01% "
+        "(Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-14).“ → "
+        "Nachher: „Der S&P 500 Index (^GSPC) verzeichnet einen letzten Schlusskurs von "
+        "6974.08 bei einer 1M-Performance von -5.97% "
+        "(Quelle: Yahoo Finance (^GSPC), Datenstichtag: 2026-12-16).“)."
+    )
+    previous = public_report("1. " + previous_claim)
+    current = public_report("1. [GEÄNDERT] " + current_claim)
+
+    canonical = radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    )
+
+    assert canonical.count("[GEÄNDERT]") == 2
+    assert "S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte" in canonical
+    assert "S&P 500 Index (^GSPC) 1M-Performance -5.97%" in canonical
+    assert "Vorher: 6984.58 (Datenstichtag: 2026-12-14)" in canonical
+    assert "Nachher: 6974.08 (Datenstichtag: 2026-12-16)" in canonical
+    assert "Vorher: -8.01% (Datenstichtag: 2026-12-14)" in canonical
+    assert "Nachher: -5.97% (Datenstichtag: 2026-12-16)" in canonical
+    assert "Quelle: Yahoo Finance (^GSPC)" in canonical
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(canonical, previous) == []

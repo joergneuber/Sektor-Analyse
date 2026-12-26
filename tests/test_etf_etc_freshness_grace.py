@@ -289,6 +289,16 @@ def test_provider_quality_gate_uses_historical_cutoff_only_for_etf_etc(
         assert gate_calls[0]["as_of"] == expected_as_of
 
 
+
+def test_historical_frame_as_of_handles_timezone_aware_daily_index():
+    frame = _quality_frame("2026-11-23")
+    frame.index = frame.index.tz_localize("America/New_York")
+
+    result = quality_gate.historical_frame_as_of(frame, ticker="PPFD.SG")
+
+    assert result == pd.Timestamp("2026-11-23T23:59:00Z")
+
+
 def test_verify_open_positions_accepts_one_stale_etf_session(tmp_path, monkeypatch):
     positions = tmp_path / "Offene_Positionen.csv"
     positions.write_text(
