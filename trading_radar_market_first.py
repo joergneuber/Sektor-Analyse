@@ -2206,9 +2206,36 @@ def append_live_market_snapshot(
             return report_text, ["Markt-Snapshot vorhanden, aber Einfügeposition für Indizes/Marktbreite fehlt."]
         report_text = inserted
     elif len(breadth_field_matches) > 1:
-        return report_text, [
-            f"Markt-Snapshot nicht veröffentlicht: Indizes/Marktbreite-Feld ist nicht eindeutig (Anzahl={len(breadth_field_matches)})."
-        ]
+        # Gemini can emit both legacy labels for the same market field. The
+        # values above have already been rebuilt from this one immutable
+        # snapshot, so retaining both copies would be duplication, not extra
+        # evidence. Collapse them to one canonical field while preserving any
+        # distinct Kurzbegründung prefix. Never choose between competing data:
+        # the replacement contains only canonical_market_field.
+        line_matches = []
+        prefixes = []
+        for match in breadth_field_matches:
+            line_start = report_text.rfind("\n", 0, match.start()) + 1
+            line_end = report_text.find("\n", match.end())
+            if line_end < 0:
+                line_end = len(report_text)
+            raw_line = report_text[line_start:line_end]
+            body = raw_line.split(":", 1)[1] if ":" in raw_line else ""
+            prefix_match = re.match(
+                r"(?is)\s*(Kurzbegründung\s*:\s*.*?)(?=;\s*(?:Index\s+|Volatilität\s+VIX|Dollar-Proxy\s+DXY|Anleihe-ETF|Marktbreite)\b|$)",
+                body,
+            )
+            if prefix_match:
+                prefix = prefix_match.group(1).strip(" ;.")
+                if prefix and prefix not in prefixes:
+                    prefixes.append(prefix)
+            line_matches.append((line_start, line_end))
+        indent_match = re.match(r"^[ \t]*", report_text[line_matches[0][0]:line_matches[0][1]])
+        indent = indent_match.group(0) if indent_match else ""
+        canonical_prefix = ("; ".join(prefixes) + "; ") if prefixes else ""
+        replacement = indent + "Indizes/Marktbreite: " + canonical_prefix + canonical_market_field
+        for index, (line_start, line_end) in reversed(list(enumerate(line_matches))):
+            report_text = report_text[:line_start] + (replacement if index == 0 else "") + report_text[line_end:]
 
     risk_field_pattern = (
         r"(?im)^([ \t]*(?:[-*•]\s*)?(?:\*\*)?Dollar/Liquidität/Volatilität"

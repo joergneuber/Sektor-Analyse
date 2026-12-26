@@ -23084,6 +23084,24 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     for field_name, field_line in canonical_fields:
         updated_body = _upsert_canonical_field(updated_body, field_name, field_line)
 
+    # The legacy writer may carry a second numeric ^TNX snapshot annotation
+    # on the Zinsen/Renditen line. Once the primary claim above has been rebound
+    # to the same-run dated snapshot, keep exactly that one canonical claim.
+    # The separate non-numeric evidence line remains available below.
+    if us10y_row:
+        cleaned_lines = []
+        for original_line in updated_body.splitlines(keepends=True):
+            line_body = original_line.rstrip("\r\n")
+            line_ending = original_line[len(line_body):]
+            if re.match(r"(?i)^[ \t]*(?:[-*•]\s*)?(?:\*\*)?Zinsen/Renditen(?:\*\*)?\s*:", line_body):
+                line_body = re.sub(
+                    r"(?i)\s*\|\s*Live-Snapshot\s*\(\^TNX\)\s*:[^\r\n]*$",
+                    "",
+                    line_body,
+                )
+            cleaned_lines.append(line_body + line_ending)
+        updated_body = "".join(cleaned_lines)
+
     result = text[:body_start] + updated_body + text[body_end:]
 
     # Removed predecessor deltas are historical audit context, not current

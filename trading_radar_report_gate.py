@@ -4247,14 +4247,25 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
                 if not _is_explicit_predecessor_value(line, match.start())
             ]
             if changed:
-                if len(after_matches) != 1:
-                    errors.append(
-                        f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen Nachher-Wert enthalten."
-                    )
-                if len(current_matches) != 1:
-                    errors.append(
-                        f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen aktuellen Wert im Aussagewortlaut enthalten."
-                    )
+                explicit_sp_gap_delta = bool(
+                    sp_conflict_gap and is_sp
+                    and not after_matches and not current_matches
+                    and len(list(re.finditer(
+                        r"(?i)Nachher\s*:\s*NICHT VERFÜGBAR\s*\(DATA_QUALITY_CONFLICT\)", line
+                    ))) == 1
+                    and len(list(re.finditer(
+                        r"(?i)Schlusskurs\s+NICHT VERFÜGBAR\s*\(DATA_QUALITY_CONFLICT\)", line
+                    ))) == 1
+                )
+                if not explicit_sp_gap_delta:
+                    if len(after_matches) != 1:
+                        errors.append(
+                            f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen Nachher-Wert enthalten."
+                        )
+                    if len(current_matches) != 1:
+                        errors.append(
+                            f"Live-Markt-Konsistenz: [GEÄNDERT]-Delta für {label} muss genau einen aktuellen Wert im Aussagewortlaut enthalten."
+                        )
             values = [m.group(1) for m in current_matches]
             values.extend(m.group(1) for m in after_matches)
             if sp_conflict_gap and is_sp and values:
@@ -4790,8 +4801,8 @@ def _validate_five_part_macro_gate_coherence(text: str, *, require_macro: bool =
     if not executive:
         return ["Makro-Gate-Konsistenz: Abschnitt 1 fehlt."]
     macro_blocks = list(re.finditer(
-        r"(?ims)^\s*(?:#{1,6}\s*)?MAKROPHASE\s*\r?\n"
-        r"(?P<body>.*?)(?=^\s*---\s*$|^<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)",
+        r"(?ims)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*\r?\n"
+        r"(?P<body>.*?)(?=^[ \t]*---[ \t]*$|^<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START|\Z)",
         executive,
     ))
     if len(macro_blocks) != 1:
@@ -4799,6 +4810,11 @@ def _validate_five_part_macro_gate_coherence(text: str, *, require_macro: bool =
             return []
         return ["Makro-Gate-Konsistenz: genau ein kanonischer MAKROPHASE-Block erforderlich."]
     body = macro_blocks[0].group("body")
+    # Some legacy fixtures contain a bare MAKROPHASE heading as prose without
+    # the canonical block. Keep those non-production fixtures compatible when
+    # macro validation is optional; production passes require_macro=True.
+    if not require_macro and not re.search(r"(?im)^[ \t]*Status[ \t]*:", body):
+        return []
     status = re.search(
         r"(?im)^\s*Status\s*:\s*(EINDEUTIG|ÜBERGANG|GEMISCHT|NICHT EINDEUTIG)\s*$",
         body,

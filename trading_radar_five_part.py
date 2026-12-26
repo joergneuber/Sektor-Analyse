@@ -975,7 +975,8 @@ def normalize_public_report_tokens(report: str) -> str:
     # be mistaken for an approved phase classification.
     macro_block = re.compile(
         r"(?ims)(^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*\r?\n)"
-        r"(?P<body>.*?)(?=^[ \t]*---[ \t]*$|^<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)"
+        r"(?P<body>.*?)(?=^[ \t]*---[ \t]*$|^<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START|"
+        r"^[ \t]*(?:#{1,6}[ \t]*)?2[.·][ \t]*(?:Relative Stärke und Kapitalrotation|Thesen-Update)\b|\Z)"
     )
 
     def _clarify_macro_gates(match):

@@ -278,10 +278,11 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
     )
     snapshot_body = snapshot_match.group(1) if snapshot_match else ""
 
-    def _snapshot_has_explicit_conflict_gap(ticker, reason):
-        """Accept unknown conflict dates only when the same-run snapshot itself
-        proves an explicit, dated, non-numeric SOURCE_CONFLICT gap and no current
-        numeric claim for that ticker survives elsewhere in the report.
+    def _snapshot_has_explicit_conflict_gap(ticker, reason, *, require_no_numeric_claims=True):
+        """Accept only an explicit, dated, non-numeric same-run conflict gap.
+
+        The optional structural-only check is used before the delta repair below;
+        the normal check still requires that no current numeric claim survives.
         """
         if str(reason).strip().upper() != "YF_SOURCE_CLOSE_CONFLICT":
             return False
@@ -309,6 +310,8 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         row_date = _re.search(r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", row)
         if not row_date or row_date.group(1) != report_market_date.isoformat():
             return False
+        if not require_no_numeric_claims:
+            return True
         # Do not let an explicit gap coexist with a current numeric close/return
         # in another public section. Historical and predecessor claims are exempt.
         for line in report_text.splitlines():
@@ -349,6 +352,59 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             return _dt.date.fromisoformat(matches[0].group(1)) > latest_conflict_date
         except ValueError:
             return False
+
+    # If the current snapshot explicitly records a Yahoo source conflict, the
+    # predecessor delta must not retain a numeric Nachher value. Preserve the
+    # historical Vorher value, but replace both the current headline close and
+    # Nachher with an explicit unavailable marker. This is a data-gap statement,
+    # not a fallback or estimate.
+    text = report_text
+    for item in conflicts:
+        conflict_dates = set(_re.findall(r"20\d{2}-\d{2}-\d{2}", item["dates"]))
+        if conflict_dates or not _snapshot_has_explicit_conflict_gap(
+            item["ticker"], item["reason"], require_no_numeric_claims=False
+        ):
+            continue
+        delta_start = _re.search(
+            r"(?im)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
+            r"(?:\*\*|__)?\s*:", text,
+        )
+        if not delta_start:
+            continue
+        delta_tail = text[delta_start.end():]
+        delta_end = _re.search(
+            r"(?im)^[ \t]*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:",
+            delta_tail,
+        )
+        if not delta_end:
+            continue
+        block_end = delta_start.end() + delta_end.start()
+        delta_block = text[delta_start.end():block_end]
+        rewritten = []
+        changed = False
+        for original in delta_block.splitlines(keepends=True):
+            content = original.rstrip("\r\n")
+            ending = original[len(content):]
+            if item["ticker"] in content:
+                current_close, count_close = _re.subn(
+                    r"(?i)(Schlusskurs(?:\s+von)?\s*)[+-]?\d+(?:[.,]\d+)?",
+                    r"\1NICHT VERFÜGBAR (DATA_QUALITY_CONFLICT)",
+                    content,
+                    count=1,
+                )
+                current_after, count_after = _re.subn(
+                    r"(?i)(Nachher\s*:\s*)[+-]?\d+(?:[.,]\d+)?",
+                    r"\1NICHT VERFÜGBAR (DATA_QUALITY_CONFLICT)",
+                    current_close,
+                    count=1,
+                )
+                if count_close or count_after:
+                    content = current_after
+                    changed = True
+            rewritten.append(content + ending)
+        if changed:
+            text = text[:delta_start.end()] + "".join(rewritten) + text[block_end:]
+    report_text = text
 
     applicable_conflicts = []
     for item in conflicts:
