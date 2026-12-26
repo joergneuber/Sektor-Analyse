@@ -4949,14 +4949,11 @@ def test_partial_sector_breadth_uses_one_observation_and_discloses_missing_cover
     )
 
     canonical_rows = [line for line in result.splitlines() if "SMA50-Sektorbreite:" in line]
-    assert len(canonical_rows) == 2
+    assert len(canonical_rows) == 1
     import re
-    observations = [
-        re.search(r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", line).group(1)
-        for line in canonical_rows
-    ]
-    assert observations[0] == observations[1]
-    observation = observations[0]
+    observation = re.search(
+        r"SMA50-Sektorbreite: (.*?nicht abgedeckt=[^.]+\.)", canonical_rows[0]
+    ).group(1)
     assert "Universum=11" in observation
     assert "Coverage=9/11" in observation
     assert "Status=PARTIAL" in observation
@@ -4966,8 +4963,16 @@ def test_partial_sector_breadth_uses_one_observation_and_discloses_missing_cover
     assert "Kurzbegründung: neutral" in market_field
     assert "Datenstichtag: 2026-09-18" in market_field
     assert "2026-09-17" not in market_field
-    separate_field = next(line for line in result.splitlines() if line.startswith("Indizes und Marktbreite:"))
-    assert "2026-09-18" in separate_field and "2026-09-17" not in separate_field
+    dollar_summary = next(
+        line for line in result.splitlines()
+        if line.startswith("Dollar/Liquidität/Volatilität:")
+    )
+    assert "DXY: 115.80" in dollar_summary
+    assert "2026-09-18" in dollar_summary and "2026-09-17" not in dollar_summary
+    assert not any(
+        line.startswith("Indizes und Marktbreite:")
+        for line in result.splitlines()
+    )
 
 
 
