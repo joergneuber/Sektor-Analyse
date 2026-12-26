@@ -93,11 +93,17 @@ def repair_report_text(report_text: str) -> tuple[str, list[str]]:
     try:
         text = production.normalize_market_first_report_structure(text)
         text = production._trading_radar_normalize_public_tokens(text)
+        # The public normalizer removes the legacy Makro-Gate label. Keep the
+        # production US-10Y narrative de-duplication in the replay path too;
+        # the repair function must therefore support a gate-less macro block.
+        text = production._trading_radar_makrophase_us10y_narrative_sperren(text)
         # Match production's post-render sequence: synchronize all snapshot-
         # backed index, breadth and sector-RS claims before the narrower final
         # VIX/DXY/US10Y pass. The replay previously skipped this stage, leaving
         # stale breadth percentages such as 3/11 (18.2%) beside a 3/11 snapshot.
+        text = production._trading_radar_kanonische_us10y_zeile_normalisieren(text)
         text = production._trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren(text)
+        text = production._trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren(text)
         # The production renderer binds all current 3M sector-RS claims to the
         # run-bound Adj-Close matrix. Historical replay must apply the same step;
         # otherwise stale XLE values/dates survive and the later M-11 gate blocks.
