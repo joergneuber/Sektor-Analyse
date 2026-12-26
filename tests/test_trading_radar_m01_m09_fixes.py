@@ -983,6 +983,16 @@ def test_m05_missing_thesis_json_uses_one_bounded_structured_retry(monkeypatch, 
             "Marktbeobachtung mit belastbaren gelieferten Zahlen und relativer Stärke. " * 30
             if index in (1, 4) else f"Vorhandener Abschnitt {index}."
         )
+        if index == 1:
+            content += "\n\n" + "\n".join((
+                "MAKROPHASE", "Status: EINDEUTIG", "Phase: Aufschwung",
+                "Sonderzustand: KEINER", "Übergang nach:",
+                "Kurzbegründung: Test-Makrophase mit belegter Testbeobachtung.",
+                "Stützende Evidenz: Testquelle mit dokumentiertem Datenstand.",
+                "Gegenbelege: Gegenbeobachtung im Testbericht dokumentiert.",
+                "Datenlücken und Revisionen: Keine zusätzlichen Testdatenlücken.",
+                "Makro-Gate: FREIGEGEBEN",
+            ))
         report_parts.append(heading + "\n" + content)
     first_report = "\n\n".join(report_parts)
     structured = {

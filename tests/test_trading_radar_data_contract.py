@@ -731,7 +731,7 @@ class TradingRadarDataContractTests(unittest.TestCase):
 
         self.assertIn("Trading-Radar-Eigenlauf-Vollstaendigkeitsretry", function)
         self.assertIn(":vollstaendigkeits-retry", function)
-        self.assertIn("if radar_text and missing:", function)
+        self.assertIn("if radar_text and (missing or macro_errors):", function)
         self.assertIn("_gemini_fallback_status_datei(\"write\", fehlermeldung)", function)
         self.assertIn('_gemini_fallback_status_datei(\n                "write", f"{type(exc).__name__}: {exc}"', function)
         self.assertIn(

@@ -33,6 +33,19 @@ def test_run506095_replay_repairs_vix_using_same_run_snapshot_and_removes_stale_
     assert original == FIXTURE.read_text(encoding="utf-8")
 
 
+def test_historical_replay_pipeline_runs_full_deterministic_repairs_without_findings():
+    from scripts.replay_trading_radar_report import repair_report_text
+
+    original = FIXTURE.read_text(encoding="utf-8")
+    replayed, findings = repair_report_text(original)
+
+    assert findings == []
+    assert "Cboe Volatility Index (^VIX): 17.39" in replayed
+    assert "23.77 statt 17.39" not in replayed
+    assert "Volatilität VIX: 17.39" in replayed
+    assert "TRADING_RADAR_FACHLICH_FINAL=" not in replayed
+
+
 def test_run506095_replay_is_idempotent_and_preserves_macro_blocker():
     original = FIXTURE.read_text(encoding="utf-8")
 
@@ -66,6 +79,64 @@ def test_replay_fails_closed_when_snapshot_has_no_unique_dated_vix_observation()
     assert "Cboe Volatility Index (^VIX): 23.77" in replayed
 
 
+def test_us10y_narrative_cleanup_runs_after_public_normalizer_removes_legacy_gate():
+    from trading_radar_neuauswertung import normalize_market_first_report_structure
+
+    fixture = (
+        Path(__file__).resolve().parent
+        / "fixtures"
+        / "trading_radar_run49828990419_original.txt"
+    )
+    normalized = normalize_market_first_report_structure(
+        fixture.read_text(encoding="utf-8")
+    )
+    assert "Makro-Gate:" not in normalized
+
+    repaired = production._trading_radar_makrophase_us10y_narrative_sperren(normalized)
+
+    assert "4.86% (Quelle: Yahoo Finance, Schlusskurs 2026-12-14)" not in repaired
+    assert "wird in der kanonischen Zinsen/Renditen-Zeile ausgewiesen" in repaired
+    assert "US-10J-Rendite (^TNX): 4.84%" in repaired
+
+
+def test_us10y_cleanup_without_safe_macro_boundary_preserves_canonical_numeric_row():
+    report = """1. Trading-Radar
+MAKROPHASE
+Status: EINDEUTIG
+Phase: Aufschwung
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Test-Makrophase.
+Stützende Evidenz: Testquelle.
+Gegenbelege: Testgegenbeleg.
+Datenlücken und Revisionen: Keine.
+Die Rendite der 10-jährigen US-Staatsanleihen verharrt bei 4.86% (Quelle: Yahoo Finance, Schlusskurs 2026-12-14).
+Zinsen/Renditen: US-10J-Rendite (^TNX): 4.84% (Quelle: Yahoo Finance (^TNX)).
+2. Thesen-Update
+"""
+    repaired = production._trading_radar_makrophase_us10y_narrative_sperren(report)
+
+    assert "4.86% (Quelle: Yahoo Finance, Schlusskurs 2026-12-14)" not in repaired
+    assert "US-10J-Rendite (^TNX): 4.84%" in repaired
+
+
+def test_us10y_cleanup_without_any_boundary_does_not_rewrite_canonical_row():
+    report = """1. Trading-Radar
+MAKROPHASE
+Status: EINDEUTIG
+Phase: Aufschwung
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Die Rendite der 10-jährigen US-Staatsanleihen verharrt bei 4.86% (Quelle: Yahoo Finance, Schlusskurs 2026-12-14).
+US-10J-Rendite (^TNX): 4.84% (Quelle: Yahoo Finance (^TNX)).
+2. Thesen-Update
+"""
+    repaired = production._trading_radar_makrophase_us10y_narrative_sperren(report)
+
+    assert "4.86% (Quelle: Yahoo Finance, Schlusskurs 2026-12-14)" not in repaired
+    assert "US-10J-Rendite (^TNX): 4.84%" in repaired
+
+
 def test_replay_runs_full_market_snapshot_sync_before_narrow_final_sync():
     import ast
 
@@ -87,13 +158,19 @@ def test_replay_runs_full_market_snapshot_sync_before_narrow_final_sync():
             calls.append((node.func.attr, node.lineno))
         elif isinstance(node.func, ast.Name):
             calls.append((node.func.id, node.lineno))
+    macro_us10y_cleanup = next(line for name, line in calls
+                               if name == "_trading_radar_makrophase_us10y_narrative_sperren")
+    canonical_us10y = next(line for name, line in calls
+                           if name == "_trading_radar_kanonische_us10y_zeile_normalisieren")
     full_sync = next(line for name, line in calls
                      if name == "_trading_radar_marktkennzahlen_aus_live_snapshot_synchronisieren")
     sector_rs_sync = next(line for name, line in calls
                           if name == "synchronize_public_sector_rs_claims")
     final_sync = next(line for name, line in calls
                       if name == "_trading_radar_five_part_live_market_summary_synchronisieren")
-    assert full_sync < sector_rs_sync < final_sync
+    additional_snapshot_sync = next(line for name, line in calls
+                                    if name == "_trading_radar_live_snapshot_weitere_kennzahlen_synchronisieren")
+    assert macro_us10y_cleanup < canonical_us10y < full_sync < additional_snapshot_sync < sector_rs_sync < final_sync
 
 
 def test_historical_replay_applies_canonical_sector_rs_value_and_date_to_current_claims():

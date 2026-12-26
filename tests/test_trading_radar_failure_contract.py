@@ -36,6 +36,26 @@ def load_radar_module():
     return module
 
 
+def _valid_radar_report():
+    """Complete deterministic response fixture; avoids unintended macro repair calls."""
+    return "\n".join((
+        "1. Trading-Radar",
+        "MAKROPHASE",
+        "Status: EINDEUTIG",
+        "Phase: Aufschwung",
+        "Sonderzustand: KEINER",
+        "Übergang nach:",
+        "Kurzbegründung: Test-Makrophase mit belegter Testbeobachtung.",
+        "Stützende Evidenz: Testquelle mit dokumentiertem Datenstand.",
+        "Gegenbelege: Gegenbeobachtung im Testbericht dokumentiert.",
+        "Datenlücken und Revisionen: Keine zusätzlichen Testdatenlücken.",
+        "Makro-Gate: FREIGEGEBEN",
+        "2. Thesen-Update", "3. Ereignisradar", "4. Assetklassenvergleich",
+        "5. Technische Kandidaten", "6. Portfolio & Risiko",
+        "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
+    ))
+
+
 class TradingRadarFailureContractTests(unittest.TestCase):
     def test_gemini_503_and_429_never_become_successful_radar_reports(self):
         """API-Fehler muessen NICHT_FINAL/REQUEST_FEHLER setzen und Fallback markieren."""
@@ -103,11 +123,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
                 radar._gemini_503_failed_models_by_request.clear()
                 radar._gemini_503_failures_this_run.clear()
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
                 class FakeModels:
                     def generate_content(self, model, contents, config):
                         calls.append(model)
@@ -166,11 +182,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
                     return 100
                 radar._gemini_tokenzahl = fake_token_count
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
 
                 class FakeModels:
                     def generate_content(self, model, contents, config):
@@ -235,11 +247,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
                         raise RuntimeError("503 UNAVAILABLE: high demand")
                     return 100
                 radar._gemini_tokenzahl = fake_token_count
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
                 calls = []
                 class FakeModels:
                     def generate_content(self, model, contents, config):
@@ -299,14 +307,14 @@ class TradingRadarFailureContractTests(unittest.TestCase):
 
     def test_workflow_records_not_run_gates_and_nicht_final_after_gemini_failure(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(workflow.count("|| 'NOT_RUN'"), 6)
+        self.assertEqual(workflow.count("|| 'NOT_RUN'"), 9)
         # The report-check output is authoritative. It feeds both evidence
         # gates, the audit artifact name, Drive/mail and the terminal job gate.
         self.assertEqual(
             workflow.count(
                 "steps.trading-radar-report-check.outputs.TRADING_RADAR_FACHLICH_FINAL || 'NICHT_FINAL'"
             ),
-            6,
+            7,
         )
 
     def test_standalone_radar_switches_model_after_transient_429_and_timeout(self):
@@ -338,11 +346,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
                     radar._gemini_503_failed_models_by_request.clear()
                     radar._gemini_503_failures_this_run.clear()
                     calls = []
-                    report = "\n".join((
-                        "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                        "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                        "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                    ))
+                    report = _valid_radar_report()
                     class FakeModels:
                         def generate_content(self, model, contents, config):
                             calls.append(model)
@@ -494,11 +498,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
 
                 radar._gemini_tokenzahl = fake_token_count
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
 
                 class FakeModels:
                     def generate_content(self, model, contents, config):
@@ -557,11 +557,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
                 radar.lade_offenen_positionen_check_tab2 = lambda: "TAB-2 TESTDATEN"
                 radar._gemini_tokenzahl = lambda *a, **k: 100
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
                 rpm_error = (
                     "429 RESOURCE_EXHAUSTED: quotaId="
                     "'GenerateRequestsPerMinutePerProjectPerModel-FreeTier' "
@@ -632,11 +628,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
 
                 radar._gemini_tokenzahl = fake_token_count
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
 
                 class FakeModels:
                     def generate_content(self, model, contents, config):
@@ -697,11 +689,7 @@ class TradingRadarFailureContractTests(unittest.TestCase):
 
                 radar._gemini_tokenzahl = fake_token_count
                 calls = []
-                report = "\n".join((
-                    "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
-                    "4. Assetklassenvergleich", "5. Technische Kandidaten",
-                    "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
-                ))
+                report = _valid_radar_report()
 
                 class FakeModels:
                     def generate_content(self, model, contents, config):

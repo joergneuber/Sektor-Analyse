@@ -262,6 +262,10 @@ def test_final_job_gate_runs_after_diagnostics_and_only_greenlights_final_report
             "TRADING_RADAR_FACHLICH_FINAL": final,
             "TRADING_RADAR_REPORT_OUTCOME": report,
             "TRADING_RADAR_EVIDENCE_OUTCOME": evidence,
+            "TRADING_RADAR_DATA_REGISTRY_OUTCOME": "success",
+            "TRADING_RADAR_ARCHIVE_BUILD_OUTCOME": "success",
+            "TRADING_RADAR_ARCHIVE_ARTIFACT_OUTCOME": "success",
+            "TRADING_RADAR_ARCHIVE_DRIVE_OUTCOME": "success",
         })
         return subprocess.run(
             ["bash", "-euo", "pipefail", "-c", command],
