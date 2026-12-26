@@ -28245,9 +28245,23 @@ def _trading_radar_makrophase_us10y_narrative_sperren(text):
         r"(?im)^[ \t]*Makro-Gate[ \t]*:",
         section_text[macro.end():],
     )
-    if not gate:
-        return text
-    macro_end = macro.end() + gate.end()
+    if gate:
+        macro_end = macro.end() + gate.end()
+    else:
+        # The public five-part normalizer removes the legacy Makro-Gate field.
+        # Still bound the macro block before the deterministic market rows or
+        # live snapshot so the narrative de-duplication below always runs.
+        following = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]+|"
+            r"(?:Indizes/Marktbreite|Zinsen/Renditen|"
+            r"Dollar/Liquidität/Volatilität|Marktregime)[ \t]*:|"
+            r"<!--[ \t]*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START)",
+            section_text[macro.end():],
+        )
+        # If no intermediate marker is available, the containing section is
+        # the safe outer boundary. Numeric edits below are restricted to the
+        # four macro evidence fields, so canonical market rows remain intact.
+        macro_end = macro.end() + following.start() if following else len(section_text)
     macro_block = section_text[macro.end():macro_end]
     # A ticker-normalization pass can leave an unresolved pseudo-name and an
     # unfinished source-conflict clause inside the macro rationale. The two
@@ -28298,7 +28312,22 @@ def _trading_radar_makrophase_us10y_narrative_sperren(text):
         r"(?:(?:bei|:|=)\s*)?"
         r"[+-]?\d+(?:[.,]\d+)?\s*(?:%|Prozent)(?!\w)"
     )
-    cleaned = us10y_numeric.sub("erhöhte Nominalrendite", macro_block)
+    # Restrict numeric replacement to the macro evidence fields. If the
+    # normalized block has no safe terminator, the slice may extend to the end
+    # of section 1; canonical Zinsen/Renditen rows must remain untouched.
+    macro_numeric_labels = re.compile(
+        r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*|__)?"
+        r"(?:Kurzbegründung|Stützende Evidenz|Gegenbelege|Datenlücken und Revisionen)"
+        r"(?:\*\*|__)?\s*:"
+    )
+    cleaned_lines = []
+    for line in macro_block.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        content = line[:-len(ending)] if ending else line
+        if macro_numeric_labels.match(content):
+            content = us10y_numeric.sub("erhöhte Nominalrendite", content)
+        cleaned_lines.append(content + ending)
+    cleaned = "".join(cleaned_lines)
     updated_section = (
         section_text[:macro.end()] + cleaned + section_text[macro_end:]
         if cleaned != macro_block or macro_block != original_macro_block
