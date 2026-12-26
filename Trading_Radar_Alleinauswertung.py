@@ -89,6 +89,7 @@ import io
 from collections import defaultdict
 from trading_radar_neuauswertung import (
     FIVE_PHASE_REPORT_CONTRACT, audit_market_first_content, normalize_market_first_report_structure,
+    validate_macro_phase_block,
 )
 from trading_radar_shared_market import build_shared_market_snapshot_fetchers
 from trading_radar_market_first import append_live_market_snapshot, restore_live_market_snapshot_block, downgrade_ohlcv_affected_candidates, normalize_event_section, report_explicitly_declares_no_technical_candidates, report_has_explicit_empty_candidate_groups, get_candidate_section_body, validate_ohlcv_audit, SECTOR_ETF_LABELS
@@ -8739,6 +8740,56 @@ def _gemini_radar_abschnitte_zusammenfuehren(original, ergaenzung, required, feh
     return "\n\n".join(merged[heading] for heading in required), []
 
 
+def _gemini_radar_macro_block_extract(text):
+    """Extrahiert genau einen eigenständigen MAKROPHASE-Block aus Retry-Text."""
+    value = str(text or "")
+    headings = list(re.finditer(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$", value
+    ))
+    if len(headings) != 1:
+        return None
+    start = headings[0].start()
+    following = re.search(r"(?m)^[ \t]*#{1,6}[ \t]+", value[headings[0].end():])
+    end = headings[0].end() + following.start() if following else len(value)
+    block = value[start:end].strip()
+    return block if block else None
+
+
+def _gemini_radar_macro_block_repair(report_text, retry_text, required):
+    """Übernimmt nur einen vollständig validierten Makrophasenblock aus dem Retry."""
+    sections = _gemini_radar_abschnitte(report_text, required)
+    executive = sections.get("1. Trading-Radar")
+    if not executive:
+        return report_text, ["MAKROPHASE: Abschnitt 1 für gezielte Ergänzung fehlt"]
+    candidate = _gemini_radar_macro_block_extract(retry_text)
+    if not candidate:
+        return report_text, ["MAKROPHASE: Retry lieferte keinen eindeutigen Einzelblock"]
+
+    heading_pattern = re.compile(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$"
+    )
+    existing = list(heading_pattern.finditer(executive))
+    if len(existing) > 1:
+        return report_text, [f"MAKROPHASE: vorhandener Block ist mehrdeutig ({len(existing)})"]
+    if existing:
+        start = existing[0].start()
+        following = re.search(
+            r"(?m)^[ \t]*#{1,6}[ \t]+", executive[existing[0].end():]
+        )
+        end = existing[0].end() + following.start() if following else len(executive)
+        repaired_executive = (executive[:start].rstrip() + "\n\n" + candidate
+                              + ("\n\n" + executive[end:].lstrip() if executive[end:].strip() else ""))
+    else:
+        repaired_executive = executive.rstrip() + "\n\n" + candidate
+
+    errors = validate_macro_phase_block(repaired_executive)
+    if errors:
+        return report_text, errors
+    sections["1. Trading-Radar"] = repaired_executive.strip()
+    repaired_report = "\n\n".join(sections[heading] for heading in required)
+    return repaired_report, []
+
+
 def _trading_radar_thesenregister_prompt_context(register_path=None):
     """Compact, hash-bound register context for Gemini; never truncate JSON."""
     path = Path(register_path or (Path.cwd() / ".trading_radar_thesen.json"))
@@ -9177,26 +9228,42 @@ __QUELLEN__
         )
         parsed_sections = _gemini_radar_abschnitte(radar_text, required)
         missing = [heading for heading in required if heading not in parsed_sections]
+        macro_errors = validate_macro_phase_block(
+            parsed_sections.get("1. Trading-Radar", "")
+        )
 
-        # Ein gezielter Abschnitts-Retry ergänzt nur fehlende Pflichtabschnitte.
-        # Bereits gelieferte Abschnitte bleiben erhalten; unvollständige Antworten
-        # werden weiterhin nicht gespeichert oder publiziert.
-        if radar_text and missing:
+        # Der Vollständigkeits-Retry prüft neben den acht Überschriften auch den
+        # kanonischen Makrophasenblock. Ein fehlender/ungültiger Block wird gezielt
+        # nachgefordert; die übrigen bereits gelieferten Abschnitte bleiben erhalten.
+        if radar_text and (missing or macro_errors):
+            retry_target = (
+                ", ".join(missing) if missing
+                else "ausschließlich den ungültigen kanonischen MAKROPHASE-Block in Abschnitt 1"
+            )
             print(
-                "TRADING_RADAR_RETRY | unvollstaendige Antwort; fehlend="
-                + ", ".join(missing)
+                "TRADING_RADAR_RETRY | unvollstaendige Antwort; fehlend/ungueltig="
+                + retry_target
                 + " | starte genau einen Vollstaendigkeits-Retry."
             )
             retry_prompt = (
                 prompt
                 + "\n\nVERBINDLICHER ABSCHNITTS-RETRY: Die vorherige Antwort enthielt "
-                "bereits einen Bericht, aber folgende Pflichtabschnitte fehlten: "
-                + ", ".join(missing)
-                + ". Gib NUR diese fehlenden Abschnitte vollständig aus und verwende dafür "
+                "bereits einen Bericht, aber folgende Pflichtbestandteile fehlten oder waren "
+                "ungültig: " + retry_target
+                + ". Gib NUR diese fehlenden Bestandteile vollständig aus und verwende dafür "
                 "die exakten vorgegebenen Überschriften. Wiederhole keine anderen Abschnitte. "
-                "Halte die Antwort auf die angeforderten Abschnitte beschränkt. Fehlende Daten "
+                "Halte die Antwort auf die angeforderten Bestandteile beschränkt. Fehlende Daten "
                 "ausdrücklich als nicht verfügbar kennzeichnen und nichts erfinden."
             )
+            if macro_errors:
+                retry_prompt += (
+                    "\n\nZUSÄTZLICHE PFLICHT: Der Abschnitt 1 enthält keinen gültigen "
+                    "kanonischen MAKROPHASE-Block. Gib zusätzlich ausschließlich einen "
+                    "vollständigen Block ab '### MAKROPHASE' mit sämtlichen Feldern des "
+                    "unveränderten Fünf-Phasen-Reportvertrags aus. Keine Phase, Evidenz, "
+                    "Quelle, Zahl oder Gate-Freigabe erfinden. Bei fehlender Grundlage die "
+                    "vorgesehenen Status-/Datenlückenfelder korrekt ausweisen."
+                )
             retry_contents = [retry_prompt]
             retry_label = "Trading-Radar-Eigenlauf-Vollstaendigkeitsretry"
             retry_token_count = _gemini_tokenzahl(
@@ -9225,6 +9292,17 @@ __QUELLEN__
                     "TRADING_RADAR_RETRY_SECTION_MISSING | fehlend nach gezielter Ergänzung="
                     + ", ".join(missing)
                 )
+            if macro_errors:
+                radar_text, remaining_macro_errors = _gemini_radar_macro_block_repair(
+                    radar_text, retry_text, required
+                )
+                if remaining_macro_errors:
+                    print(
+                        "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
+                        + " | ".join(remaining_macro_errors)
+                    )
+                else:
+                    print("TRADING_RADAR_RETRY_MACROPHASE_REPAIRED | kanonischer Block validiert")
 
         # The standalone Radar prompt must produce the structured thesis payload
         # consumed by update_register(). It is requested immediately after section 2;
