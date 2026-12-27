@@ -2916,10 +2916,12 @@ def _trading_radar_vorbericht_vergleichsgrund(
 ):
     """Return why a predecessor cannot be used for a deterministic comparison.
 
-    A public five-part report is compared only with another public five-part
-    report. Legacy eight-part reports remain readable for legacy fallback, but
-    are not silently treated as a valid baseline for the new public contract.
-    A predecessor must also carry exactly one FINAL marker.
+    The report schemas are not treated as interchangeable as whole documents.
+    The predecessor delta extractor is a deliberately narrower shared contract:
+    it reads only the Executive delta list from either the legacy eight-part or
+    public five-part layout. A public report may therefore compare against a
+    legacy predecessor when that predecessor is structurally valid and carries
+    exactly one FINAL marker. A predecessor must also carry exactly one FINAL marker.
     """
     previous = str(vorheriger_vorbericht or "").lstrip("\ufeff\r\n \t")
     if not previous or not _trading_radar_vorbericht_text_gueltig(previous):
@@ -2938,12 +2940,9 @@ def _trading_radar_vorbericht_vergleichsgrund(
         return "Der Vorgängerbericht ist nicht eindeutig als FINAL gekennzeichnet."
     if not current_public and final_markers and final_markers != ["FINAL"]:
         return "Der Vorgängerbericht ist nicht eindeutig als FINAL gekennzeichnet."
-    if current_public and not previous_public:
-        return (
-            "Der Vorgängerbericht nutzt das Legacy-8-Abschnittsformat; "
-            "ein schemaübergreifender Vergleich mit dem öffentlichen "
-            "5-Abschnittsvertrag ist nicht zulässig."
-        )
+    # Cross-schema comparison is permitted only for the isolated Executive
+    # delta list. vergleiche_trading_radar_vorberichte() matches canonical
+    # metric identities first and retains fail-closed behavior for ambiguity.
     if not current_public and previous_public:
         return (
             "Der Vorgängerbericht nutzt das öffentliche 5-Abschnittsformat; "

@@ -4150,6 +4150,31 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
         and re.search(r"(?i)Status\s*:\s*SOURCE_CONFLICT", sp_snapshot_line)
         and re.search(r"(?i)Grund\s*:\s*SOURCE_CONFLICT", sp_snapshot_line)
     )
+    if sp_conflict_gap:
+        # The S&P source conflict is one same-run fact. The RS matrix must not
+        # relabel that same unavailable observation as a missing session.
+        matrix_sp_rows = [
+            line for line in relative.splitlines()
+            if re.search(r"(?i)S&P\s*500\s*\(\^GSPC\)", line)
+            and re.search(r"(?i)\b1M\b", line)
+            and re.search(r"(?i)\b3M\b", line)
+        ]
+        if len(matrix_sp_rows) != 1:
+            errors.append(
+                "Live-Markt-Konsistenz: Bei aktivem S&P-500-Quellenkonflikt muss die kanonische "
+                "RS-Matrix genau eine S&P-500-Zeile mit 1M und 3M enthalten "
+                f"(gefunden: {len(matrix_sp_rows)})."
+            )
+        else:
+            matrix_sp_line = matrix_sp_rows[0]
+            if (
+                matrix_sp_line.count("YF_SOURCE_CLOSE_CONFLICT") != 2
+                or "NO_EXACT_SESSION_OR_NO_DATA" in matrix_sp_line
+            ):
+                errors.append(
+                    "Live-Markt-Konsistenz: S&P-500-Quellenkonflikt im Snapshot und in der RS-Matrix "
+                    "muss für 1M und 3M denselben Grund YF_SOURCE_CLOSE_CONFLICT ausweisen."
+                )
     expected_sp = None if sp_conflict_gap else read_unique(
         r"^\s*-\s*Index\s+[^:\r\n]*\^GSPC[^:\r\n]*:\s*letzter Schluss\s*"
         r"([0-9]+(?:[.,][0-9]+)?)", "S&P-500-Schlussstand"

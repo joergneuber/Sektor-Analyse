@@ -2736,7 +2736,11 @@ def append_live_market_snapshot(
             rejected_reason = market_rejections.get(sym)
             r1 = r3 = None
             reason1 = reason3 = "NONE"
-            if rejected_reason == "SOURCE_CONFLICT":
+            if rejected_reason in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"}:
+                # The shared Yahoo fetcher emits the fully qualified reason.
+                # Preserve the same root cause in both the Live-Snapshot and
+                # the canonical RS matrix; never downgrade a source conflict
+                # to a missing-session diagnosis.
                 reason1 = reason3 = "SOURCE_CONFLICT"
             elif (eligible is None or eligible.empty or common_cutoff is None
                   or eligible.index[-1].date() != common_cutoff.date()):
@@ -2763,10 +2767,14 @@ def append_live_market_snapshot(
                         else:
                             r3 = (last / base3 - 1) * 100
             reason1_detail = (
+                "YF_SOURCE_CLOSE_CONFLICT (Datenlücke: widersprüchliche Yahoo-Beobachtungen; keine Auswahl eines Endpunkts)"
+                if reason1 == "SOURCE_CONFLICT" else
                 "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
                 if reason1 == "NO_EXACT_SESSION_OR_NO_DATA" else reason1
             )
             reason3_detail = (
+                "YF_SOURCE_CLOSE_CONFLICT (Datenlücke: widersprüchliche Yahoo-Beobachtungen; keine Auswahl eines Endpunkts)"
+                if reason3 == "SOURCE_CONFLICT" else
                 "NO_EXACT_SESSION_OR_NO_DATA (Datenlücke: kein Kurs exakt am gemeinsamen Stichtag)"
                 if reason3 == "NO_EXACT_SESSION_OR_NO_DATA" else reason3
             )
