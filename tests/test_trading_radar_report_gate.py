@@ -3369,3 +3369,25 @@ Keine.
 Portfolio.
 """
     assert gate._validate_five_part_live_market_delta_consistency(report) == []
+
+
+def test_live_market_gate_does_not_bind_source_only_us10y_reference_to_following_tips_value():
+    report = """1. Gesamtmarkt und Marktregime
+Haupthese: Restriktives Zinsumfeld mit Nominalzinsen (10J-Treasury-Rendite (Quelle: Yahoo Finance (US 10Y Treasury Yield (^TNX)), Datenstichtag: 2026-12-16) und stabilen Realzinsen (10Y TIPS, Serie: FRED: DFII10, bei 2.86 %, Quelle: FRED DFII10, Datenstand: 2026-12-22).
+Zinsen/Renditen: US-10J-Rendite (US 10Y Treasury Yield (^TNX)): 5.03% (Quelle: Yahoo Finance (US 10Y Treasury Yield (^TNX)), Datenstichtag: 2026-12-24)
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): letzter Schluss 7000.00; 1M +1.00%; 3M +2.00%; Datenstichtag: 2026-12-24.
+- Dollar-Proxy DXY (DX-Y.NYB): 106.06 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24.
+- US-10J-Rendite (^TNX): 5.03% | Quelle: Yahoo Finance (^TNX); Datenstichtag: 2026-12-24.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Keine.
+3. Thesen, Szenarien und Vorschau
+Keine.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert findings == [], findings

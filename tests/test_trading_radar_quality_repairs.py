@@ -10,6 +10,7 @@ from trading_radar_quality_repairs import (
     synchronize_authoritative_tips_claims,
     normalize_market_breadth_stichtag_claims,
     deduplicate_finality_findings,
+    build_dxy_validator_input_audit,
 )
 
 MACRO = """Realzins 10Y TIPS: 2.81 | Datenstand=2026-12-16 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
@@ -296,3 +297,60 @@ Keine neue Portfolioauswirkung.
     assert not any("XLE" in item for item in persisted_thesis["counter_evidence"])
     assert "THESENREGISTER-VERGLEICH: PASS" in repaired
     assert "Wichtigste Gegenbelege: positive 3M-Relative-Stärke" not in repaired
+
+
+def test_dxy_audit_binds_trailing_instrument_source_date_not_nearest_unrelated_m2_date():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Dollar, Liquidität und Volatilität: DXY bei 106.06; "
+        "M2-Geldmenge: 23623.4000 Mrd. USD "
+        "(Quelle: FRED M2SL, Datenstand: 2026-11-01); "
+        "Chicago Fed NFCI: -0.4380 (Quelle: FRED NFCI, Datenstand: 2026-12-18); "
+        "VIX bei 14.82 (Quelle: Yahoo Finance (^VIX), Datenstichtag: 2026-12-24). "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-24)\n"
+    )
+    audit = build_dxy_validator_input_audit(report)
+    observations = audit["dxy_observations"]
+    assert len(observations) == 1
+    assert observations[0]["value"] == "106.06"
+    assert observations[0]["date"] == "2026-12-24"
+    assert observations[0]["source"] == "Yahoo Finance (DX-Y.NYB)"
+
+
+def test_dxy_audit_canonical_binding_passes_when_all_report_occurrences_use_snapshot_date(monkeypatch):
+    import pandas as pd
+    import trading_radar_data_registry as registry_module
+
+    class FakeRegistry:
+        def get(self, key):
+            assert key == "trading_radar:canonical_market_snapshot"
+            return {
+                "record_id": 135,
+                "metadata": {
+                    "snapshot_sha256": "2d5a1c86c8a7513cdc1ad7181333b4612fb0b10716d2bf5b5c164ccdf55ac37c",
+                    "risk_session": "2026-12-24",
+                },
+            }
+
+        def get_frame(self, key):
+            assert key == "market_cache:dataframe:yf:DX-Y.NYB"
+            return pd.DataFrame(
+                {"Close": [106.05999755859375]},
+                index=pd.DatetimeIndex(["2026-12-24"]),
+            )
+
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Dollar, Liquidität und Volatilität: DXY bei 106.06; "
+        "M2-Geldmenge: 23623.4000 Mrd. USD "
+        "(Quelle: FRED M2SL, Datenstand: 2026-11-01); "
+        "(Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-24)\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+        "- Zinsen / Dollar: DXY bei 106.06 (Quelle: Yahoo Finance (DX-Y.NYB), Datenstichtag: 2026-12-24).\n"
+    )
+    monkeypatch.setattr(registry_module, "get_registry", lambda: FakeRegistry())
+    audit = build_dxy_validator_input_audit(report)
+    binding = audit["canonical_registry_binding"]
+    assert binding["status"] == "PASS"
+    assert binding["matched_report_observations"] == 2
+    assert binding["report_observation_count"] == 2
