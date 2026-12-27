@@ -4864,6 +4864,12 @@ def test_shared_market_source_conflict_is_not_bypassed_by_single_symbol_retry():
     assert "Datenlücke: widersprüchliche Yahoo-Beobachtungen; keine Auswahl eines Endpunkts" in result
     assert "1M NICHT VERFÜGBAR" in result and "3M NICHT VERFÜGBAR" in result
     assert "S&P 500 (^GSPC) 1M NICHT VERFÜGBAR" in result
+    matrix_sp_line = next(
+        line for line in result.splitlines()
+        if "S&P 500 (^GSPC) 1M " in line
+    )
+    assert "YF_SOURCE_CLOSE_CONFLICT" in matrix_sp_line
+    assert "NO_EXACT_SESSION_OR_NO_DATA" not in matrix_sp_line
     assert "Datenstichtag: 2026-09-18; Quelle: Yahoo Finance (^GSPC); Status: NICHT VERFÜGBAR" in result
     assert "Nasdaq (^IXIC) 1M " in result and "3M " in result
     assert "Russell 2000 (^RUT) 1M " in result and "3M " in result

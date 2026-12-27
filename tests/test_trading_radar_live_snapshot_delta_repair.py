@@ -764,29 +764,29 @@ TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL
 """
 
 
-def test_legacy_eight_section_predecessor_is_not_compared_to_public_five_section_report():
+def test_legacy_eight_section_predecessor_can_supply_the_verified_executive_delta_baseline():
     previous = _report(
         "6900.00",
         "105.50",
         "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.",
     )
-    current = _public_report()
+    current = _public_report(
+        status="VERIFIZIERT",
+        delta_rows=(
+            "1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 7000.00 Punkten "
+            "(Vorher: 6900.00 → Nachher: 7000.00)."
+        ),
+    )
 
     reason = radar._trading_radar_vorbericht_vergleichsgrund(current, previous)
 
-    assert reason
-    assert "Legacy-8-Abschnittsformat" in reason
-    assert not radar._trading_radar_vorbericht_vergleich_kompatibel(current, previous)
-    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
-    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
-        current, previous
-    ) == current
-
-    explained = radar._trading_radar_vorbericht_kompatibilitaetshinweis_ergänzen(
-        current, reason
-    )
-    assert "Vorberichtvergleich: NICHT VERIFIZIERBAR" in explained
-    assert "Vergleichshinweis: Der Vorgängerbericht nutzt das Legacy-8-Abschnittsformat" in explained
+    assert reason is None
+    assert radar._trading_radar_vorbericht_vergleich_kompatibel(current, previous)
+    comparison = radar.vergleiche_trading_radar_vorberichte(previous, current)
+    assert comparison["status"] == "VERIFIZIERT"
+    assert len(comparison["geaendert"]) == 1
+    assert comparison["neu"] == []
+    assert comparison["unveraendert"] == []
 
 
 def test_public_five_section_predecessor_requires_a_unique_final_marker():
@@ -805,7 +805,7 @@ def test_public_five_section_predecessor_requires_a_unique_final_marker():
     assert not radar._trading_radar_vorbericht_vergleich_kompatibel(current, non_final)
 
 
-def test_incompatible_predecessor_rejects_model_supplied_delta_rows():
+def test_public_report_with_valid_legacy_predecessor_requires_verified_status_before_delta_rows():
     previous = _report(
         "6900.00",
         "105.50",
@@ -818,4 +818,4 @@ def test_incompatible_predecessor_rejects_model_supplied_delta_rows():
 
     findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
 
-    assert any("ohne gültigen Vorgänger" in item for item in findings)
+    assert any("gültiger Vorgänger vorhanden, aber Status VERIFIZIERT fehlt" in item for item in findings)

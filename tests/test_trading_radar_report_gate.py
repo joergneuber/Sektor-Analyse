@@ -3165,7 +3165,14 @@ def test_public_renderer_synchronizes_multiple_etfs_on_one_line_individually():
     assert gate._validate_five_part_sector_rs_consistency(synchronized) == []
 
 
-def _sp500_conflict_gap_report(extra_current_claim=""):
+def _sp500_conflict_gap_report(
+    extra_current_claim="",
+    matrix_line=(
+        "- S&P 500 (^GSPC) 1M NICHT VERFÜGBAR "
+        "(Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR "
+        "(Grund=YF_SOURCE_CLOSE_CONFLICT)"
+    ),
+):
     return f"""1. Gesamtmarkt und Marktregime
 {extra_current_claim}
 <!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
@@ -3173,6 +3180,7 @@ def _sp500_conflict_gap_report(extra_current_claim=""):
 - Dollar-Proxy DXY (DX-Y.NYB): 106.25 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-23.
 <!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
 2. Relative Stärke und Kapitalrotation
+{matrix_line}
 Keine aktuellen S&P-500-Kursclaims.
 3. Thesen, Szenarien und Vorschau
 Keine.
@@ -3187,6 +3195,43 @@ def test_live_market_gate_accepts_only_explicit_fail_closed_sp500_conflict_gap()
     report = _sp500_conflict_gap_report()
     assert gate._validate_five_part_live_market_delta_consistency(report) == []
 
+
+
+def test_live_market_gate_rejects_missing_sp500_row_in_rs_matrix_when_snapshot_conflicts():
+    report = _sp500_conflict_gap_report(matrix_line="")
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any(
+        "kanonische RS-Matrix genau eine S&P-500-Zeile" in item
+        and "gefunden: 0" in item
+        for item in findings
+    ), findings
+
+
+def test_live_market_gate_rejects_sp500_conflict_relabelled_as_missing_session_in_rs_matrix():
+    report = _sp500_conflict_gap_report(
+        matrix_line=(
+            "- S&P 500 (^GSPC) 1M NICHT VERFÜGBAR "
+            "(Grund=NO_EXACT_SESSION_OR_NO_DATA); 3M NICHT VERFÜGBAR "
+            "(Grund=NO_EXACT_SESSION_OR_NO_DATA)"
+        )
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert any(
+        "Snapshot und in der RS-Matrix" in item
+        and "YF_SOURCE_CLOSE_CONFLICT" in item
+        for item in findings
+    ), findings
+
+
+def test_live_market_gate_accepts_same_sp500_conflict_reason_in_rs_matrix():
+    report = _sp500_conflict_gap_report(
+        matrix_line=(
+            "- S&P 500 (^GSPC) 1M NICHT VERFÜGBAR "
+            "(Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR "
+            "(Grund=YF_SOURCE_CLOSE_CONFLICT)"
+        )
+    )
+    assert gate._validate_five_part_live_market_delta_consistency(report) == []
 
 def test_live_market_gate_rejects_numeric_sp500_fallback_when_conflict_gap_is_active():
     report = _sp500_conflict_gap_report(
@@ -3360,7 +3405,7 @@ Marktregime: Datenlage gemischt.
 - Dollar-Proxy DXY (DX-Y.NYB): 106.06 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-24.
 <!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
 2. Relative Stärke und Kapitalrotation
-Matrix.
+- S&P 500 (^GSPC) 1M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT); 3M NICHT VERFÜGBAR (Grund=YF_SOURCE_CLOSE_CONFLICT)
 3. Thesen, Szenarien und Vorschau
 Thesen.
 4. Technische Kandidaten und Trading
