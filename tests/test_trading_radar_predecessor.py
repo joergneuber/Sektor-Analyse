@@ -452,7 +452,11 @@ def test_output_gate_rejects_fabricated_before_after_numbers():
         "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
     )
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
-    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+    assert any(
+        "Vorher-/Nachher-Belege" in error
+        or "deterministische Gegenprüfung" in error
+        for error in errors
+    )
 
 
 def test_legacy_mode_uses_only_trading_radar_predecessor(tmp_path, monkeypatch):
@@ -742,7 +746,11 @@ def test_output_gate_rejects_two_values_for_same_strict_metric_in_one_claim():
         "Wichtigste Veränderungen seit dem letzten Bericht:\nVorberichtvergleich: VERIFIZIERT",
     )
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
-    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+    assert any(
+        "Vorher-/Nachher-Belege" in error
+        or "deterministische Gegenprüfung" in error
+        for error in errors
+    )
 
 
 
@@ -1067,6 +1075,7 @@ Thesen.
 Keine.
 5. Portfolio-Auswirkung
 Portfolio.
+TRADING_RADAR_FACHLICH_FINAL=FINAL
 """
 
 

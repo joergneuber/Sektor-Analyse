@@ -953,6 +953,7 @@ Keine Kandidaten.
 5. Portfolio-Auswirkung
 Keine zusätzlichen Zahlen.
 """
+    previous += "\nTRADING_RADAR_FACHLICH_FINAL=FINAL\n"
     updated = production._trading_radar_vorbericht_delta_ausgabe_kanonisieren(current, previous)
     delta = updated.split("Stärkste Belege:", 1)[0]
     assert "[GEÄNDERT] Realzins 10Y TIPS 2.81 %" in delta
@@ -1054,3 +1055,112 @@ Portfolio.
     assert "Status=COMPLETE" in line
     assert "Datenstichtag: 2026-12-23" in line
     assert "4/11" not in line
+
+
+def _metric_comparison_report(claims):
+    numbered = "\\n".join(
+        f"{index}. {claim}" for index, claim in enumerate(claims, 1)
+    )
+    return f"""1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+{numbered}
+Stärkste Belege: Keine zusätzlichen Messwerte.
+2. Relative Stärke und Kapitalrotation
+Keine Daten.
+3. Thesen, Szenarien und Vorschau
+Keine Thesen.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine zusätzlichen Zahlen.
+TRADING_RADAR_FACHLICH_FINAL=FINAL
+"""
+
+
+def test_metric_identity_matching_covers_tips_us10y_pmi_cpi_and_sector_rs():
+    import Trading_Radar_Alleinauswertung as production
+
+    cases = [
+        ("Realzins 10Y TIPS 2.80 %",
+         "Die 10Y-TIPS-Realrendite (FRED: DFII10) verzeichnet einen Wert von 2.81 %"),
+        ("US10Y_NOMINAL 4.12 %",
+         "10Y Treasury yield 4.15 %"),
+        ("ISM Manufacturing PMI 49.2",
+         "ISM Manufacturing PMI liegt bei 49.8"),
+        ("CPI 320.1",
+         "Verbraucherpreisindex CPI 321.0"),
+        ("XLE 3M Relative Strength +4.20 %",
+         "XLE 3M-Relative-Stärke +5.10 %"),
+    ]
+    for before, after in cases:
+        result = production.vergleiche_trading_radar_vorberichte(
+            _metric_comparison_report([before]),
+            _metric_comparison_report([after]),
+        )
+        assert result["status"] == "VERIFIZIERT", (before, after, result)
+        assert len(result["geaendert"]) == 1, (before, after, result)
+        assert not result["neu"] and not result["entfallen"], result
+
+
+def test_metric_identity_matching_marks_equal_alias_values_unchanged():
+    import Trading_Radar_Alleinauswertung as production
+
+    result = production.vergleiche_trading_radar_vorberichte(
+        _metric_comparison_report(["Realzins 10Y TIPS 2.80 %"]),
+        _metric_comparison_report([
+            "Die 10Y-TIPS-Realrendite (FRED: DFII10) beträgt 2.80 %"
+        ]),
+    )
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["unveraendert"]) == 1
+    assert not result["geaendert"]
+
+
+def test_metric_identity_matching_fails_closed_for_ambiguous_values():
+    import Trading_Radar_Alleinauswertung as production
+
+    result = production.vergleiche_trading_radar_vorberichte(
+        _metric_comparison_report(["Realzins 10Y TIPS 2.80 %"]),
+        _metric_comparison_report([
+            "Realzins 10Y TIPS 2.81 % und 10Y-TIPS-Realrendite 2.82 %"
+        ]),
+    )
+    assert result["status"] == "NICHT_VERIFIZIERBAR"
+
+
+def test_metric_identity_matching_fails_closed_for_duplicate_metric_observations():
+    import Trading_Radar_Alleinauswertung as production
+
+    result = production.vergleiche_trading_radar_vorberichte(
+        _metric_comparison_report([
+            "Realzins 10Y TIPS 2.80 %",
+            "10Y-TIPS-Realrendite 2.79 %",
+        ]),
+        _metric_comparison_report(["Realzins 10Y TIPS 2.81 %"]),
+    )
+    assert result["status"] == "NICHT_VERIFIZIERBAR"
+
+
+def test_narrative_matching_remains_available_without_metric_anchors():
+    import Trading_Radar_Alleinauswertung as production
+
+    result = production.vergleiche_trading_radar_vorberichte(
+        _metric_comparison_report(["Die defensive Marktbreite verbessert sich sichtbar"]),
+        _metric_comparison_report(["Die defensive Marktbreite verbessert sich deutlich"]),
+    )
+    assert result["status"] == "VERIFIZIERT"
+    assert len(result["geaendert"]) == 1
+
+
+def test_delta_metric_key_registry_includes_remaining_rate_and_fedwatch_metrics():
+    import Trading_Radar_Alleinauswertung as production
+
+    assert production._trading_radar_delta_metric_keys(
+        "US 2Y Treasury 4.10 %"
+    ) == ["US2Y_TREASURY"]
+    assert production._trading_radar_delta_metric_keys(
+        "Fed Funds Effective Rate 3.75 %"
+    ) == ["FED_FUNDS_EFFECTIVE_RATE"]
+    assert production._trading_radar_delta_metric_keys(
+        "CME FedWatch probability zu 55 %"
+    ) == ["CME_FEDWATCH_PROBABILITY"]

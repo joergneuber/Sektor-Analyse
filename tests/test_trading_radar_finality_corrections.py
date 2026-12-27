@@ -619,7 +619,11 @@ def test_output_gate_rejects_multiple_strict_metrics_in_one_changed_claim():
         "(Vorher: 4.8500 % → Nachher: 5.0600 %).",
     ]))
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
-    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+    assert any(
+        "Vorher-/Nachher-Belege" in error
+        or "deterministische Gegenprüfung" in error
+        for error in errors
+    )
 
 
 def test_output_gate_rejects_two_values_for_same_strict_metric_in_one_claim():
@@ -630,7 +634,11 @@ def test_output_gate_rejects_two_values_for_same_strict_metric_in_one_claim():
         "(Vorher: 4.8500 % → Nachher: 5.0600 %).",
     ]))
     errors = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
-    assert any("Vorher-/Nachher-Belege" in error for error in errors)
+    assert any(
+        "Vorher-/Nachher-Belege" in error
+        or "deterministische Gegenprüfung" in error
+        for error in errors
+    )
 
 
 def test_full_report_threshold_does_not_create_false_fed_funds_change():
