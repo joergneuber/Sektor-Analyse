@@ -1,3 +1,8 @@
+import json
+import re
+
+import Trading_Radar_Alleinauswertung as radar
+
 from trading_radar_quality_repairs import (
     reconcile_stale_tips_claims,
     remove_executive_duplicate_fragments,
@@ -198,3 +203,96 @@ def test_finality_finding_dedup_groups_hyphenated_sp500_root_and_keeps_all_paths
     assert "ROOT=SP500_SNAPSHOT/S&P500/UNDATED" in grouped[0]
     assert "Fundstellen (3)" in grouped[0]
     assert all(item in grouped[0] for item in findings)
+
+
+
+def test_post_render_sector_rs_polarity_repair_updates_report_and_register(tmp_path):
+    thesis = {
+        "thesis_id": "makro_zins_infrastruktur_2026",
+        "version": 43,
+        "updated_at": "2026-12-27T06:12:24+00:00",
+        "data_cutoff": "2026-12-27T06:12:24+00:00",
+        "thesis": (
+            "Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen "
+            "stützen physische Infrastruktur und Grundstoffe bei straffem monetärem Umfeld."
+        ),
+        "horizon": "Mittel- bis langfristig",
+        "alternative": "Rückfall in deflationäre Tendenzen oder abrupte Nachfrageschwäche.",
+        "evidence": [
+            "ISM Manufacturing PMI bei 55.4 (Quelle: ISM, Datenstand: Dezember 2026)",
+            "Realzins (10Y TIPS) bei 2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22)",
+        ],
+        "counter_evidence": [
+            "Edelmetall-Futures unter EMA200/WMA200 (Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98)",
+            "Energie-ETF (XLE) 3M-Relative-Stärke bei +4.63 % (Quelle: Alpaca Adjustment.ALL, Datenstichtag: 2026-12-24)",
+        ],
+        "confidence": "mittel",
+        "confirm_triggers": ["Anhaltende Stärke bei Energie- und Rohstoff-Futures"],
+        "invalidate_triggers": ["Einbruch von Rohöl- und Industriemetallpreisen unter ihre jeweiligen 200-Tage-Durchschnitte"],
+        "event_dependencies": ["FOMC_DECISION"],
+        "asset_classes": ["Energie/Rohstoffe", "Aktien/ETFs"],
+        "candidates": ["Nucor Corporation (NUE)"],
+        "status": "BESTÄTIGT",
+        "replaced_by": None,
+        "metric_snapshot": {},
+        "created_at": "2026-11-23T05:06:04+00:00",
+        "active": True,
+        "last_seen_at": "2026-12-27T06:47:40+00:00",
+    }
+    register_path = tmp_path / ".trading_radar_thesen.json"
+    register_path.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "updated_at": "2026-12-25T13:04:26+00:00",
+            "theses": [thesis],
+        }, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    report_thesis = dict(thesis)
+    report_thesis["updated_at"] = "2026-12-27T06:12:24+00:00"
+    report_json = {
+        "data_cutoff": "2026-12-27T06:12:24+00:00",
+        "theses": [report_thesis],
+    }
+    report = f"""1. Gesamtmarkt und Marktregime
+Wichtigste Gegenbelege: positive 3M-Relative-Stärke im Energie-ETF (XLE) bei +4.63 % (Quelle: Alpaca Adjustment.ALL, Datenstichtag: 2026-12-24).
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix
+- Energie-ETF (XLE) 1M-RS +0.11%; 3M-RS +4.63% (Quelle: Alpaca Adjustment.ALL; Datenstichtag: 2026-12-24)
+
+3. Thesen, Szenarien und Vorschau
+Wichtigste Gegenbelege: Energie-ETF (XLE) 3M-Relative-Stärke bei +4.63 %.
+```TRADING_RADAR_THESEN_JSON
+{json.dumps(report_json, ensure_ascii=False, indent=2)}
+```
+
+4. Technische Kandidaten und Trading
+Keine bestätigten Setups.
+
+5. Portfolio-Auswirkung
+Keine neue Portfolioauswirkung.
+"""
+
+    repaired, result = radar._trading_radar_post_render_sector_rs_polarity_repair(
+        report, register_path, "2026-12-27T06:12:24+00:00"
+    )
+
+    block = re.search(
+        r"```TRADING_RADAR_THESEN_JSON\s*(\{.*?\})\s*```",
+        repaired,
+        re.DOTALL,
+    )
+    assert block
+    repaired_thesis = json.loads(block.group(1))["theses"][0]
+    persisted_thesis = json.loads(register_path.read_text(encoding="utf-8"))["theses"][0]
+
+    assert result["updated"] is True
+    assert repaired_thesis["version"] == 44
+    assert any("XLE" in item for item in repaired_thesis["evidence"])
+    assert not any("XLE" in item for item in repaired_thesis["counter_evidence"])
+    assert persisted_thesis["version"] == 44
+    assert any("XLE" in item for item in persisted_thesis["evidence"])
+    assert not any("XLE" in item for item in persisted_thesis["counter_evidence"])
+    assert "THESENREGISTER-VERGLEICH: PASS" in repaired
+    assert "Wichtigste Gegenbelege: positive 3M-Relative-Stärke" not in repaired

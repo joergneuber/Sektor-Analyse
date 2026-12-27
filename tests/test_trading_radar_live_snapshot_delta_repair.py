@@ -33,6 +33,8 @@ Beispiel.
 Beispiel.
 8. Daten-/Prüfanhang
 Beispiel.
+
+TRADING_RADAR_FACHLICH_FINAL=FINAL
 """
 
 
@@ -737,3 +739,83 @@ def test_public_renderer_marks_historical_delta_before_final_live_market_sync():
         render_start,
     )
     assert marker_call < sync_call
+
+
+def _public_report(status="NICHT VERIFIZIERBAR", delta_rows="Keine verifizierbaren Delta-Aussagen."):
+    return f"""1. Gesamtmarkt und Marktregime
+
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: {status}
+{delta_rows}
+
+2. Relative Stärke und Kapitalrotation
+Sektorrotation.
+
+3. Thesen, Szenarien und Vorschau
+Szenario.
+
+4. Technische Kandidaten und Trading
+Keine bestätigten Setups.
+
+5. Portfolio-Auswirkung
+Keine neue Portfolioauswirkung.
+
+TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL
+"""
+
+
+def test_legacy_eight_section_predecessor_is_not_compared_to_public_five_section_report():
+    previous = _report(
+        "6900.00",
+        "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.",
+    )
+    current = _public_report()
+
+    reason = radar._trading_radar_vorbericht_vergleichsgrund(current, previous)
+
+    assert reason
+    assert "Legacy-8-Abschnittsformat" in reason
+    assert not radar._trading_radar_vorbericht_vergleich_kompatibel(current, previous)
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(current, previous) == []
+    assert radar._trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+        current, previous
+    ) == current
+
+    explained = radar._trading_radar_vorbericht_kompatibilitaetshinweis_ergänzen(
+        current, reason
+    )
+    assert "Vorberichtvergleich: NICHT VERIFIZIERBAR" in explained
+    assert "Vergleichshinweis: Der Vorgängerbericht nutzt das Legacy-8-Abschnittsformat" in explained
+
+
+def test_public_five_section_predecessor_requires_a_unique_final_marker():
+    previous = _public_report(
+        status="VERIFIZIERT",
+        delta_rows="1. [UNVERÄNDERT] ISM Manufacturing PMI 55.4",
+    ).replace("TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL", "TRADING_RADAR_FACHLICH_FINAL=FINAL")
+    current = _public_report()
+
+    assert radar._trading_radar_vorbericht_vergleich_kompatibel(current, previous)
+
+    non_final = previous.replace(
+        "TRADING_RADAR_FACHLICH_FINAL=FINAL",
+        "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
+    )
+    assert not radar._trading_radar_vorbericht_vergleich_kompatibel(current, non_final)
+
+
+def test_incompatible_predecessor_rejects_model_supplied_delta_rows():
+    previous = _report(
+        "6900.00",
+        "105.50",
+        "1. [UNVERÄNDERT] S&P 500 Index (^GSPC) bei 6900.00 Punkten.",
+    )
+    current = _public_report(
+        status="NICHT VERIFIZIERBAR",
+        delta_rows="1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 7200.00 Punkte",
+    )
+
+    findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+
+    assert any("ohne gültigen Vorgänger" in item for item in findings)
