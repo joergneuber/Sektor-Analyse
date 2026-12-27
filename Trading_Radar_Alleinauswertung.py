@@ -3655,6 +3655,9 @@ _TRADING_RADAR_DELTA_METRIC_PATTERNS = (
     ("ISM_MANUFACTURING_PMI", r"(?i)\bISM(?:\s+Manufacturing)?\s+PMI\b"),
     ("US10Y_TIPS_REAL_YIELD", r"(?i)\b(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|10Y[- ]TIPS[- ](?:Realrendite|Realzins|real\s+yield|Zins|Rendite)|TIPS[- ]Realrendite\s*10Y)\b"),
     ("US10Y_NOMINAL", r"(?i)\b(?:US10Y(?:_NOMINAL)?|10[- ]?jährige(?:\s+US)?[- ]?\s*Staatsanleihenrendite|US\s*10Y\s+Treasury)\b"),
+    ("US2Y_TREASURY", r"(?i)\bUS\s*2Y\s+Treasury\b"),
+    ("FED_FUNDS_EFFECTIVE_RATE", r"(?i)\bFed\s+Funds\s+Effective\s+Rate\b"),
+    ("CME_FEDWATCH_PROBABILITY", r"(?i)\bCME[- ]?FedWatch\b"),
     ("VIX_INDEX", r"(?i)\bVIX\b"),
     ("MARKET_BREADTH_SMA50", r"(?i)\bMarktbreite\b"),
 )
@@ -4571,135 +4574,180 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
 
 
 def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
-    """Klassifiziert 1.1-Aussagen deterministisch anhand zweier echter Reports.
-
-    Identische Aussagen werden zuerst exakt zugeordnet. Übrig gebliebene
-    Aussagen werden nur bei hinreichender Text-/Tokenähnlichkeit als geändert
-    gepaart; sonst gelten sie als neu bzw. entfallen. Kein Vorgänger oder ein
-    nicht unterstütztes Reportformat ergibt ausdrücklich NICHT VERIFIZIERBAR.
-    """
+    """Classify metric claims by unique metric identity before narrative similarity."""
     alt = _extrahiere_trading_radar_delta_aussagen(vorbericht)
     neu = _extrahiere_trading_radar_delta_aussagen(aktueller_bericht)
+    empty = {
+        "status": "NICHT_VERIFIZIERBAR",
+        "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
+    }
     if alt is None or neu is None:
-        return {
-            "status": "NICHT_VERIFIZIERBAR",
-            "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
-        }
+        return empty
 
     alt = _trading_radar_delta_aussagen_aufspalten(alt, vorbericht)
     neu = _trading_radar_delta_aussagen_aufspalten(
         neu, aktueller_bericht, vorheriger_vorbericht=vorbericht
     )
     if alt is None or neu is None:
-        return {
-            "status": "NICHT_VERIFIZIERBAR",
-            "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
-        }
+        return empty
 
-    alt_rest = list(alt)
-    neu_rest = list(neu)
-    unveraendert = []
-    for aussage in list(neu_rest):
-        norm = _normalisiere_trading_radar_delta_aussage(aussage)
-        index = next((i for i, candidate in enumerate(alt_rest)
-                      if _normalisiere_trading_radar_delta_aussage(candidate) == norm), None)
-        if index is not None:
-            unveraendert.append({"aussage": aussage, "vorher": alt_rest.pop(index)})
-            neu_rest.remove(aussage)
+    def _metric_index(claims):
+        records = {}
+        for index, claim in enumerate(claims):
+            metrics = _trading_radar_erkannte_kennzahlen(claim)
+            if len(metrics) > 1:
+                return None
+            if len(metrics) == 1:
+                records[index] = metrics[0]
+        return records
 
-    geaendert = []
-    moegliche_paare = []
-    stopwoerter = {"der", "die", "das", "ein", "eine", "einer", "einem", "einen", "und", "oder", "bei", "mit", "im", "in", "auf", "aus", "von", "zu", "den", "dem", "des", "sowie", "weiterhin", "aktuell", "liegt", "steht", "bleibt", "bleiben", "verbleibt", "zeigt", "sich", "ist", "sind", "wird", "werden"}
+    old_metrics = _metric_index(alt)
+    new_metrics = _metric_index(neu)
+    if old_metrics is None or new_metrics is None:
+        return empty
+
+    def _group_metrics(records):
+        grouped = {}
+        for index, (key, value) in records.items():
+            grouped.setdefault(key, []).append((index, value))
+        return grouped
+
+    old_groups = _group_metrics(old_metrics)
+    new_groups = _group_metrics(new_metrics)
+    used_old, used_new = set(), set()
+    geaendert, unveraendert = [], []
+
+    for key in sorted(old_groups.keys() & new_groups.keys()):
+        old_items, new_items = old_groups[key], new_groups[key]
+        # Conflicting values for one metric on the same side are ambiguous.
+        if len({value for _index, value in old_items}) > 1 or len(
+            {value for _index, value in new_items}
+        ) > 1:
+            return empty
+        # Identical duplicate rows are retained for the independent output gate
+        # to flag; pair them deterministically without greedy text similarity.
+        for (old_index, old_value), (new_index, new_value) in zip(
+            old_items, new_items
+        ):
+            used_old.add(old_index)
+            used_new.add(new_index)
+            if old_value == new_value:
+                # A primary PMI can be unchanged while newly added sub-indices
+                # materially change the statement. Preserve that as a narrative
+                # change rather than silently discarding the new evidence.
+                extra_pmi_detail = False
+                if key == "ISM_MANUFACTURING_PMI":
+                    old_numbers = _trading_radar_numerische_werte(alt[old_index])
+                    new_numbers = _trading_radar_numerische_werte(neu[new_index])
+                    old_numbers.remove(old_value) if old_value in old_numbers else None
+                    new_numbers.remove(new_value) if new_value in new_numbers else None
+                    extra_pmi_detail = bool(old_numbers != new_numbers and new_numbers)
+                if extra_pmi_detail:
+                    geaendert.append({
+                        "vorher": alt[old_index], "nachher": neu[new_index]
+                    })
+                else:
+                    unveraendert.append({
+                        "aussage": neu[new_index], "vorher": alt[old_index]
+                    })
+            else:
+                geaendert.append({
+                    "vorher": alt[old_index], "nachher": neu[new_index]
+                })
+
+    old_narrative = {
+        i: claim for i, claim in enumerate(alt) if i not in old_metrics
+    }
+    new_narrative = {
+        i: claim for i, claim in enumerate(neu) if i not in new_metrics
+    }
+
+    # Exact narrative identity first.
+    for new_index, new_claim in list(new_narrative.items()):
+        norm = _normalisiere_trading_radar_delta_aussage(new_claim)
+        old_index = next((
+            i for i, old_claim in old_narrative.items()
+            if _normalisiere_trading_radar_delta_aussage(old_claim) == norm
+        ), None)
+        if old_index is not None:
+            unveraendert.append({
+                "aussage": new_claim, "vorher": old_narrative.pop(old_index)
+            })
+            new_narrative.pop(new_index)
+
+    stopwoerter = {
+        "der", "die", "das", "ein", "eine", "einer", "einem", "einen",
+        "und", "oder", "bei", "mit", "im", "in", "auf", "aus", "von",
+        "zu", "den", "dem", "des", "sowie", "weiterhin", "aktuell",
+        "liegt", "steht", "bleibt", "bleiben", "verbleibt", "zeigt",
+        "sich", "ist", "sind", "wird", "werden",
+    }
 
     def _tokens(value):
         canonical = _normalisiere_trading_radar_delta_aussage(value)
-        canonical = re.sub(r"\bus10y\b|\b10 jahrige\b|\b10 jahrigen\b|\b10y\b", "tenyear", canonical)
-        canonical = re.sub(r"staatsanleihenrendite|staatsanleihe", "treasury", canonical)
-        canonical = re.sub(r"nominale?", "nominal", canonical)
         return {
             token for token in canonical.split()
             if len(token) > 2 and token not in stopwoerter
             and not re.fullmatch(r"\d+(?:[.,]\d+)?", token)
         }
 
-    def _hauptkennzahl(value):
-        return _trading_radar_hauptkennzahl(value)
-
-
-    for i, alt_text in enumerate(alt_rest):
-        alt_norm = _normalisiere_trading_radar_delta_aussage(alt_text)
-        alt_tokens = _tokens(alt_text)
-        for j, neu_text in enumerate(neu_rest):
-            neu_norm = _normalisiere_trading_radar_delta_aussage(neu_text)
-            neu_tokens = _tokens(neu_text)
-            alt_metric = _hauptkennzahl(alt_text)
-            neu_metric = _hauptkennzahl(neu_text)
-            # Never fuzzy-pair a uniquely identified metric with a narrative
-            # line that contains zero or multiple metric anchors. Such a line
-            # can mention several rates (e.g. nominal 10Y plus 10Y TIPS) and
-            # would otherwise steal the TIPS claim from the full-report
-            # evidence fallback. Metric-to-metric pairing requires one unique
-            # anchor on both sides; narrative-to-narrative pairing remains
-            # available when neither side has one.
-            if (alt_metric is None) != (neu_metric is None):
-                continue
-            if alt_metric and neu_metric and alt_metric[0] != neu_metric[0]:
-                continue
-            shared = len(alt_tokens & neu_tokens)
-            union = len(alt_tokens | neu_tokens) or 1
+    possible_pairs = []
+    for old_index, old_text in old_narrative.items():
+        old_tokens = _tokens(old_text)
+        for new_index, new_text in new_narrative.items():
+            new_tokens = _tokens(new_text)
+            shared = len(old_tokens & new_tokens)
+            union = len(old_tokens | new_tokens) or 1
             jaccard = shared / union
-            ratio = difflib.SequenceMatcher(None, alt_norm, neu_norm).ratio()
+            ratio = difflib.SequenceMatcher(
+                None,
+                _normalisiere_trading_radar_delta_aussage(old_text),
+                _normalisiere_trading_radar_delta_aussage(new_text),
+            ).ratio()
             if (
                 (shared >= 2 and (jaccard >= 0.15 or ratio >= 0.40))
                 or (shared >= 1 and ratio >= 0.55)
             ):
-                moegliche_paare.append((0.65 * jaccard + 0.35 * ratio, i, j))
-    verwendete_alt = set()
-    verwendete_neu = set()
-    for score, i, j in sorted(moegliche_paare, reverse=True):
-        if i in verwendete_alt or j in verwendete_neu:
+                possible_pairs.append((0.65 * jaccard + 0.35 * ratio,
+                                       old_index, new_index))
+
+    used_old_narrative, used_new_narrative = set(), set()
+    for score, old_index, new_index in sorted(possible_pairs, reverse=True):
+        if old_index in used_old_narrative or new_index in used_new_narrative:
             continue
-        verwendete_alt.add(i)
-        verwendete_neu.add(j)
-        alt_metric = _hauptkennzahl(alt_rest[i])
-        neu_metric = _hauptkennzahl(neu_rest[j])
-        gleiche_kennzahl = bool(
-            alt_metric and neu_metric
-            and alt_metric[0] == neu_metric[0]
-            and alt_metric[1] == neu_metric[1]
-        )
-        gleiche_zahlenbasis = bool(
-            gleiche_kennzahl
-            and _trading_radar_numerik_in_vorbericht_belegt(
-                neu_rest[j], vorbericht, alt_metric[0]
-            )
-        )
-        if gleiche_kennzahl and gleiche_zahlenbasis:
-            unveraendert.append({"aussage": neu_rest[j], "vorher": alt_rest[i]})
-        else:
-            geaendert.append({"vorher": alt_rest[i], "nachher": neu_rest[j]})
+        used_old_narrative.add(old_index)
+        used_new_narrative.add(new_index)
+        geaendert.append({
+            "vorher": old_narrative[old_index],
+            "nachher": new_narrative[new_index],
+        })
 
-    neu_aussagen = [value for i, value in enumerate(neu_rest) if i not in verwendete_neu]
-    entfallen = [value for i, value in enumerate(alt_rest) if i not in verwendete_alt]
+    neu_aussagen = [
+        claim for index, claim in new_narrative.items()
+        if index not in used_new_narrative
+    ] + [
+        claim for index, claim in enumerate(neu)
+        if index in new_metrics and index not in used_new
+    ]
+    entfallen = [
+        claim for index, claim in old_narrative.items()
+        if index not in used_old_narrative
+    ] + [
+        claim for index, claim in enumerate(alt)
+        if index in old_metrics and index not in used_old
+    ]
 
-    # Kennzahlen können im vorherigen Gesamtbericht bereits belegt sein,
-    # obwohl sie nicht in dessen Executive-Delta-Liste standen. Für eindeutige
-    # Kennzahlenanker wird deshalb der vollständige Vorbericht geprüft.
+    # A metric may already be evidenced in the full predecessor, even if it
+    # was absent from the predecessor's executive delta list.
     for aussage in list(neu_aussagen):
-        metric = _hauptkennzahl(aussage)
+        metric = _trading_radar_hauptkennzahl(aussage)
         if not metric:
             continue
         key, value = metric
         previous_values = _trading_radar_kennzahlwerte(vorbericht, key)
         unique_previous_values = set(previous_values)
         if len(unique_previous_values) > 1:
-            # Widersprüchliche Messwerte derselben Kennzahl im Vorgänger
-            # erlauben weder NEU noch GEÄNDERT. Der gesamte Vergleich ist
-            # fachlich nicht eindeutig und muss vom Gate abgelehnt werden.
-            return {
-                "status": "NICHT_VERIFIZIERBAR",
-                "neu": [], "geaendert": [], "unveraendert": [], "entfallen": [],
-            }
+            return empty
         if not unique_previous_values:
             continue
         previous_value = next(iter(unique_previous_values))
@@ -4716,12 +4764,6 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
             })
             neu_aussagen.remove(aussage)
         elif previous_line:
-            # Ein eindeutiger, abweichender Messwert im vollständigen
-            # Vorgängerbericht ist eine Änderung – auch wenn die Kennzahl
-            # dort nicht in der Executive-Delta-Liste stand. The source line
-            # can contain several unrelated metrics; serialize only the
-            # already-verified metric/value pair so the later renderer does
-            # not reject a valid change because the provenance line is broad.
             neu_aussagen.remove(aussage)
             geaendert.append({
                 "vorher": _trading_radar_delta_metric_claim(key, previous_value),
@@ -4735,6 +4777,7 @@ def vergleiche_trading_radar_vorberichte(vorbericht, aktueller_bericht):
         "unveraendert": unveraendert,
         "entfallen": entfallen,
     }
+
 
 
 def lade_letzte_auswertung_von_drive():
