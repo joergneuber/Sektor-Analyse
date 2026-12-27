@@ -372,7 +372,7 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
     api_key = str(os.getenv("TWELVEDATA_API_KEY", "")).strip()
     if not api_key:
         raise RuntimeError("TWELVEDATA_API_KEY fehlt in den Repository-Secrets.")
-    params = {
+    base_params = {
         "symbol": "PPFD",
         "mic_code": "XSTU",
         "interval": "1day",
@@ -380,32 +380,65 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
         "order": "ASC",
         "apikey": api_key,
     }
+    # Twelve Data documents both the MIC parameter and the SYMBOL:EXCHANGE
+    # notation. Some instrument routes resolve only through the latter. Try
+    # the explicit MIC form first; on a genuine not-found response, retry once
+    # using the documented exchange-qualified symbol. Metadata validation below
+    # remains mandatory, so this cannot silently accept another listing.
+    request_variants = [
+        base_params,
+        {
+            **{key: value for key, value in base_params.items() if key != "mic_code"},
+            "symbol": "PPFD:XSTU",
+        },
+    ]
     payload = None
-    for attempt in range(1, 5):
-        try:
-            response = requests.get(
-                f"{TWELVEDATA_BASE_URL}/time_series",
-                params=params, timeout=60,
-                headers={"User-Agent": "Sektor-Analyse/1.0"},
-            )
-        except requests.RequestException:
-            if attempt < 4:
+    last_not_found = None
+    for variant_index, params in enumerate(request_variants):
+        for attempt in range(1, 5):
+            try:
+                response = requests.get(
+                    f"{TWELVEDATA_BASE_URL}/time_series",
+                    params=params, timeout=60,
+                    headers={"User-Agent": "Sektor-Analyse/1.0"},
+                )
+            except requests.RequestException:
+                if attempt < 4:
+                    time.sleep(10 * (2 ** (attempt - 1)))
+                    continue
+                raise
+            if response.status_code == 404:
+                last_not_found = "HTTP 404"
+                break
+            if response.status_code == 429:
+                if attempt < 4:
+                    time.sleep(65)
+                    continue
+                response.raise_for_status()
+            if response.status_code in (500, 502, 503, 504, 522) and attempt < 4:
                 time.sleep(10 * (2 ** (attempt - 1)))
                 continue
-            raise
-        if response.status_code == 429:
-            if attempt < 4:
-                time.sleep(65)
-                continue
             response.raise_for_status()
-        if response.status_code in (500, 502, 503, 504, 522) and attempt < 4:
-            time.sleep(10 * (2 ** (attempt - 1)))
-            continue
-        response.raise_for_status()
-        payload = response.json()
-        break
+            candidate = response.json()
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("status") == "error"
+                and (
+                    str(candidate.get("code")) == "404"
+                    or "not found" in str(candidate.get("message") or "").casefold()
+                )
+            ):
+                last_not_found = str(candidate.get("message") or "API 404")
+                break
+            payload = candidate
+            break
+        if payload is not None:
+            break
+        if variant_index == len(request_variants) - 1:
+            break
     if not isinstance(payload, dict):
-        raise RuntimeError("Twelve Data lieferte für PPFD kein JSON-Objekt.")
+        suffix = f": {last_not_found}" if last_not_found else ""
+        raise RuntimeError(f"Twelve Data PPFD-Zeitreihe nicht gefunden{suffix}.")
     if payload.get("status") == "error" or not isinstance(payload.get("values"), list):
         message = payload.get("message") or payload.get("status") or "keine Zeitreihe"
         raise RuntimeError(f"Twelve Data PPFD API-Fehler: {message}")

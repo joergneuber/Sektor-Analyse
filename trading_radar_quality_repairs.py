@@ -1289,10 +1289,15 @@ def build_dxy_validator_input_audit(text: str) -> dict[str, object]:
                 source_matches if label_has_instrument else bound_sources,
                 match.end(),
             )
-            date_match = nearest(date_matches, match.end())
             source_has_instrument = bool(
                 source_match and _re.search(r"(?i)DX-Y\.NYB", source_match.group(0))
             )
+            # A physical line may contain unrelated dated indicators (e.g. M2)
+            # before a trailing instrument-specific DXY source annotation.
+            # When the source is explicitly bound to DX-Y.NYB, its adjacent
+            # date is the DXY date; proximity to the numeric value is unsafe.
+            date_anchor = source_match.end() if source_has_instrument else match.end()
+            date_match = nearest(date_matches, date_anchor)
             if not (label_has_instrument or source_has_instrument):
                 continue
             observations.append({

@@ -4611,7 +4611,10 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
         ("^IXIC", "Nasdaq Composite", r"(?i)(?:Nasdaq\s+Composite(?:\s+Index)?[^\r\n]{0,80}\^IXIC|^\s*\^IXIC)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^RUT", "Russell 2000", r"(?i)(?:Russell\s+2000(?:\s+Index)?[^\r\n]{0,80}\^RUT|^\s*\^RUT)[^\r\n]{0,80}?(?:letzter Schluss(?:kurs)?|Schlussstand|schließt(?:e)?\s+bei|notiert\s+bei|steht\s+bei|\bbei)\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"(?i)(?:Cboe\s+Volatility\s+Index\s*(?:\(\s*\^VIX\s*\))?|Volatilität\s+VIX|\bVIX)\s*(?:[-–—]\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf|(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)\s+(?:bei|auf)|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("^TNX", "US-10J-Rendite", r"(?i)(?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|US\s*10Y|\^TNX)[^\r\n]{0,120}?(?:liegen|liegt|steht|notiert)?\s*(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
+        # The numeric value must follow the US10Y label directly. Do not let a
+        # source-only parenthetical such as "US 10Y Treasury Yield (^TNX)"
+        # capture a later 10Y TIPS value on the same narrative line.
+        ("^TNX", "US-10J-Rendite", r"(?i)(?:US-10J-Rendite\s*(?:\([^:\r\n]{0,100}\))*|Nominalrenditen? der US-10J-Staatsanleihen|US\s*10Y(?:\s+Treasury)?(?:\s+Yield)?(?:\s*\(\s*\^TNX\s*\))?|\^TNX)\s*(?:(?:liegen|liegt|stehen|steht|notieren|notiert)\s*)?(?:bei|:|=)\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"(?i)\bTLT\b[^\r\n]{0,80}?\b1M\b[^\r\n]{0,30}?([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
     )
 
