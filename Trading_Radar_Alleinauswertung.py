@@ -2911,6 +2911,82 @@ def _trading_radar_vorbericht_text_gueltig(text):
     return positions == sorted(positions)
 
 
+def _trading_radar_vorbericht_vergleichsgrund(
+    aktueller_bericht, vorheriger_vorbericht, *, public_output_expected=False
+):
+    """Return why a predecessor cannot be used for a deterministic comparison.
+
+    A public five-part report is compared only with another public five-part
+    report. Legacy eight-part reports remain readable for legacy fallback, but
+    are not silently treated as a valid baseline for the new public contract.
+    A predecessor must also carry exactly one FINAL marker.
+    """
+    previous = str(vorheriger_vorbericht or "").lstrip("\ufeff\r\n \t")
+    if not previous or not _trading_radar_vorbericht_text_gueltig(previous):
+        return "Kein strukturell gültiger Vorgängerbericht vorhanden."
+    final_markers = re.findall(
+        r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$", previous
+    )
+    current_public = bool(public_output_expected) or (
+        len(_trading_radar_public_section_matches(str(aktueller_bericht or ""))) == 5
+    )
+    previous_public = len(_trading_radar_public_section_matches(previous)) == 5
+    # The retained legacy-to-legacy fallback historically predates the final
+    # marker. Preserve that path when no marker exists, but reject an explicit
+    # NICHT_FINAL marker. The public five-part contract always requires FINAL.
+    if current_public and final_markers != ["FINAL"]:
+        return "Der Vorgängerbericht ist nicht eindeutig als FINAL gekennzeichnet."
+    if not current_public and final_markers and final_markers != ["FINAL"]:
+        return "Der Vorgängerbericht ist nicht eindeutig als FINAL gekennzeichnet."
+    if current_public and not previous_public:
+        return (
+            "Der Vorgängerbericht nutzt das Legacy-8-Abschnittsformat; "
+            "ein schemaübergreifender Vergleich mit dem öffentlichen "
+            "5-Abschnittsvertrag ist nicht zulässig."
+        )
+    if not current_public and previous_public:
+        return (
+            "Der Vorgängerbericht nutzt das öffentliche 5-Abschnittsformat; "
+            "der aktuelle Legacy-Bericht ist nicht schema-kompatibel."
+        )
+    return None
+
+
+def _trading_radar_vorbericht_vergleich_kompatibel(
+    aktueller_bericht, vorheriger_vorbericht, *, public_output_expected=False
+):
+    return _trading_radar_vorbericht_vergleichsgrund(
+        aktueller_bericht,
+        vorheriger_vorbericht,
+        public_output_expected=public_output_expected,
+    ) is None
+
+
+def _trading_radar_vorbericht_kompatibilitaetshinweis_ergänzen(report_text, hinweis):
+    """Expose the reason for an intentionally unverified predecessor comparison."""
+    text = str(report_text or "")
+    note = str(hinweis or "").strip()
+    if not note:
+        return text
+    headings = _trading_radar_public_section_matches(text)
+    if len(headings) != 5:
+        return text
+    start, end = headings[0].end(), headings[1].start()
+    body = text[start:end]
+    status = re.search(
+        r"(?im)^([ \t]*Vorberichtvergleich\s*:\s*NICHT VERIFIZIERBAR\s*)$", body
+    )
+    if not status:
+        return text
+    rendered = "Vergleichshinweis: " + note
+    existing = re.search(r"(?im)^[ \t]*Vergleichshinweis\s*:[^\r\n]*$", body)
+    if existing:
+        body = body[:existing.start()] + rendered + body[existing.end():]
+    else:
+        body = body[:status.end()] + "\n" + rendered + body[status.end():]
+    return text[:start] + body + text[end:]
+
+
 def _lese_validen_trading_radar_vorbericht(pfad):
     """Liest einen Vorgänger strikt und lehnt leere/defekte/falsche Reports ab."""
     try:
@@ -4244,7 +4320,7 @@ def _trading_radar_vorbericht_delta_original_provenienz(report_text, metric_key,
 
 
 def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
-    aktueller_bericht, vorheriger_vorbericht
+    aktueller_bericht, vorheriger_vorbericht, *, public_output_expected=False
 ):
     """Render the verified predecessor comparison as atomic, evidenced delta rows.
 
@@ -4253,7 +4329,9 @@ def _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
     output untouched so the independent gate can reject it.
     """
     text = str(aktueller_bericht or "")
-    if not _trading_radar_vorbericht_text_gueltig(vorheriger_vorbericht):
+    if not _trading_radar_vorbericht_vergleich_kompatibel(
+        text, vorheriger_vorbericht, public_output_expected=public_output_expected
+    ):
         return text
 
     comparison = vergleiche_trading_radar_vorberichte(
@@ -4784,7 +4862,9 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
         r"(?im)^\s*Vorberichtvergleich\s*:\s*(VERIFIZIERT|NICHT VERIFIZIERBAR)\s*$",
         body,
     )
-    previous_valid = _trading_radar_vorbericht_text_gueltig(vorheriger_vorbericht)
+    previous_valid = _trading_radar_vorbericht_vergleich_kompatibel(
+        text, vorheriger_vorbericht
+    )
     errors = []
     if len(all_status_lines) != len(statuses):
         return [
@@ -22589,6 +22669,20 @@ def _trading_radar_kandidatenquellen_absichern(text, eingabedateien=None):
         normalized_source_path = path.replace("\\", "/")
         if name.startswith("._") or "/__MACOSX/" in f"/{normalized_source_path.strip('/')}/":
             continue
+        # These files are context/evidence artifacts, not scanner outputs.
+        # The broad filename token "radar" must not turn a Market-First
+        # snapshot or a prior report into a required candidate source.
+        normalized_name = name.casefold()
+        if (
+            re.fullmatch(r"trading_radar\(\d{4}-\d{2}-\d{2}\)\.txt", normalized_name)
+            or normalized_name in {
+                "trading_radar_market_first_datenpaket.json",
+                "trading_radar_market_first_gemini_evidenz.txt",
+                ".trading_radar_thesen.json",
+                ".trading_radar_thesen.json.manifest.json",
+            }
+        ):
+            continue
         if not os.path.isfile(path):
             continue
         suffix = os.path.splitext(path)[1].lower()
@@ -26718,17 +26812,24 @@ def _trading_radar_thesenregister_evidence_lines(register_result):
 
 
 def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
-    """Return report text with deterministic thesis-register evidence in section 2."""
+    """Return report text with deterministic thesis-register evidence in the thesis section."""
     if not isinstance(report, str):
         raise TypeError("Bericht muss Text sein")
-    section2 = re.search(
-        r"(?im)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*$", report
-    )
-    section3 = re.search(
-        r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar[^\r\n]*$", report
-    )
+    public_sections = _trading_radar_public_section_matches(report)
+    if len(public_sections) == 5:
+        # In the public contract the thesis section is section 3, not the
+        # legacy section 2. Keep the evidence block attached to the thesis.
+        section2 = public_sections[2]
+        section3 = public_sections[3]
+    else:
+        section2 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?2\s*[.·]\s*Thesen-Update[^\r\n]*$", report
+        )
+        section3 = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}\s*)?3\s*[.·]\s*Ereignisradar[^\r\n]*$", report
+        )
     if not section2 or not section3 or section2.start() >= section3.start():
-        raise RuntimeError("Thesenregister-Nachweis benötigt Abschnitt 2 und den folgenden Abschnitt 3.")
+        raise RuntimeError("Thesenregister-Nachweis benötigt den Thesenabschnitt und den folgenden Abschnitt.")
     body = report[section2.end():section3.start()]
     evidence_values = [str(line) for line in evidence_lines if str(line).strip()]
     comparison_status = next((
@@ -26823,6 +26924,42 @@ def _trading_radar_thesenregister_nachweis_text(report, evidence_lines):
     evidence = "\n".join(evidence_values)
     new_body = (body.rstrip() + "\n" if body.strip() else "\n") + evidence + "\n\n"
     return report[:section2.end()] + new_body + report[section3.start():]
+
+
+def _trading_radar_post_render_sector_rs_polarity_repair(
+    report_text, register_path, data_cutoff
+):
+    """Reconcile sector-evidence polarity against the final public RS matrix.
+
+    The canonical RS matrix is guaranteed to exist only after the public
+    renderer. Persist the corrected thesis JSON as a new register version and
+    refresh the report's register evidence block in the same operation.
+    """
+    text = str(report_text or "")
+    corrected = reconcile_sector_rs_evidence_polarity(text)
+    if corrected == text:
+        return text, None
+    from trading_radar_thesen import update_register, synchronize_report_versions
+
+    result = update_register(corrected, register_path, data_cutoff=data_cutoff)
+    if (
+        not isinstance(result, dict)
+        or not result.get("updated")
+        or result.get("comparison_status") != "PASS"
+    ):
+        reason = result.get("reason") if isinstance(result, dict) else "kein Registerergebnis"
+        status = result.get("comparison_status") if isinstance(result, dict) else "UNBEKANNT"
+        raise RuntimeError(
+            "Sektor-RS-Evidenz wurde im Bericht korrigiert, aber das "
+            "Thesenregister-Update erreichte keinen PASS: "
+            f"status={status}; grund={reason or 'Update nicht bestätigt'}"
+        )
+    corrected = synchronize_report_versions(corrected, result)
+    evidence_lines = _trading_radar_thesenregister_evidence_lines(result)
+    corrected = _trading_radar_thesenregister_nachweis_text(
+        corrected, evidence_lines
+    )
+    return corrected, result
 
 
 def _trading_radar_thesenregister_spaetvalidierung(
@@ -29993,13 +30130,8 @@ def speichere_ergebnis(text, eingabedateien=None):
                 for item in authoritative_tips_findings
             )
             text = synchronize_authoritative_sector_rs_claims(text)
-            _before_sector_polarity = text
-            text = reconcile_sector_rs_evidence_polarity(text)
-            if text != _before_sector_polarity:
-                print(
-                    "TRADING_RADAR_SECTOR_RS_EVIDENCE_POLARITY=RECONCILED | "
-                    "positive XLE 3M-RS moved to supporting evidence"
-                )
+            # Evidence polarity is reconciled after the public renderer, when
+            # the final canonical RS matrix and thesis JSON are both present.
             text = normalize_market_breadth_stichtag_claims(text)
             # Run the thesis-field promotion only after the canonical structured
             # payload is guaranteed to exist, and before strict validation or
@@ -30178,33 +30310,66 @@ def speichere_ergebnis(text, eingabedateien=None):
         # pass. Canonicalize the delta list again on the
         # exact final text, then validate it once; stale pre-normalization
         # findings must never survive a later deterministic repair.
+        _five_part_inputs_ready = (
+            Path.cwd().joinpath("Geschlossene Positionen_Tab2.csv").is_file()
+            and any(
+                "Offene Positionen+Check.csv" in str(key) and value and os.path.isfile(str(value))
+                for key, value in (eingabedateien or {}).items()
+            )
+            and any(
+                "Trade_Story_Universum" in str(key) and value and os.path.isfile(str(value))
+                for key, value in (eingabedateien or {}).items()
+            )
+            and any(
+                "Trade_Story_Setup_Rohuniversum" in str(key) and value and os.path.isfile(str(value))
+                for key, value in (eingabedateien or {}).items()
+            )
+        )
+        _public_report_will_be_rendered = bool(
+            _TRADING_RADAR_FIVE_PART_RENDER_ENABLED and _five_part_inputs_ready
+        )
         try:
-            text = _trading_radar_vorbericht_status_ergänzen(
+            predecessor_reason = _trading_radar_vorbericht_vergleichsgrund(
                 text,
-                "VERIFIZIERT" if vorheriger_vorbericht_text is not None else "NICHT VERIFIZIERBAR",
+                vorheriger_vorbericht_text,
+                public_output_expected=_public_report_will_be_rendered,
             )
-            delta_before_final_normalization = text
-            text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
-                text, vorheriger_vorbericht_text
+            expected_status = (
+                "NICHT VERIFIZIERBAR" if predecessor_reason else "VERIFIZIERT"
             )
-            text = _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
-                text, vorheriger_vorbericht_text
-            )
-            print(
-                "TRADING_RADAR_VORBERICHT_DELTA_FINAL_RECHECK="
-                + ("APPLIED" if text != delta_before_final_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
-            )
+            text = _trading_radar_vorbericht_status_ergänzen(text, expected_status)
+            if _public_report_will_be_rendered:
+                # The eight-section text is only an internal renderer input.
+                # Delta classification is deferred until the canonical public
+                # five-section bytes exist; validating this intermediate would
+                # preserve stale findings from a schema that is not published.
+                print(
+                    "TRADING_RADAR_PRE_RENDER_DELTA_GATE=DEFERRED_TO_PUBLIC_REPORT | "
+                    + (predecessor_reason or "compatible five-part predecessor")
+                )
+            else:
+                delta_before_final_normalization = text
+                text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+                    text, vorheriger_vorbericht_text
+                )
+                text = _trading_radar_live_snapshot_delta_ausgabe_synchronisieren(
+                    text, vorheriger_vorbericht_text
+                )
+                print(
+                    "TRADING_RADAR_VORBERICHT_DELTA_FINAL_RECHECK="
+                    + ("APPLIED" if text != delta_before_final_normalization else "UNCHANGED_OR_NOT_VERIFIABLE")
+                )
+                validation_errors.extend(
+                    "Vorbericht-Gate: " + finding
+                    for finding in _pruefe_trading_radar_vorberichtsausgabe(
+                        text, vorheriger_vorbericht_text
+                    )
+                )
         except Exception as predecessor_exc:
             validation_errors.append(
                 "Finale Vorbericht-Normalisierung fehlgeschlagen: "
                 f"{type(predecessor_exc).__name__}: {predecessor_exc}"
             )
-        validation_errors.extend(
-            "Vorbericht-Gate: " + finding
-            for finding in _pruefe_trading_radar_vorberichtsausgabe(
-                text, vorheriger_vorbericht_text
-            )
-        )
 
         # Restore original canonical headings if any text-only cleanup removed
         # one. This is a structure-preservation repair only: it never invents
@@ -30261,21 +30426,6 @@ def speichere_ergebnis(text, eingabedateien=None):
         # der veröffentlichte Bericht in die verbindlichen fünf Hauptabschnitte
         # überführt. Die Handelslogik und das operative Report-Gate werden nicht
         # verändert oder umgangen.
-        _five_part_inputs_ready = (
-            Path.cwd().joinpath("Geschlossene Positionen_Tab2.csv").is_file()
-            and any(
-                "Offene Positionen+Check.csv" in str(key) and value and os.path.isfile(str(value))
-                for key, value in (eingabedateien or {}).items()
-            )
-            and any(
-                "Trade_Story_Universum" in str(key) and value and os.path.isfile(str(value))
-                for key, value in (eingabedateien or {}).items()
-            )
-            and any(
-                "Trade_Story_Setup_Rohuniversum" in str(key) and value and os.path.isfile(str(value))
-                for key, value in (eingabedateien or {}).items()
-            )
-        )
         if _TRADING_RADAR_FIVE_PART_RENDER_ENABLED and _five_part_inputs_ready:
             try:
                 _annex_result = _build_trading_radar_technical_annex(
@@ -30449,45 +30599,107 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Run this audit only on the canonical public five-section report. Legacy
         # eight-section fixtures/fallbacks retain their own contract and must not
         # be downgraded by a public-format audit that cannot apply to them.
+        if len(_trading_radar_public_section_matches(text)) == 5:
+            _before_post_render_polarity = text
+            try:
+                text, _post_render_register_result = (
+                    _trading_radar_post_render_sector_rs_polarity_repair(
+                        text, thesis_register_path, report_cutoff
+                    )
+                )
+                if text != _before_post_render_polarity:
+                    register_result = _post_render_register_result
+                    thesis_evidence = _trading_radar_thesenregister_evidence_lines(
+                        _post_render_register_result
+                    )
+                    print(
+                        "TRADING_RADAR_SECTOR_RS_EVIDENCE_POLARITY=RECONCILED "
+                        "| final canonical RS matrix | thesis register persisted"
+                    )
+            except Exception as polarity_exc:
+                validation_errors.append(
+                    "Finale Sektor-RS-Evidenzpolarität/Thesenregister fehlgeschlagen: "
+                    f"{type(polarity_exc).__name__}: {polarity_exc}"
+                )
+
         public_sections_after_render = _trading_radar_public_section_matches(text)
         historical_delta_findings = []
         post_render_delta_findings = []
         post_render_status_findings = []
         if len(public_sections_after_render) == 5:
-            if vorbericht_text is not None:
-                text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
-                    text, vorbericht_text
-                )
-            text, historical_delta_findings = _trading_radar_historische_delta_grenzen_markieren(text)
-            if historical_delta_findings:
-                validation_errors.extend(
-                    "Historische Delta-Abgrenzung: " + finding
-                    for finding in historical_delta_findings
-                )
-            else:
-                # A pre-render boundary check can be stale if the public renderer
-                # restores the canonical heading. The final post-render check wins.
-                validation_errors = [
-                    error for error in validation_errors
-                    if not error.startswith("Historische Delta-Abgrenzung: ")
-                ]
-            post_render_delta_findings = _pruefe_trading_radar_vorberichtsausgabe(
+            predecessor_reason = _trading_radar_vorbericht_vergleichsgrund(
                 text, vorbericht_text
             )
-            validation_errors.extend(
-                "Post-Render Vorbericht-Gate: " + finding
-                for finding in post_render_delta_findings
-            )
-            if post_render_delta_findings:
-                text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(text)
+            if predecessor_reason:
+                # A legacy eight-section predecessor is not a valid baseline
+                # for the public five-section contract. Do not compare its old
+                # Delta list with the new schema and do not invent categories.
+                text = _trading_radar_vorbericht_status_ergänzen(
+                    text, "NICHT VERIFIZIERBAR"
+                )
+                text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(
+                    text
+                )
                 validation_errors.extend(
                     "Vorbericht-Fail-Closed: " + finding
                     for finding in delta_clear_findings
                 )
-            delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
-            audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
-            if post_render_delta_findings:
+                text = _trading_radar_vorbericht_kompatibilitaetshinweis_ergänzen(
+                    text, predecessor_reason
+                )
+                post_render_delta_findings = _pruefe_trading_radar_vorberichtsausgabe(
+                    text, vorbericht_text
+                )
+                validation_errors.extend(
+                    "Post-Render Vorbericht-Gate: " + finding
+                    for finding in post_render_delta_findings
+                )
+                print(
+                    "TRADING_RADAR_VORBERICHTSVERGLEICH=NICHT_VERIFIZIERBAR | "
+                    + predecessor_reason
+                )
+                delta_audit = {
+                    "status": "NICHT_VERIFIZIERBAR",
+                    "neu": [],
+                    "geaendert": [],
+                    "unveraendert": [],
+                    "entfallen": [],
+                }
                 audit_status = "NICHT_VERIFIZIERBAR"
+            else:
+                text = _trading_radar_vorbericht_delta_ausgabe_kanonisieren(
+                    text, vorbericht_text
+                )
+                text, historical_delta_findings = _trading_radar_historische_delta_grenzen_markieren(text)
+                if historical_delta_findings:
+                    validation_errors.extend(
+                        "Historische Delta-Abgrenzung: " + finding
+                        for finding in historical_delta_findings
+                    )
+                else:
+                    # A pre-render boundary check can be stale if the public renderer
+                    # restores the canonical heading. The final post-render check wins.
+                    validation_errors = [
+                        error for error in validation_errors
+                        if not error.startswith("Historische Delta-Abgrenzung: ")
+                    ]
+                post_render_delta_findings = _pruefe_trading_radar_vorberichtsausgabe(
+                    text, vorbericht_text
+                )
+                validation_errors.extend(
+                    "Post-Render Vorbericht-Gate: " + finding
+                    for finding in post_render_delta_findings
+                )
+                if post_render_delta_findings:
+                    text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(text)
+                    validation_errors.extend(
+                        "Vorbericht-Fail-Closed: " + finding
+                        for finding in delta_clear_findings
+                    )
+                delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
+                audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
+                if post_render_delta_findings:
+                    audit_status = "NICHT_VERIFIZIERBAR"
             text, post_render_status_findings = _trading_radar_post_render_vorbericht_status_pruefen(
                 text, audit_status
             )
