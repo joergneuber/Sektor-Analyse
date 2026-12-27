@@ -59,7 +59,7 @@ def add_position_sources(work: Path, manifest: dict) -> None:
 
 class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
     def test_missing_section_is_completed_and_merged_without_rewriting_valid_sections(self):
-        """A targeted retry fills only the missing section and keeps the original seven."""
+        """Separate section and macro retries preserve all valid original sections."""
         import types
 
         trade_story = types.ModuleType("trade_story_universum")
@@ -91,9 +91,20 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
             for heading in required if heading != "2. Thesen-Update"
         )
         second_response = "2. Thesen-Update\nGezielte Ergänzung der fehlenden Thesen."
+        macro_response = """### MAKROPHASE
+Status: GEMISCHT
+Phase:
+Sonderzustand: KEINER
+Übergang nach:
+Kurzbegründung: Die verfügbaren Indikatoren zeigen kein einheitliches Phasenbild.
+Stützende Evidenz: Die gelieferten Wachstums- und Preisdaten weisen unterschiedliche Richtungen auf.
+Gegenbelege: Einzelne Frühindikatoren sprechen für eine Stabilisierung.
+Datenlücken und Revisionen: Mehrere Zeitreihen sind verzögert oder revisionsanfällig.
+Makro-Gate: GESPERRT"""
         responses = iter([
             types.SimpleNamespace(text=first_response),
             types.SimpleNamespace(text=second_response),
+            types.SimpleNamespace(text=macro_response),
         ])
         calls = []
 
@@ -110,8 +121,9 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                 radar._gemini_503_failures_this_run.clear()
 
                 def fake_send(*args, **kwargs):
+                    response = next(responses)
                     calls.append((args[5] if len(args) > 5 else kwargs.get("label"), args[2]))
-                    return next(responses)
+                    return response
 
                 radar._gemini_generate_content_quota_safe = fake_send
                 radar._speichere_gemini_input_manifest = lambda *_: None
@@ -132,9 +144,13 @@ class TradingRadarFailureChainIntegrationTests(unittest.TestCase):
                 self.assertIn("Gezielte Ergänzung der fehlenden Thesen.", result)
                 self.assertEqual(result.count("1. Trading-Radar"), 1)
                 self.assertEqual(result.count("4. Assetklassenvergleich"), 1)
-                self.assertEqual(len(calls), 2)
+                # The missing section and the independently validated macro
+                # block require separate, component-specific retries.
+                self.assertEqual(len(calls), 3)
                 self.assertEqual(radar._GEMINI_TRADING_RADAR_STATUS, "EIGENSTAENDIG_ERZEUGT")
-                self.assertIn("ABSCHNITTS-RETRY", calls[1][1][0])
+                self.assertIn("MARKET-FIRST-RETRY-VERTRAG", calls[1][1][0])
+                self.assertIn("MAKROPHASE", calls[2][1][0])
+                self.assertIn("### MAKROPHASE", result)
                 self.assertIn("GEMINI_RESPONSE_META", output.getvalue())
             finally:
                 os.chdir(previous)
