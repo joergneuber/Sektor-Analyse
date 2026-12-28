@@ -395,10 +395,15 @@ def test_production_pipeline_wires_consistency_gate_before_final_status_persiste
     assert len(final_status_calls) >= 2
     assert consistency_calls[0] < min(final_status_calls)
     source_text = _PRODUCTION_SOURCE.read_text(encoding="utf-8")
-    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)") > consistency_calls[0]
-    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)") > source_text.rfind(
-        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=True)"
+    assert source_text.rfind("validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=False)") > consistency_calls[0]
+    assert source_text.rfind("validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=False)") > source_text.rfind(
+        "validate_trading_radar_five_part_report(report_text, annex=globals().get(\"_annex_result\"), require_macro=True, require_final_marker=False)"
     )
+    # Content validation intentionally excludes the final marker: status is
+    # calculated only after all content gates. The persisted marker is checked
+    # independently against that calculated status during read-back.
+    assert "if len(persisted_status) != 1:" in source_text
+    assert "if persisted_status[0] != fachlich_final:" in source_text
 
     downgrade_blocks = [
         node for node in ast.walk(main_function)
