@@ -5,6 +5,8 @@ import re
 import unittest
 from pathlib import Path
 
+from trading_radar_five_part import public_section_matches
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "Trading_Radar_Alleinauswertung.py"
@@ -26,7 +28,7 @@ def load_correction_helpers():
         node for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in names
     ]
-    namespace = {"re": re, "datetime": datetime, "math": math}
+    namespace = {"re": re, "datetime": datetime, "math": math, "_trading_radar_public_section_matches": public_section_matches}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(GENERATOR), "exec"), namespace)
     return namespace, {node.name: node for node in nodes}
 
