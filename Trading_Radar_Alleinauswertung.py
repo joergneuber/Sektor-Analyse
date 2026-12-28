@@ -28031,8 +28031,6 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             if len(signatures) == 1:
                 return complete_matching[0]
             return explicit_conflict_metadata_for(report_value, decimals)
-        if report_tnx_metadata:
-            return report_tnx_metadata
         if len(matching) == 1:
             return matching[0]
         return explicit_conflict_metadata_for(report_value, decimals)
