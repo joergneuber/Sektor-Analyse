@@ -877,11 +877,19 @@ def _download_batch(
         return {}
     import yfinance as yf
 
+    ppfd_tickers = [ticker for ticker in tickers if str(ticker).upper() == "PPFD.SG"]
+    other_tickers = [ticker for ticker in tickers if str(ticker).upper() != "PPFD.SG"]
+    if ppfd_tickers and other_tickers:
+        # PPFD is fetched separately with repair disabled; other symbols retain
+        # the caller's requested repair policy without allowing it to affect PPFD.
+        other_frames = _download_batch(other_tickers, start=start, end=end, repair=repair)
+        ppfd_frames = _download_batch(ppfd_tickers, start=start, end=end, repair=False)
+        return {**other_frames, **ppfd_frames}
     kwargs = dict(
         tickers=tickers if len(tickers) > 1 else tickers[0],
         interval="1d",
         auto_adjust=False,
-        repair=bool(repair),
+        repair=bool(repair) if not ppfd_tickers else False,
         progress=False,
         threads=True,
     )
@@ -2144,13 +2152,18 @@ def load_history(ticker: str, db_path: Path = DEFAULT_DB) -> pd.DataFrame:
     with _connect(db_path) as conn:
         df = pd.read_sql_query(
             """SELECT date, open AS Open, high AS High, low AS Low, close AS Close,
-                      adj_close AS "Adj Close", volume AS Volume
+                      adj_close AS "Adj Close", volume AS Volume, source
                FROM bars WHERE ticker=? ORDER BY date""",
             conn, params=(ticker,), parse_dates=["date"]
         )
     if df.empty:
         return df
-    frame = df.set_index("date")
+    source_by_date = {
+        pd.Timestamp(row.date).strftime("%Y-%m-%d"): str(row.source or "")
+        for row in df[["date", "source"]].itertuples(index=False)
+    }
+    frame = df.drop(columns=["source"]).set_index("date")
+    frame.attrs["history_sources"] = source_by_date
     # Qualitäts-Overlay bleibt strikt read-only: die SQLite-Quelldaten werden
     # weder korrigiert noch überschrieben. Der vollständige Zeitindex bleibt
     # erhalten; die öffentliche Market-Cache-Schicht entscheidet anschließend,
@@ -2163,6 +2176,7 @@ def load_history(ticker: str, db_path: Path = DEFAULT_DB) -> pd.DataFrame:
             full_history=True, as_of=historical_frame_as_of(frame, ticker),
         )
         frame.attrs["ohlcv_quality"] = quality.to_dict()
+        frame.attrs["history_sources"] = source_by_date
     except Exception as exc:
         frame.attrs["ohlcv_quality"] = {
             "ticker": str(ticker).strip().upper(),

@@ -1634,17 +1634,21 @@ def validate_macro_phase_block(section: str, *, data_cutoff: str | date | None =
     for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
         evidence_text = values[label]
         tips_claim_pattern = re.compile(
-            r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+            r"(?i)(?:Realzins(?:en)?\s*\(\s*10Y\s*TIPS"
+            r"(?:\s*,\s*Serie\s*:\s*FRED\s*:\s*DFII10)?\s*\)|"
+            r"Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
             r"Realzins|"
             r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
             r"TIPS[- ]Realrendite\s*10Y)"
             r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
-            r"\s*(?:bei|von|:|=)\s*[+-]?\d+(?:[.,]\d+)?\s*%"
+            r"\s*(?:(?:bei|von|:|=)\s*|"
+            r"verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s*)"
+            r"[+-]?\d+(?:[.,]\d+)?\s*%"
         )
         tips_claims = list(tips_claim_pattern.finditer(evidence_text))
         for claim in tips_claims:
             annotation = re.match(
-                r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
+                r"(?i)\s*\)?\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
                 r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
                 r",\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
                 r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",

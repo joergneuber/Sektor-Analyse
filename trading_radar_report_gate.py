@@ -1572,6 +1572,14 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
     )
     if status != expected_status:
         errors.append("B44: Status fully/partial/failed ist nicht mit der Datenbasis vereinbar.")
+    # A structurally consistent but incomplete benchmark is still not a final
+    # benchmark. Keep the existing OHLCV and position gates intact; a partial
+    # or failed population must block fachliche FINAL rather than be accepted
+    # merely because its exclusions are auditable.
+    if status != "fully":
+        errors.append(
+            "B44: Benchmark ist nicht vollständig berechnet; fachliche FINAL-Freigabe gesperrt."
+        )
 
     missing_specs = (
         ("Benchmark-Fehlende-Startpreise", "missing_system_start_price"),

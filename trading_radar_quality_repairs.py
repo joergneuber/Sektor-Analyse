@@ -57,7 +57,10 @@ def _real_dfii10(macro_text: str):
     dm = _re.search(r"(?i)\bDatenstand\s*=\s*(20\d{2}-\d{2}-\d{2})\b", line)
     sm = _re.search(r"(?i)\bSTATUS\s*=\s*([^|;]+)", line)
     pm = _re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", line)
-    if not (vm and dm and sm and pm and sm.group(1).strip().upper() == "REAL"):
+    if not (
+        vm and dm and sm and pm
+        and sm.group(1).strip().upper() in {"REAL", "REAL_CACHED"}
+    ):
         return None
     if "stlouisfed.org/fred/series/observations" not in pm.group(1).casefold():
         return None
@@ -1406,7 +1409,7 @@ def _real_macro_observation(macro_text: str, label: str, *, series_id: str):
     source_match = _re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", line)
     if not (value_match and date_match and status_match and source_match):
         return None
-    if status_match.group(1).strip().upper() != "REAL":
+    if status_match.group(1).strip().upper() not in {"REAL", "REAL_CACHED"}:
         return None
     source = source_match.group(1).strip()
     if "stlouisfed.org/fred/series/observations" not in source.casefold():

@@ -362,192 +362,92 @@ def clean_history(hist: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
-    """Lädt PPFD ausschließlich von der verifizierten Stuttgarter Notierung XSTU.
+def _fetch_yahoo_ppfd_history() -> pd.DataFrame:
+    """Lädt PPFD.SG direkt von Yahoo und validiert die konkrete Notierung.
 
-    Der Twelve-Data-Instrumentdatensatz führt PPFD als iShares Physical Silver
-    ETC an XSTU. Die Metadaten werden deshalb vor jeder Übernahme strikt geprüft;
-    ein gleichnamiger Treffer an einer anderen Börse wird nicht akzeptiert.
+    Es wird exakt das Yahoo-Symbol PPFD.SG verwendet. Es gibt weder Provider-
+    noch Symbol-Fallbacks und insbesondere keine Twelve-Data-Abfrage. Yahoo-
+    Reparaturfunktionen bleiben deaktiviert; fehlende Bars bleiben fehlend.
     """
-    api_key = str(os.getenv("TWELVEDATA_API_KEY", "")).strip()
-    if not api_key:
-        raise RuntimeError("TWELVEDATA_API_KEY fehlt in den Repository-Secrets.")
-    base_params = {
-        "symbol": "PPFD",
-        "mic_code": "XSTU",
-        "interval": "1day",
-        "outputsize": 5000,
-        "order": "ASC",
-        "apikey": api_key,
-    }
-    # Twelve Data documents both the MIC parameter and the SYMBOL:EXCHANGE
-    # notation. Some instrument routes resolve only through one of these
-    # documented parameter forms. Try them in a bounded order; metadata validation below
-    # remains mandatory, so this cannot silently accept another listing.
-    request_variants = [
-        base_params,
-        {
-            **{key: value for key, value in base_params.items() if key != "mic_code"},
-            "symbol": "PPFD:XSTU",
-        },
-        {
-            **{key: value for key, value in base_params.items() if key != "mic_code"},
-            "exchange": "XSTU",
-        },
-    ]
-    payload = None
-    last_not_found = None
-    provider_failures = []
-    for variant_index, params in enumerate(request_variants):
-        for attempt in range(1, 5):
-            try:
-                response = requests.get(
-                    f"{TWELVEDATA_BASE_URL}/time_series",
-                    params=params, timeout=60,
-                    headers={"User-Agent": "Sektor-Analyse/1.0"},
-                )
-            except requests.RequestException:
-                if attempt < 4:
-                    time.sleep(10 * (2 ** (attempt - 1)))
-                    continue
-                raise
-            if response.status_code == 404:
-                # Keep the actual provider response for diagnosis. Never log the
-                # request URL/query string because it contains the API key.
-                response_body = str(getattr(response, "text", "") or "").strip()
-                response_body = response_body.replace(api_key, "***")[:1200]
-                variant_label = (
-                    f"symbol={params.get('symbol', 'PPFD')};"
-                    f"mic_code={params.get('mic_code', '-')};"
-                    f"exchange={params.get('exchange', '-')}"
-                )
-                provider_failures.append({
-                    "variant": variant_label,
-                    "http_status": int(response.status_code),
-                    "content_type": str(getattr(response, "headers", {}).get("Content-Type", "")),
-                    "body": response_body or "<empty>",
-                })
-                print(
-                    "TWELVEDATA_PPFD_PROVIDER_RESPONSE | "
-                    + json.dumps(provider_failures[-1], ensure_ascii=False, sort_keys=True)
-                )
-                last_not_found = f"HTTP 404 ({variant_label}; body={response_body or '<empty>'})"
-                break
-            if response.status_code == 429:
-                if attempt < 4:
-                    time.sleep(65)
-                    continue
-                response.raise_for_status()
-            if response.status_code in (500, 502, 503, 504, 522) and attempt < 4:
-                time.sleep(10 * (2 ** (attempt - 1)))
-                continue
-            response.raise_for_status()
-            candidate = response.json()
-            if (
-                isinstance(candidate, dict)
-                and candidate.get("status") == "error"
-                and (
-                    str(candidate.get("code")) == "404"
-                    or "not found" in str(candidate.get("message") or "").casefold()
-                )
-            ):
-                api_error = {
-                    "variant": (
-                        f"symbol={params.get('symbol', 'PPFD')};"
-                        f"mic_code={params.get('mic_code', '-')};"
-                        f"exchange={params.get('exchange', '-')}"
-                    ),
-                    "http_status": int(response.status_code),
-                    "api_code": candidate.get("code"),
-                    "message": str(candidate.get("message") or "API 404")[:1200],
-                }
-                provider_failures.append(api_error)
-                print(
-                    "TWELVEDATA_PPFD_PROVIDER_RESPONSE | "
-                    + json.dumps(api_error, ensure_ascii=False, sort_keys=True)
-                )
-                last_not_found = str(candidate.get("message") or "API 404")
-                break
-            payload = candidate
-            break
-        if payload is not None:
-            break
-        if variant_index == len(request_variants) - 1:
-            break
-    if not isinstance(payload, dict):
-        suffix = f": {last_not_found}" if last_not_found else ""
-        variants = len(request_variants)
-        raise RuntimeError(
-            f"Twelve Data PPFD-Zeitreihe nicht gefunden nach {variants} Requestvarianten"
-            f"{suffix}."
-        )
-    if payload.get("status") == "error" or not isinstance(payload.get("values"), list):
-        message = payload.get("message") or payload.get("status") or "keine Zeitreihe"
-        raise RuntimeError(f"Twelve Data PPFD API-Fehler: {message}")
-
-    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-    actual_symbol = str(meta.get("symbol") or "").strip().upper()
-    actual_mic = str(meta.get("mic_code") or "").strip().upper()
-    actual_currency = str(meta.get("currency") or "").strip().upper()
-    actual_timezone = str(meta.get("exchange_timezone") or "").strip()
-    if (
-        actual_symbol != "PPFD" or actual_mic != "XSTU"
-        or actual_currency != "EUR" or actual_timezone != "Europe/Berlin"
-    ):
-        raise RuntimeError(
-            "Twelve Data PPFD-Metadaten stimmen nicht mit der Zielnotierung überein "
-            f"(symbol={actual_symbol or 'FEHLT'}, mic_code={actual_mic or 'FEHLT'}, "
-            f"currency={actual_currency or 'FEHLT'}, "
-            f"exchange_timezone={actual_timezone or 'FEHLT'}; "
-            "erwartet PPFD/XSTU/EUR/Europe/Berlin)."
-        )
-
-    values = payload["values"]
-    if not values:
-        raise RuntimeError("Twelve Data lieferte keine PPFD-Tagesbars.")
-    hist = pd.DataFrame(values)
-    required = {"datetime", "open", "high", "low", "close"}
-    if not required.issubset(hist.columns):
-        raise RuntimeError("PPFD-Zeitreihe enthält nicht alle benötigten OHLC-Felder.")
-    hist = hist.rename(columns={
-        "datetime": "Date", "open": "Open", "high": "High",
-        "low": "Low", "close": "Close", "volume": "Volume",
-    })
-    # Twelve Data daily bars are keyed to the exchange-local session date.
-    # Preserve naive date-only values as local dates; convert explicitly
-    # timezone-aware timestamps to Europe/Berlin before deriving that date.
     from zoneinfo import ZoneInfo
-    exchange_zone = ZoneInfo(actual_timezone)
 
-    def _exchange_session_date(value):
-        try:
-            stamp = pd.Timestamp(value)
-            if pd.isna(stamp):
-                return pd.NaT
-            if stamp.tzinfo is not None:
-                stamp = stamp.tz_convert(exchange_zone)
-            return pd.Timestamp(stamp.date())
-        except (TypeError, ValueError, OverflowError):
-            return pd.NaT
+    symbol = "PPFD.SG"
+    exchange_timezone = "Europe/Berlin"
+    ticker = yf.Ticker(symbol)
 
-    hist["Date"] = hist["Date"].map(_exchange_session_date)
-    for column in ("Open", "High", "Low", "Close", "Volume"):
-        if column in hist.columns:
-            hist[column] = pd.to_numeric(hist[column], errors="coerce")
-    # Ungültige OHLC-Zeilen werden nicht entfernt oder aufgefüllt: Das
-    # Quality-Gate muss sie auf der ursprünglichen Zeitachse sehen können.
-    hist = hist.dropna(subset=["Date"]).sort_values("Date")
-    hist = hist.drop_duplicates("Date", keep="last")
-    if "Volume" not in hist.columns:
-        hist["Volume"] = np.nan
-    frame = clean_history(hist.set_index("Date"))
-    frame.attrs["history_source"] = "TwelveData:XSTU"
-    frame.attrs["provider_metadata"] = {
-        "symbol": actual_symbol, "mic_code": actual_mic, "currency": actual_currency,
-        "exchange_timezone": str(meta.get("exchange_timezone") or ""),
+    try:
+        get_info = getattr(ticker, "get_info", None)
+        metadata = get_info() if callable(get_info) else ticker.info
+    except Exception as exc:
+        raise RuntimeError(
+            f"Yahoo-Metadaten fuer {symbol} nicht verfuegbar: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+    if not isinstance(metadata, dict) or not metadata:
+        raise RuntimeError(f"Yahoo-PPFD-Metadaten fehlen fuer {symbol}.")
+
+    actual_symbol = str(metadata.get("symbol") or "").strip().upper()
+    actual_currency = str(metadata.get("currency") or "").strip().upper()
+    actual_exchange = str(metadata.get("exchange") or "").strip().upper()
+    actual_exchange_name = str(metadata.get("fullExchangeName") or "").strip().casefold()
+    actual_timezone = str(metadata.get("exchangeTimezoneName") or "").strip()
+    exchange_ok = actual_exchange in {"STU", "STUTTGART"} or "stuttgart" in actual_exchange_name
+    if (actual_symbol != symbol or actual_currency != "EUR" or not exchange_ok
+            or actual_timezone != exchange_timezone):
+        raise RuntimeError(
+            "Yahoo-PPFD-Metadaten stimmen nicht mit der Zielnotierung ueberein "
+            f"(symbol={actual_symbol or 'FEHLT'}, exchange={actual_exchange or 'FEHLT'}, "
+            f"exchange_name={actual_exchange_name or 'FEHLT'}, "
+            f"currency={actual_currency or 'FEHLT'}, "
+            f"exchange_timezone={actual_timezone or 'FEHLT'}; erwartet "
+            "PPFD.SG/Stuttgart/EUR/Europe/Berlin)."
+        )
+
+    try:
+        raw = ticker.history(period="max", auto_adjust=False, actions=False, repair=False)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Yahoo-Historie fuer {symbol} fehlgeschlagen: {type(exc).__name__}: {exc}"
+        ) from exc
+    if not isinstance(raw, pd.DataFrame) or raw.empty:
+        raise RuntimeError(f"Yahoo lieferte keine OHLCV-Bars fuer {symbol}.")
+
+    data = raw.copy()
+    if isinstance(data.columns, pd.MultiIndex):
+        data.columns = data.columns.get_level_values(0)
+    index = pd.DatetimeIndex(pd.to_datetime(data.index, errors="coerce"))
+    if index.isna().any():
+        raise RuntimeError("Yahoo-PPFD-Antwort enthaelt ungueltige Datumszeitstempel.")
+    if index.has_duplicates:
+        raise RuntimeError("Yahoo-PPFD-Antwort enthaelt doppelte Tagesbars.")
+    required_columns = {"Open", "High", "Low", "Close", "Volume"}
+    if not required_columns.issubset(set(map(str, data.columns))):
+        missing = sorted(required_columns - set(map(str, data.columns)))
+        raise RuntimeError(f"Yahoo-PPFD-Antwort enthaelt keine vollstaendige OHLCV-Struktur: {missing}.")
+    if index.tz is None:
+        raise RuntimeError("Yahoo-PPFD-Zeitstempel sind timezone-naiv; Daten werden abgewiesen.")
+    try:
+        local_index = index.tz_convert(ZoneInfo(exchange_timezone))
+    except Exception as exc:
+        raise RuntimeError(f"Yahoo-PPFD-Zeitzone nicht konvertierbar: {exc}") from exc
+    if str(local_index.tz) != exchange_timezone:
+        raise RuntimeError(
+            f"Yahoo-PPFD-Zeitstempel haben unerwartete Zeitzone {local_index.tz}; "
+            f"erwartet {exchange_timezone}."
+        )
+    data.index = pd.DatetimeIndex([pd.Timestamp(value.date()) for value in local_index])
+    data = clean_history(data)
+    if data.empty:
+        raise RuntimeError("Yahoo-PPFD-Antwort enthaelt keine verwendbaren OHLC-Felder.")
+    data.attrs["history_source"] = "Yahoo:yfinance:PPFD.SG"
+    data.attrs["provider_metadata"] = {
+        "symbol": actual_symbol,
+        "exchange": actual_exchange,
+        "fullExchangeName": str(metadata.get("fullExchangeName") or ""),
+        "currency": actual_currency,
+        "exchangeTimezoneName": actual_timezone,
     }
-    return frame
-
+    return data
 
 def _fetch_twelvedata_gold_spot_history() -> pd.DataFrame:
     """Lädt XAU/USD-Tageshistorie von Twelve Data; ohne Futures-Fallback."""
@@ -791,12 +691,128 @@ def _empty_history_with_diagnostics(source: str, quality: dict | None = None,
 
 
 def _persist_usable_provider_history(ticker: str, frame: pd.DataFrame, source: str) -> int:
-    """Persistiert einen Provider-Fallback erst nach bestandenem Nutzbarkeits-Gate."""
+    """Persistiert Provider-Historie erst nach bestandenem Nutzbarkeits-Gate."""
     from historical_ohlcv import persist_quality_accepted_history
     rows = persist_quality_accepted_history(ticker, frame, source=source)
     if rows <= 0:
         raise RuntimeError(f"Provider-Historie fuer {ticker} wurde nicht dauerhaft gespeichert.")
     return rows
+
+
+PPFD_YAHOO_DB_SOURCES = frozenset({"Yahoo:yfinance:PPFD.SG"})
+
+
+def _ppfd_db_yahoo_only(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep only per-bar SQLite rows whose persisted provenance is Yahoo."""
+    if frame is None or frame.empty:
+        return pd.DataFrame()
+    attrs = getattr(frame, "attrs", {}) or {}
+    sources = attrs.get("history_sources")
+    if not isinstance(sources, dict) or not sources:
+        return pd.DataFrame()
+    keep = []
+    for index in frame.index:
+        key = pd.Timestamp(index).strftime("%Y-%m-%d")
+        source = str(sources.get(key) or "").strip()
+        if source in PPFD_YAHOO_DB_SOURCES:
+            keep.append(index)
+    result = frame.loc[keep].copy()
+    result.attrs.update(attrs)
+    result.attrs["history_source"] = "historical_ohlcv.sqlite:Yahoo-verified"
+    result.attrs["history_sources"] = {key: value for key, value in sources.items()
+                                        if value in PPFD_YAHOO_DB_SOURCES}
+    return result
+
+
+def _fetch_ppfd_history_quality_gated(
+    ticker: str, *, instrument_type=None, instrument_name=None,
+) -> pd.DataFrame:
+    """Yahoo-first PPFD history; SQLite is a provenance-checked fallback only."""
+    from ohlcv_quality_gate import (
+        apply_ohlcv_quality_gate, historical_frame_as_of,
+        _last_completed_session_date,
+    )
+
+    errors = []
+    try:
+        raw = _fetch_yahoo_ppfd_history()
+        expected_latest = _last_completed_session_date(ticker)
+        if expected_latest is None:
+            raise RuntimeError("Letzte abgeschlossene PPFD-Handelssitzung nicht bestimmbar.")
+        expected_latest = pd.Timestamp(expected_latest).normalize()
+        # Yahoo may expose the current, still-forming daily candle before the
+        # Stuttgart close. It is not a completed OHLCV bar and must not enter
+        # the analysis or persistence path.
+        raw = raw.loc[pd.DatetimeIndex(raw.index).normalize() <= expected_latest].copy()
+        if raw.empty:
+            raise RuntimeError(
+                f"Yahoo lieferte keine abgeschlossene PPFD-Bar bis {expected_latest.date()}."
+            )
+        gate_kwargs = {
+            "instrument_type": instrument_type,
+            "instrument_name": instrument_name,
+            **({"as_of": historical_frame_as_of(raw, ticker)}
+               if _is_etf_or_etc(instrument_type, instrument_name) else {}),
+        }
+        gated, quality = apply_ohlcv_quality_gate(
+            raw, ticker, window_sessions=252, require_structure=True,
+            preserve_expected_sessions=True, **gate_kwargs,
+        )
+        gated.attrs["ohlcv_quality"] = quality.to_dict()
+        gated.attrs["history_source"] = "Yahoo:yfinance:PPFD.SG"
+        gated.attrs["provider_metadata"] = dict(raw.attrs.get("provider_metadata") or {})
+        frame = _valid_ohlc_history(gated)
+        frame.attrs.update(getattr(gated, "attrs", {}) or {})
+        frame.attrs["history_source"] = "Yahoo:yfinance:PPFD.SG"
+        frame.attrs["ohlcv_instrument_type"] = instrument_type
+        frame.attrs["ohlcv_instrument_name"] = instrument_name
+        usable, reason = _quality_is_current_and_usable(frame, ticker)
+        if usable:
+            try:
+                _persist_usable_provider_history(ticker, gated, "Yahoo:yfinance:PPFD.SG")
+            except Exception as persist_exc:
+                return _empty_history_with_diagnostics(
+                    "Yahoo:yfinance:PPFD.SG", quality.to_dict(),
+                    f"PERSISTENCE_ERROR:{type(persist_exc).__name__}:{persist_exc}",
+                )
+            return frame
+        errors.append(f"Yahoo nicht freigegeben: {reason}")
+    except Exception as exc:
+        errors.append(f"Yahoo_ERROR:{type(exc).__name__}:{exc}")
+
+    # SQLite is eligible only when every retained bar has an explicitly
+    # recorded Yahoo provenance. Twelve Data and unknown/legacy sources are
+    # excluded before the unchanged quality gate is applied again.
+    try:
+        from historical_ohlcv import load_history
+        raw_db = load_history(ticker)
+        db_frame = _ppfd_db_yahoo_only(raw_db)
+        if not db_frame.empty:
+            gated_db, db_quality = apply_ohlcv_quality_gate(
+                db_frame, ticker, window_sessions=252, require_structure=True,
+                preserve_expected_sessions=True,
+                instrument_type=instrument_type, instrument_name=instrument_name,
+            )
+            gated_db.attrs["ohlcv_quality"] = db_quality.to_dict()
+            gated_db.attrs["history_source"] = "historical_ohlcv.sqlite:Yahoo-verified"
+            usable, reason = _quality_is_current_and_usable(
+                _valid_ohlc_history(gated_db), ticker,
+                instrument_type=instrument_type, instrument_name=instrument_name,
+            )
+            if usable:
+                frame = _valid_ohlc_history(gated_db)
+                frame.attrs.update(gated_db.attrs)
+                frame.attrs["history_source"] = "historical_ohlcv.sqlite:Yahoo-verified"
+                return frame
+            errors.append(f"Yahoo-SQLite nicht freigegeben: {reason}")
+        else:
+            errors.append("SQLite enthaelt keine PPFD-Bars mit freigegebener Yahoo-Provenienz")
+    except Exception as exc:
+        errors.append(f"SQLite_ERROR:{type(exc).__name__}:{exc}")
+
+    return _empty_history_with_diagnostics(
+        "Yahoo:yfinance:PPFD.SG", error="; ".join(errors)
+    )
 
 
 def fetch_history(
@@ -805,11 +821,13 @@ def fetch_history(
     instrument_type=None,
     instrument_name=None,
 ) -> pd.DataFrame:
-    """Load DB-first, then use a quality-gated provider fallback.
+    """Load quality-gated history with a PPFD-specific Yahoo-first contract.
 
-    A source is accepted only when the latest expected session and the last
-    three expected sessions are valid. Missing sessions are never silently
-    dropped: indicator calculations use only the uninterrupted valid tail.
+    PPFD.SG is acquired directly from Yahoo; SQLite is only a fallback when
+    every retained bar has exact, verified Yahoo provenance. Other instruments
+    retain the project-wide DB-first/provider-fallback flow. A source is
+    accepted only when the latest expected session and the last three expected
+    sessions are valid.
     """
     etf_etc = _is_etf_or_etc(instrument_type, instrument_name)
     db_quality = {}
@@ -842,6 +860,11 @@ def fetch_history(
         except Exception as exc:
             return _empty_history_with_diagnostics("TwelveData", error=str(exc))
 
+    if str(ticker or "").strip().upper() == "PPFD.SG":
+        return _fetch_ppfd_history_quality_gated(
+            ticker, instrument_type=instrument_type, instrument_name=instrument_name,
+        )
+
     # 1) Persistent OHLCV database is the canonical project-wide source.
     try:
         from historical_ohlcv import load_history
@@ -864,54 +887,6 @@ def fetch_history(
     except Exception as exc:
         db_error = f"SQLite_LOAD_ERROR:{type(exc).__name__}:{exc}"
         print(f"WARNUNG: {ticker}: SQLite-Historie nicht lesbar: {exc}")
-
-    # 2) PPFD.SG hat eine eindeutig verifizierte Twelve-Data-Notierung:
-    # PPFD an XSTU in EUR. Der Provider wird nur nach fehlender/ungültiger
-    # SQLite-Historie angesprochen; Metadaten und dieselben Qualitätsregeln
-    # wie bei allen anderen Quellen sind zwingend.
-    if str(ticker or "").strip().upper() == "PPFD.SG":
-        try:
-            raw = _fetch_twelvedata_ppfd_history()
-            from ohlcv_quality_gate import apply_ohlcv_quality_gate, historical_frame_as_of
-            gate_kwargs = {
-                "instrument_type": instrument_type,
-                "instrument_name": instrument_name,
-                **({"as_of": historical_frame_as_of(raw, ticker)} if etf_etc else {}),
-            }
-            gated, quality = apply_ohlcv_quality_gate(
-                raw, ticker, window_sessions=252,
-                require_structure=True, preserve_expected_sessions=True,
-                **gate_kwargs,
-            )
-            gated.attrs["ohlcv_quality"] = quality.to_dict()
-            gated.attrs["history_source"] = "TwelveData:XSTU"
-            quality_frame = gated.copy()
-            quality_frame.attrs.update(getattr(gated, "attrs", {}) or {})
-            frame = _valid_ohlc_history(gated)
-            frame.attrs["history_source"] = "TwelveData:XSTU"
-            frame.attrs["ohlcv_instrument_type"] = instrument_type
-            frame.attrs["ohlcv_instrument_name"] = instrument_name
-            usable, reason = _quality_is_current_and_usable(frame, ticker)
-            if usable:
-                try:
-                    _persist_usable_provider_history(ticker, quality_frame, "TwelveData:XSTU")
-                except Exception as persist_exc:
-                    return _empty_history_with_diagnostics(
-                        "TwelveData:XSTU", quality.to_dict(),
-                        f"PERSISTENCE_ERROR:{type(persist_exc).__name__}:{persist_exc}; SQLite: {db_error or 'nicht verfügbar'}",
-                    )
-                print(
-                    f"DATENQUELLE: {ticker}: TwelveData XSTU | "
-                    f"{len(frame)} zusammenhängende gültige OHLC-Bars"
-                )
-                return frame
-            td_error = reason or "Twelve Data PPFD-Historie nicht aktuell/vollständig"
-            print(f"WARNUNG: {ticker}: Twelve Data XSTU nicht freigegeben: {td_error}")
-        except Exception as exc:
-            td_error = f"TwelveData_ERROR:{type(exc).__name__}:{exc}"
-            print(f"WARNUNG: {ticker}: Twelve Data XSTU nicht verfügbar: {exc}")
-    else:
-        td_error = ""
 
     # 3) Yahoo fallback is subjected to the same strict quality contract.
     try:
@@ -959,12 +934,12 @@ def fetch_history(
         diagnostic = dict(_quality_payload(frame) or quality.to_dict())
         return _empty_history_with_diagnostics(
             "Yahoo-Fallback", diagnostic,
-            f"Yahoo nicht freigegeben: {reason}; Twelve Data: {td_error or 'nicht verwendet'}; SQLite: {db_error or 'nicht verfügbar'}"
+            f"Yahoo nicht freigegeben: {reason}; SQLite: {db_error or 'nicht verfügbar'}"
         )
     except Exception as exc:
         return _empty_history_with_diagnostics(
             "Yahoo-Fallback", db_quality,
-            f"Yahoo_ERROR:{type(exc).__name__}:{exc}; Twelve Data: {td_error or 'nicht verwendet'}; SQLite: {db_error or 'nicht verfügbar'}"
+            f"Yahoo_ERROR:{type(exc).__name__}:{exc}; SQLite: {db_error or 'nicht verfügbar'}"
         )
 
 

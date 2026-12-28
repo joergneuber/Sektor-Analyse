@@ -1321,6 +1321,11 @@ _gemini_last_503_request_info = {}
 # Exakte Eingabedateien desselben Gemini-Laufs; werden auch fuer deterministische
 # Nachbearbeitung (u.a. Abschnitt 2.4) weitergereicht, statt Quellen neu zu suchen.
 _GEMINI_EINGABEDATEIEN_AUSWERTUNG = None
+# The predecessor is read once before generation and then reused by every
+# pre-/post-render comparison. A separate captured flag distinguishes an
+# intentionally missing/invalid predecessor from a snapshot not yet loaded.
+_TRADING_RADAR_VORBERICHT_SNAPSHOT = None
+_TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = False
 # One immutable Market-First package per production run. The same memoized
 # fetcher and cutoff are reused by every Gemini retry and final report render.
 _TRADING_RADAR_FROZEN_MARKET_FETCHER = None
@@ -2832,6 +2837,25 @@ def _download_drive_text_file(service, item, local_name):
 _TRADING_RADAR_VORBERICHT_STATUS = "NICHT_GEPRUEFT"
 _TRADING_RADAR_VORBERICHT_DETAIL = ""
 _TRADING_RADAR_VORBERICHT_KEY = "Letzter_Trading_Radar(...).txt"
+
+
+def _trading_radar_vorbericht_snapshot_setzen(text):
+    """Freeze the exact predecessor text used by this report generation run."""
+    global _TRADING_RADAR_VORBERICHT_SNAPSHOT
+    global _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT = text
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = True
+    return text
+
+
+def _trading_radar_vorbericht_snapshot_abrufen(eingabedateien=None):
+    """Return the immutable run snapshot; read from disk only before capture."""
+    if _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED:
+        return _TRADING_RADAR_VORBERICHT_SNAPSHOT
+    path = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
+    if path and os.path.isfile(path):
+        return _lese_validen_trading_radar_vorbericht(path)
+    return None
 
 
 def _trading_radar_datum_aus_dateiname(name):
@@ -9143,11 +9167,15 @@ def _gemini_radar_macro_tips_provenance_repair(block, source_context):
     # not mention TIPS at all incorrectly rejects otherwise complete retries
     # (including the independent MAKROPHASE retry after a section retry).
     claim_pattern = re.compile(
-        r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"(?i)(?:Realzins(?:en)?\s*\(\s*10Y\s*TIPS"
+        r"(?:\s*,\s*Serie\s*:\s*FRED\s*:\s*DFII10)?\s*\)|"
+        r"Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
         r"Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y)"
         r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
-        r"\s*(?:bei|von|:|=)\s*([+-]?\d+(?:[.,]\d+)?)\s*%"
+        r"\s*(?:(?:bei|von|:|=)\s*|"
+        r"verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s*)"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     )
     if not claim_pattern.search(text):
         return text, []
@@ -9185,7 +9213,7 @@ def _gemini_radar_macro_tips_provenance_repair(block, source_context):
             ]
         tail = text[match.end():]
         annotation_pattern = re.compile(
-            r"(?i)^\s*\(\s*Quelle\s*:\s*FRED\s*DFII10\s*,\s*"
+            r"(?i)^\s*\)?\s*\(\s*Quelle\s*:\s*FRED\s*DFII10\s*,\s*"
             r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)"
         )
         existing = annotation_pattern.match(tail)
@@ -9199,31 +9227,62 @@ def _gemini_radar_macro_tips_provenance_repair(block, source_context):
 
 
 def _gemini_radar_market_cutoff_from_inputs(eingabedateien):
-    """Read the frozen Market-First risk-session cutoff without guessing a date."""
-    candidates = sorted(
-        (
-            (str(name), str(path))
-            for name, path in (eingabedateien or {}).items()
-            if "market-first datenpaket" in str(name).casefold() and path
-        ),
-        key=lambda item: item[0],
-    )
-    for _name, path in candidates:
+    """Read the frozen Market-First risk-session cutoff without guessing.
+
+    Production registers both a raw JSON file (``...Rohdatenpaket``) and a
+    human-readable evidence file (``...Datenpaket``). The former is canonical.
+    The previous name-only lookup sorted the text file first, tried to parse it
+    as JSON, and silently lost the cutoff needed by the macro retry.
+    """
+    candidates = []
+    for name, path in (eingabedateien or {}).items():
+        if not path:
+            continue
+        key = str(name).casefold()
+        if "market-first rohdat" in key:
+            candidates.append((0, Path(path)))
+        elif "market-first datenpaket" in key:
+            candidates.append((1, Path(path)))
+
+    def valid_date(value):
+        if not isinstance(value, str):
+            return None
+        candidate = value.strip()[:10]
+        if not re.fullmatch(r"20\d{2}-\d{2}-\d{2}", candidate):
+            return None
         try:
-            payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+            return datetime.date.fromisoformat(candidate).isoformat()
+        except ValueError:
+            return None
+
+    for _priority, path in sorted(candidates, key=lambda item: item[0]):
+        try:
+            raw = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
             continue
-        if not isinstance(payload, dict):
-            continue
-        # Macro freshness follows the risk-session cutoff; XNYS is only a fallback.
-        for key in ("risk_session", "as_of_date", "xnys_session"):
-            value = payload.get(key)
-            if isinstance(value, str) and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value.strip()):
-                try:
-                    datetime.date.fromisoformat(value.strip())
-                except ValueError:
-                    continue
-                return value.strip()
+        if path.suffix.casefold() == ".json":
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            # Macro freshness follows the risk-session cutoff; XNYS is only a fallback.
+            for key in ("risk_session", "as_of_date", "xnys_session"):
+                resolved = valid_date(payload.get(key))
+                if resolved:
+                    return resolved
+            metadata = payload.get("metadata")
+            if isinstance(metadata, dict):
+                for key in ("risk_session", "as_of_date", "xnys_session"):
+                    resolved = valid_date(metadata.get(key))
+                    if resolved:
+                        return resolved
+        else:
+            # The text rendering is a deliberate fallback, not a JSON source.
+            match = re.search(r"(?im)^as_of_date=(20\d{2}-\d{2}-\d{2})\s*$", raw)
+            if match:
+                return valid_date(match.group(1))
     return None
 
 
@@ -10798,6 +10857,9 @@ def _trading_radar_prepare_market_first_package():
 
 def gemini_auswertung_starten():
     global _GEMINI_TRADING_RADAR_TEXT, _GEMINI_TRADING_RADAR_STATUS, _GEMINI_TRADING_RADAR_ONLY_MODE
+    global _TRADING_RADAR_VORBERICHT_SNAPSHOT, _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT = None
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = False
     _GEMINI_TRADING_RADAR_TEXT = None
     _GEMINI_TRADING_RADAR_STATUS = "NICHT_ERZEUGT"
     _GEMINI_TRADING_RADAR_ONLY_MODE = True
@@ -10864,6 +10926,7 @@ def gemini_auswertung_starten():
     vorbericht_text = None
     if vorbericht_pfad and os.path.isfile(vorbericht_pfad):
         vorbericht_text = _lese_validen_trading_radar_vorbericht(vorbericht_pfad)
+    _trading_radar_vorbericht_snapshot_setzen(vorbericht_text)
     if vorbericht_text:
         bestehende_auswertung = (
             "VORBERICHTSTATUS=VERIFIZIERT\n"
@@ -23759,6 +23822,16 @@ def _trading_radar_vorbericht_delta_nicht_verifizierbar(report_text):
     headings = _trading_radar_public_section_matches(text)
     body_start, body_end = headings[0].end(), headings[1].start()
     body = text[body_start:body_end]
+    # ENTFALLEN is also a predecessor-derived claim. It cannot remain visible
+    # after the comparison has been downgraded to NICHT VERIFIZIERBAR. Remove
+    # only the heading and its contiguous list items, preserving current prose.
+    body = re.sub(
+        r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE[ \t]*:[ \t]*\r?\n"
+        r"(?:[ \t]*[-*•][ \t]+[^\r\n]*\r?\n|[ \t]*\r?\n)*",
+        "",
+        body,
+        count=1,
+    )
     start_markers = list(re.finditer(
         r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_START[ \t]*-->[ \t]*$",
         body,
@@ -27240,7 +27313,7 @@ def _trading_radar_tips_real_yield_provenienz_synchronisieren(text, makro_text="
     source_match = re.search(r"(?i)\bSOURCE\s*=\s*([^|;]+)", source_line)
     if not (value_match and date_match and status_match and source_match):
         return text
-    if status_match.group(1).strip().upper() != "REAL":
+    if status_match.group(1).strip().upper() not in {"REAL", "REAL_CACHED"}:
         return text
     if "stlouisfed.org/fred/series/observations" not in source_match.group(1).casefold():
         return text
@@ -27364,12 +27437,16 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
         current_text = report_text
 
     tips_claim = re.compile(
-        r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"(?i)(?:Realzins(?:en)?\s*\(\s*10Y\s*TIPS"
+        r"(?:\s*,\s*Serie\s*:\s*FRED\s*:\s*DFII10)?\s*\)|"
+        r"Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
         r"Realzins|"
         r"10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
         r"TIPS[- ]Realrendite\s*10Y)"
         r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
-        r"\s*(?:bei|von|:|=)\s*(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
+        r"\s*(?:(?:bei|von|:|=)\s*|"
+        r"verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s*)"
+        r"(?P<value>[+-]?\d+(?:[.,]\d+)?)\s*%"
     )
     claims = list(tips_claim.finditer(current_text))
 
@@ -27424,7 +27501,7 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
                 candidate_date = None
             if (
                 candidate_value is not None and math.isfinite(candidate_value)
-                and status_match.group(1).strip().upper() == "REAL"
+                and status_match.group(1).strip().upper() in {"REAL", "REAL_CACHED"}
                 and "stlouisfed.org/fred/series/observations" in provider_match.group(1).casefold()
             ):
                 source_value, source_date = candidate_value, candidate_date
@@ -27452,7 +27529,7 @@ def _trading_radar_validate_tips_real_yield_against_macro_source(report_text, ma
             errors.append("Bericht: numerischer TIPS-Beleg ist nicht parsebar.")
             continue
         annotation_match = re.match(
-            r"(?i)\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
+            r"(?i)\s*\)?\s*(?:\(\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
             r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)|"
             r",\s*Quelle\s*:\s*FRED\s*:?\s*DFII10\s*,\s*"
             r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2}))",
@@ -30508,12 +30585,10 @@ def speichere_ergebnis(text, eingabedateien=None):
             + (" | SPAETVALIDIERUNG_PASS" if thesis_recovered else "")
         )
 
-        vorheriger_vorbericht_pfad = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
-        vorheriger_vorbericht_text = (
-            _lese_validen_trading_radar_vorbericht(vorheriger_vorbericht_pfad)
-            if vorheriger_vorbericht_pfad and os.path.isfile(vorheriger_vorbericht_pfad)
-            else None
-        )
+        # Reuse the exact predecessor text captured before the first Gemini
+        # request. Pre-check, canonicalization, and post-render audit must all
+        # compare against the same immutable evidence bytes.
+        vorheriger_vorbericht_text = _trading_radar_vorbericht_snapshot_abrufen(eingabedateien)
         text = _trading_radar_vorbericht_status_ergänzen(
             text,
             "VERIFIZIERT" if vorheriger_vorbericht_text is not None else "NICHT VERIFIZIERBAR",
@@ -30824,11 +30899,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         # ausschließlich gegen den tatsächlich verwendeten Trading-Radar-Vorbericht
         # klassifiziert. Dies ändert den Berichtstext nicht und ersetzt nicht die
         # separate Thesenregisterprüfung.
-        vorbericht_pfad = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
-        vorbericht_text = (
-            _lese_validen_trading_radar_vorbericht(vorbericht_pfad)
-            if vorbericht_pfad and os.path.isfile(vorbericht_pfad) else None
-        )
+        vorbericht_text = _trading_radar_vorbericht_snapshot_abrufen(eingabedateien)
         # The public renderer can alter section boundaries and delta content.
         # Run this audit only on the canonical public five-section report. Legacy
         # eight-section fixtures/fallbacks retain their own contract and must not

@@ -97,9 +97,38 @@ def _unavailable_close_series(ticker: str, reason_code: str) -> pd.Series:
 def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     """Lädt Schlusskurse robust für einen Zeitraum.
 
-    yfinance behandelt end exklusiv; deshalb wird ein zusätzlicher Kalendertag
-    angehängt. MultiIndex-Ausgaben werden auf eine einfache Close-Serie reduziert.
+    Ein vorhandener, quality-gated SQLite-Verlauf ist die primäre Datenbasis.
+    Nur wenn kein verwendbarer Cache existiert, wird Yahoo direkt abgefragt.
+    Beide Pfade bleiben am unveränderten OHLCV-Quality-Gate gebunden.
     """
+    db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
+    if db_path.is_file():
+        try:
+            from historical_ohlcv import load_history
+            cached = load_history(ticker, db_path=db_path)
+            cached_quality = cached.attrs.get("ohlcv_quality", {}) if hasattr(cached, "attrs") else {}
+            cached_status = str(cached_quality.get("quality_status", "UNVERIFIABLE")).upper()
+            if not cached.empty and cached_status in {"PASS", "PASS_WITH_EXCLUSIONS"}:
+                cached.index = pd.to_datetime(cached.index, errors="coerce")
+                cached = cached.loc[~cached.index.isna()].sort_index()
+                cached = cached.loc[
+                    (cached.index.date >= start) & (cached.index.date <= end)
+                ]
+                if "Close" in cached.columns and not cached.empty:
+                    series = pd.to_numeric(cached["Close"], errors="coerce").dropna().copy()
+                    series.attrs["ohlcv_quality"] = cached_quality
+                    series.attrs["benchmark_history_source"] = f"SQLite:{db_path.name}"
+                    series.attrs["history_sources"] = cached.attrs.get("history_sources", {})
+                    if not series.empty:
+                        return series
+        except Exception as exc:
+            # A cache read/quality failure is not hidden; Yahoo remains the
+            # separately quality-gated acquisition fallback below.
+            print(
+                f"BENCHMARK-SQLITE-CACHE={ticker} | UNAVAILABLE | "
+                f"{type(exc).__name__}: {exc}"
+            )
+
     end_exclusive = end + dt.timedelta(days=3)
     data = yf.download(
         ticker,
@@ -154,6 +183,7 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
             "reason_codes": ["HISTORICAL_BENCHMARK_CALENDAR_UNAVAILABLE"],
             "rule_version": "1.4",
         }
+        blocked.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
         return blocked
     window_sessions = min(252, len(expected))
     gated, quality = apply_ohlcv_quality_gate(
@@ -164,11 +194,13 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     if quality.quality_status == "INCOMPLETE" or "Close" not in gated.columns:
         blocked = pd.Series(dtype=float)
         blocked.attrs["ohlcv_quality"] = quality.to_dict()
+        blocked.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
         return blocked
 
     series = pd.to_numeric(gated["Close"], errors="coerce")
     series.index = pd.to_datetime(series.index).tz_localize(None)
     series.attrs["ohlcv_quality"] = quality.to_dict()
+    series.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
     return series
 
 
@@ -451,7 +483,9 @@ def calculate_benchmark():
         key = (ticker, entry_date, entry, direction, status, exit_date)
         if key in seen: reasons.append("duplicate_position_identity")
         else: seen.add(key)
-        if entry_date and exit_date and exit_date < max(entry_date, STICHTAG):
+        # A trade closed before the benchmark start is out of scope, not an
+        # invalidly ordered trade. Only exit-before-entry is a chronology error.
+        if entry_date and exit_date and exit_date < entry_date:
             reasons.append("invalid_position_date_order")
         if not reasons:
             active_from = max(entry_date, STICHTAG)
@@ -611,6 +645,10 @@ def calculate_benchmark():
         system_avg = benchmark_avg = delta_avg = None
         beat = tied = loss = 0
 
+    benchmark_history_source = str(
+        benchmark_hist.attrs.get("benchmark_history_source", "UNAVAILABLE")
+        if hasattr(benchmark_hist, "attrs") else "UNAVAILABLE"
+    )
     lines = [
         "LIVE-BENCHMARK vs. MSCI WORLD", "=" * 60,
         f"Berichtstag: {report_date.isoformat()}",
@@ -622,6 +660,7 @@ def calculate_benchmark():
         f"Benchmark-Ende: {valuation_date.isoformat()}",
         f"Benchmark-Zeitraum: {STICHTAG.isoformat()} bis {valuation_date.isoformat()}",
         f"Benchmark: {BENCHMARK_NAME} | Ticker: {BENCHMARK_TICKER}",
+        f"Benchmark-Datenbasis: {benchmark_history_source}",
         "Methode: gleichgewichteter Trade-/Signalvergleich; arithmetischer Mittelwert der Einzelrenditen; kein Backtest.",
         "EUNL.DE selbst ist aus dem Systemkorb ausgeschlossen, damit der Benchmark nicht mit sich selbst verglichen wird.",
         f"Benchmark-Vollständigkeit: status={status}; expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",

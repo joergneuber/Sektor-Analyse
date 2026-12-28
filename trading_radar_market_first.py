@@ -4237,7 +4237,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         "Zinsschritt\\s*/\\s*\\d+\\s*bp\\s*(?:Hike|Cut)|"
         "Bestätigung\\s*/\\s*Invalidierung|Bestaetigung\\s*/\\s*Invalidierung|"
         "Bestätigung\\s*/\\s*Widerlegung|Bestaetigung\\s*/\\s*Widerlegung|"
-        "Betroffene These\\s*/\\s*Assetklasse\\s*/\\s*konkrete offene Positionen|"
+        "Betroffene These\\s*/\\s*Assetklasse\\s*/\\s*(?:konkrete\\s+)?offene Position(?:en)?|"
         "Betroffene Thesen/Assetklassen/Positionen|"
         "Zinsschritt(?:\\s*\\+?\\d+\\s*bp)?|Pause(?:\\s*\\([^)]*\\))?|Hold|Hike|Reaktionskanäle|Wirkung|Auswirkung|Erwartung|Bestätigung/Widerlegung|Bestaetigung/Widerlegung|"
         "Was die These bestätigen/widerlegen würde|Wert-Provenienz|Ereigniswerte-Provenienz|Unverifizierter Vorwert|Unverifizierte Markterwartung|Quellenprüfung|Quellenpruefung|Status"
