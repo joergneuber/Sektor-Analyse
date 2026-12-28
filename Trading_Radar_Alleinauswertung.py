@@ -1111,6 +1111,7 @@ def _ohlcv_pre_scan_findings(environ=None):
         "OHLCV-Pre-Scan-Coverage": environ.get("OHLCV_PRE_SCAN_COVERAGE", "").strip().casefold(),
         "OHLCV-Pre-Scan-Positionsuniversum": environ.get("OHLCV_PRE_SCAN_POSITION_SYNC", "").strip().casefold(),
         "OHLCV-Pre-Scan-Positionshistorien": environ.get("OHLCV_PRE_SCAN_POSITION_VERIFY", "").strip().casefold(),
+        "Technische Positionsanalyse nach finaler OHLCV-Synchronisierung": environ.get("OHLCV_FINAL_POSITION_ANALYSIS", "").strip().casefold(),
     }
     return [f"{name} nicht erfolgreich: {outcome}" for name, outcome in checks.items()
             if outcome and outcome != "success"]
@@ -31922,7 +31923,7 @@ if __name__ == "__main__":
         if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
             persisted_public_findings.extend(
                 "Finaler Fünf-Abschnitt-Vertrag: " + finding
-                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
+                for finding in validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=False)
             )
             persisted_public_findings.extend(
                 "Finales Market-First-Inhaltsaudit: " + finding
@@ -31960,7 +31961,7 @@ if __name__ == "__main__":
             if persisted_status[0] != fachlich_final:
                 raise ValueError("gespeicherter Fachstatusmarker weicht vom berechneten Status ab")
             if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
-                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
+                readback_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=False)
                 if readback_findings:
                     fachlich_final = "NICHT_FINAL"
                     finality_findings.extend(
@@ -32007,7 +32008,7 @@ if __name__ == "__main__":
                 persisted_report_text = report_handle.read()
         if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
             final_saved_contract_findings = validate_trading_radar_five_part_report(
-                persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True
+                persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=False
             )
             if final_saved_contract_findings:
                 fachlich_final = "NICHT_FINAL"

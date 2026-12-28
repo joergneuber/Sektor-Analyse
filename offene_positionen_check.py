@@ -362,6 +362,18 @@ def clean_history(hist: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
+def _ppfd_yahoo_raw_diagnostics(raw: pd.DataFrame, expected_latest) -> dict:
+    """Return exact raw Yahoo date coverage before the OHLCV quality gate."""
+    dates = pd.DatetimeIndex(pd.to_datetime(raw.index, errors="coerce")).normalize()
+    dates = dates[~dates.isna()]
+    return {
+        "raw_first_date": dates.min().date().isoformat() if len(dates) else None,
+        "raw_last_date": dates.max().date().isoformat() if len(dates) else None,
+        "raw_tail_dates": [value.date().isoformat() for value in dates[-5:]],
+        "expected_latest_completed_session": pd.Timestamp(expected_latest).date().isoformat(),
+    }
+
+
 def _fetch_yahoo_ppfd_history() -> pd.DataFrame:
     """Lädt PPFD.SG direkt von Yahoo und validiert die konkrete Notierung.
 
@@ -740,6 +752,9 @@ def _fetch_ppfd_history_quality_gated(
         if expected_latest is None:
             raise RuntimeError("Letzte abgeschlossene PPFD-Handelssitzung nicht bestimmbar.")
         expected_latest = pd.Timestamp(expected_latest).normalize()
+        provider_metadata = dict(raw.attrs.get("provider_metadata") or {})
+        provider_metadata.update(_ppfd_yahoo_raw_diagnostics(raw, expected_latest))
+        raw.attrs["provider_metadata"] = provider_metadata
         # Yahoo may expose the current, still-forming daily candle before the
         # Stuttgart close. It is not a completed OHLCV bar and must not enter
         # the analysis or persistence path.
@@ -776,7 +791,10 @@ def _fetch_ppfd_history_quality_gated(
                     f"PERSISTENCE_ERROR:{type(persist_exc).__name__}:{persist_exc}",
                 )
             return frame
-        errors.append(f"Yahoo nicht freigegeben: {reason}")
+        errors.append(
+            "Yahoo nicht freigegeben: "
+            f"{reason}; Rohdaten-Metadaten={json.dumps(provider_metadata, sort_keys=True, ensure_ascii=False)}"
+        )
     except Exception as exc:
         errors.append(f"Yahoo_ERROR:{type(exc).__name__}:{exc}")
 
@@ -5899,5 +5917,21 @@ def main():
     )
 
 
+def technical_refresh_only():
+    """Rebuild the local technical CSV from the final persisted OHLCV state.
+
+    This mode deliberately avoids Google Sheets/Drive and source-file mutation.
+    """
+    if not os.path.isfile(INPUT_FILE):
+        raise SystemExit(f"Positionsdatei fehlt: {INPUT_FILE}")
+    run_local(INPUT_FILE, OUTPUT_CSV, history_csv=os.devnull)
+    if not os.path.isfile(OUTPUT_CSV) or os.path.getsize(OUTPUT_CSV) <= 0:
+        raise SystemExit("Technischer Positionscheck wurde nicht geschrieben.")
+    print("OHLCV_FINAL_POSITION_ANALYSIS=SUCCESS")
+
+
 if __name__ == "__main__":
-    main()
+    if "--technical-refresh-only" in sys.argv[1:]:
+        technical_refresh_only()
+    else:
+        main()

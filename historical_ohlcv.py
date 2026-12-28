@@ -1420,6 +1420,12 @@ def update_database(
             **stats, db=db_path
         )
     )
+    # Keep every unresolved date auditable. Aggregate counts alone are not
+    # enough to distinguish a genuine provider omission from a calendar/
+    # non-publication mismatch; no gap is silently dismissed or synthesized.
+    remaining_gaps = stats.get("gap_dates_by_ticker_after") or {}
+    for detail in _format_unresolved_gap_details(remaining_gaps):
+        print(detail)
     for phase in ("before", "after"):
         reconciliation = stats.get(f"gap_registry_reconciliation_{phase}")
         if isinstance(reconciliation, dict):
@@ -1580,6 +1586,21 @@ def _load_bar_dates_by_ticker(db_path: Path) -> dict[str, set[str]]:
         ):
             result.setdefault(str(ticker), set()).add(str(date_value))
     return result
+
+
+def _format_unresolved_gap_details(gap_dates_by_ticker: dict) -> list[str]:
+    """Format exact unresolved ticker/session gaps without assigning a cause."""
+    details = []
+    for ticker, dates in sorted((gap_dates_by_ticker or {}).items()):
+        calendar_name = _calendar_name_for_ticker(ticker) or "UNKNOWN"
+        for gap_date in sorted(str(value) for value in dates):
+            details.append(
+                "HIST-OHLCV-GAP-DETAIL: "
+                f"ticker={ticker} date={gap_date} calendar={calendar_name} "
+                "classification=UNRESOLVED_PROVIDER_OR_CALENDAR "
+                "action=NO_SYNTHETIC_BAR"
+            )
+    return details
 
 
 def _detect_recent_trading_day_gaps(

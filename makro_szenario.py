@@ -2449,6 +2449,11 @@ def _lme_official_prices(target_date=None):
     global LME_PRICE_CACHE, LME_PRICE_CACHE_TIME, LME_REQUEST_ATTEMPTED
     if target_date is None:
         target_date = _last_completed_business_day(dt.date.today())
+    else:
+        target_date = _last_lme_session_on_or_before(target_date)
+    if target_date is None:
+        print("WARNUNG-LME: XLON-Kalender nicht verfügbar; kein Zieldatum freigegeben.")
+        return {}
     registry = None
     registry_key = f"macro:LME:official:{target_date.isoformat()}"
     try:
@@ -3136,8 +3141,17 @@ def lme_snapshot(today, _target_override=None, _allow_previous_fallback=True, _a
     gemeinsame Bereichsquelle verwendet. Nur danach ist ein feldweiser
     Fallback erlaubt. Exaktes Zieldatum bleibt zwingend.
     """
-    target = _target_override or _last_completed_business_day(today)
+    requested_target = _target_override or (today - dt.timedelta(days=1))
+    target = _last_lme_session_on_or_before(requested_target)
     metal_names = ("Nickel", "Blei", "Zinn", "Kobalt", "Kupfer")
+    if target is None:
+        print("WARNUNG-LME: XLON-Kalender nicht verfügbar; Snapshot bleibt UNAVAILABLE.")
+        return [
+            f"LME {name}: NICHT VERFUEGBAR | Datenstand_GESUCHT={requested_target.isoformat()} | "
+            "STATUS=UNAVAILABLE | SOURCE=keine freigegebene Projektquelle | "
+            "DATENTYP=OFFICIAL_TARGET_NO_VALID_SESSION"
+            for name in metal_names
+        ]
     official_url = "https://www.lme.com/market-data/reports-and-data/lme-official-prices"
     headers = {
         **REQUEST_HEADERS,
@@ -3327,13 +3341,11 @@ def lme_snapshot(today, _target_override=None, _allow_previous_fallback=True, _a
     # over completed business days and use the latest real observation found.
     # This is a bounded availability fallback, never a calculated/forward-filled value.
     if _allow_previous_fallback and len(results) < len(metal_names):
-        previous_day = target - dt.timedelta(days=1)
+        previous_day = _last_lme_session_on_or_before(target - dt.timedelta(days=1))
         checked_days = 0
         max_previous_business_days = 7
         missing_before = [m for m in metal_names if m not in results]
-        while missing_before and checked_days < max_previous_business_days:
-            while previous_day.weekday() >= 5:
-                previous_day -= dt.timedelta(days=1)
+        while missing_before and checked_days < max_previous_business_days and previous_day is not None:
             checked_days += 1
             print(
                 f"INFO: LME Previous-Day-Fallback prueft {previous_day.isoformat()} "
@@ -3380,7 +3392,9 @@ def lme_snapshot(today, _target_override=None, _allow_previous_fallback=True, _a
                     )
 
             missing_before = [m for m in metal_names if m not in results]
-            previous_day -= dt.timedelta(days=1)
+            previous_day = _last_lme_session_on_or_before(
+                previous_day - dt.timedelta(days=1)
+            )
 
         if missing_before:
             print(
@@ -5142,11 +5156,32 @@ def _te_public_ism_fetch(kind, year, month):
     return data
 
 
+def _last_lme_session_on_or_before(target_date):
+    """Resolve a requested date to an actual London metal-market session.
+
+    The existing exchange_calendars dependency supplies the project's XLON
+    London-session proxy. It is used only to exclude dates that are not
+    London trading sessions; it is not a price source and is not claimed to
+    be an authoritative LME-specific calendar. If it cannot be verified,
+    fail closed. Exact-date source validation remains mandatory downstream.
+    """
+    try:
+        import exchange_calendars as exchange_cal
+        target = pd.Timestamp(target_date).normalize()
+        start = target - pd.Timedelta(days=20)
+        calendar = exchange_cal.get_calendar("XLON")
+        sessions = calendar.sessions_in_range(start, target)
+        if sessions.empty:
+            return None
+        return pd.Timestamp(sessions[-1]).date()
+    except Exception as exc:
+        print(f"WARNUNG-LME-KALENDER: XLON-Sitzung nicht verifizierbar: {type(exc).__name__}: {exc}")
+        return None
+
+
 def _last_completed_business_day(today):
-    d=today-dt.timedelta(days=1)
-    while d.weekday() >= 5:
-        d-=dt.timedelta(days=1)
-    return d
+    """Last completed LME session strictly before the supplied local date."""
+    return _last_lme_session_on_or_before(today - dt.timedelta(days=1))
 
 def _lme_official_exact_from_html(html_text, target_date, metal):
     """LME Official-Preise: Reportdatum darf auf Tabellen-/Seitenebene stehen.
