@@ -161,7 +161,7 @@ def test_run1379_combined_yahoo_fred_row_publishes_only_newest_yahoo_value():
     assert "Live-Wert:" not in snapshot
 
 
-def test_newer_fred_observation_becomes_the_single_canonical_value():
+def test_newer_fred_dgs10_observation_does_not_replace_distinct_yahoo_tnx_instrument():
     report = _replace_rates_line(
         report_fixture(ohlcv_warning=False),
         "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
@@ -178,12 +178,12 @@ def test_newer_fred_observation_becomes_the_single_canonical_value():
     )
     snapshot, findings = _append_snapshot(report, newer_fred)
     assert findings == []
-    rates = _assert_single_canonical(snapshot, "5.08", "FRED DGS10")
-    assert "Yahoo Finance (^TNX)" not in rates
-    assert "Datenstichtag: 2026-12-05" in rates
+    rates = _assert_single_canonical(snapshot, "5.02", "Yahoo Finance (^TNX)")
+    assert "FRED DGS10" not in rates
+    assert "Datenstichtag: 2026-12-04" in rates
 
 
-def test_equal_observation_date_prefers_fred_as_the_canonical_source():
+def test_equal_observation_date_does_not_merge_fred_dgs10_into_yahoo_tnx():
     report = _replace_rates_line(
         report_fixture(ohlcv_warning=False),
         "Zinsen/Renditen: US-10J-Rendite (^TNX): 5.02% "
@@ -196,8 +196,8 @@ def test_equal_observation_date_prefers_fred_as_the_canonical_source():
     )
     snapshot, findings = _append_snapshot(report, same_day_fred)
     assert findings == []
-    rates = _assert_single_canonical(snapshot, "5.08", "FRED DGS10")
-    assert "Yahoo Finance (^TNX)" not in rates
+    rates = _assert_single_canonical(snapshot, "5.02", "Yahoo Finance (^TNX)")
+    assert "FRED DGS10" not in rates
 
 
 def test_treasury_enrichment_order_is_idempotent_and_does_not_publish_snapshot_pair():

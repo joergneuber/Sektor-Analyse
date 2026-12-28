@@ -451,7 +451,14 @@ Makro-Gate: FREIGEGEBEN
     )
     assert any("weicht von der aktuellen" in item for item in validate_tips(detached, macro))
     cached_macro = macro.replace("STATUS=REAL", "STATUS=REAL_CACHED")
-    assert any("nicht gegen eine aktuelle REAL-DFII10-Quelle" in item for item in validate_tips(report, cached_macro))
+    assert validate_tips(report, cached_macro) == []
+    invalid_cached_source = cached_macro.replace(
+        "api.stlouisfed.org", "example.invalid"
+    )
+    assert any(
+        "nicht gegen eine aktuelle REAL-DFII10-Quelle" in item
+        for item in validate_tips(report, invalid_cached_source)
+    )
 
 
 def test_tips_validation_fails_closed_for_unverified_claims_outside_macro_phase():
@@ -467,7 +474,10 @@ def test_tips_validation_fails_closed_for_unverified_claims_outside_macro_phase(
         "SOURCE=https://api.stlouisfed.org/fred/series/observations\n"
     )
     errors = validate_tips(report, cached_macro)
-    assert errors and any("aktuelle REAL-DFII10-Quelle" in error for error in errors)
+    assert errors and any(
+        "weicht von der aktuellen FRED-DFII10-Beobachtung ab" in error
+        for error in errors
+    )
 
 
 def test_tips_sync_never_rewrites_predecessor_delta_without_following_evidence_heading():

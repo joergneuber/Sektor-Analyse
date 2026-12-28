@@ -164,6 +164,32 @@ def test_macro_validator_uses_explicit_frozen_risk_session_cutoff():
     assert any("ohne Daten-Cutoff nicht prüfbar" in error for error in errors)
 
 
+def test_macro_validator_recognizes_series_qualified_tips_claim_and_attached_fred_source():
+    _source, node = _top_level_function(
+        "trading_radar_neuauswertung.py", "validate_macro_phase_block"
+    )
+    namespace = {
+        "re": re,
+        "date": datetime.date,
+        "is_placeholder_value": lambda value: not str(value or "").strip(),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "trading_radar_neuauswertung.py", "exec"), namespace)
+    macro = """MAKROPHASE
+- Status: EINDEUTIG
+- Phase: Hochkonjunktur
+- Sonderzustand: KEINER
+- Übergang nach:
+- Kurzbegründung: Die Realzinsen (10Y TIPS, Serie: FRED: DFII10) verzeichnen einen Wert von 2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22).
+- Stützende Evidenz: Realzins 10Y TIPS bei 2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22).
+- Gegenbelege: Keine belastbaren Gegenbelege.
+- Datenlücken und Revisionen: Keine bekannten Revisionen.
+- Makro-Gate: FREIGEGEBEN
+"""
+    assert namespace["validate_macro_phase_block"](
+        macro, data_cutoff="2026-12-24"
+    ) == []
+
+
 def test_market_cutoff_reader_uses_risk_session_and_fails_closed(tmp_path):
     reader = _run_function(
         "Trading_Radar_Alleinauswertung.py",
@@ -178,6 +204,65 @@ def test_market_cutoff_reader_uses_risk_session_and_fails_closed(tmp_path):
     assert reader({"Trading-Radar Market-First Datenpaket": str(path)}) == "2026-12-24"
     path.write_text(json.dumps({"risk_session": "not-a-date"}), encoding="utf-8")
     assert reader({"Trading-Radar Market-First Datenpaket": str(path)}) is None
+
+
+def test_market_cutoff_reader_prefers_production_raw_json_over_text_evidence(tmp_path):
+    reader = _run_function(
+        "Trading_Radar_Alleinauswertung.py",
+        "_gemini_radar_market_cutoff_from_inputs",
+        {"json": json, "Path": Path, "datetime": datetime, "re": re},
+    )
+    raw = tmp_path / "Trading_Radar_Market_First_Datenpaket.json"
+    evidence = tmp_path / "Trading_Radar_Market_First_Gemini_Evidenz.txt"
+    raw.write_text(
+        json.dumps({"risk_session": "2026-12-24", "as_of_date": "2026-12-23"}),
+        encoding="utf-8",
+    )
+    evidence.write_text(
+        "TRADING RADAR MARKET-FIRST DATENPAKET\n"
+        "as_of_date=2026-12-23\n"
+        "captured_at_utc=2026-12-28T11:00:00+00:00\n",
+        encoding="utf-8",
+    )
+    inputs = {
+        "Trading-Radar Market-First Datenpaket": str(evidence),
+        "Trading-Radar Market-First Rohdatenpaket": str(raw),
+    }
+    assert reader(inputs) == "2026-12-24"
+    assert reader({"Trading-Radar Market-First Datenpaket": str(evidence)}) == "2026-12-23"
+
+
+def test_predecessor_pre_render_and_post_render_share_one_immutable_snapshot(tmp_path):
+    import os
+
+    source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    setter = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_trading_radar_vorbericht_snapshot_setzen"
+    )
+    getter = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_trading_radar_vorbericht_snapshot_abrufen"
+    )
+    predecessor = tmp_path / "previous-report.txt"
+    predecessor.write_text("original predecessor", encoding="utf-8")
+    namespace = {
+        "_TRADING_RADAR_VORBERICHT_KEY": "Letzter_Trading_Radar(...).txt",
+        "_TRADING_RADAR_VORBERICHT_SNAPSHOT": None,
+        "_TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED": False,
+        "os": os,
+        "_lese_validen_trading_radar_vorbericht": lambda path: Path(path).read_text(encoding="utf-8"),
+    }
+    exec(compile(ast.Module(body=[setter, getter], type_ignores=[]), "predecessor_snapshot.py", "exec"), namespace)
+    inputs = {"Letzter_Trading_Radar(...).txt": str(predecessor)}
+    namespace["_trading_radar_vorbericht_snapshot_setzen"]("original predecessor")
+    predecessor.write_text("changed after generation started", encoding="utf-8")
+    assert namespace["_trading_radar_vorbericht_snapshot_abrufen"](inputs) == "original predecessor"
+    namespace["_trading_radar_vorbericht_snapshot_setzen"](None)
+    assert namespace["_trading_radar_vorbericht_snapshot_abrufen"](inputs) is None
 
 
 def test_macro_retry_prompt_contains_frozen_cutoff_and_forbids_guessing():
@@ -218,6 +303,32 @@ def test_unverifiable_predecessor_clears_xle_delta_attribution_but_keeps_current
     assert "Keine verifizierbaren Delta-Aussagen." in cleaned
     assert "relative Abweichung gegenüber dem Vorbericht gewertet wird" not in cleaned
     assert "XLE" in cleaned and "+4.63 %" in cleaned
+
+
+def test_unverifiable_predecessor_also_removes_entfallen_list_but_keeps_current_market_text():
+    helper = _run_function(
+        "Trading_Radar_Alleinauswertung.py",
+        "_trading_radar_vorbericht_delta_nicht_verifizierbar",
+        {"re": re, "_trading_radar_public_section_matches": lambda text: list(re.finditer(
+            r"(?im)^[ \t]{0,3}(?:#{1,6}[ \t]*)?[1-5][.·][ \t]+"
+            r"(?:Gesamtmarkt und Marktregime|Relative Stärke und Kapitalrotation|"
+            r"Thesen, Szenarien und Vorschau|Technische Kandidaten und Trading|Portfolio-Auswirkung)[ \t]*$",
+            text,
+        ))},
+    )
+    report = REPORT.replace(
+        "<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->",
+        "<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->\n"
+        "ENTFALLEN AUS DER DELTA-LISTE:\n"
+        "- [ENTFALLEN] CPI 340.7320\n"
+        "Dollar/Liquidität: aktueller Markttext bleibt bestehen.",
+        1,
+    )
+    cleaned, findings = helper(report)
+    assert findings == []
+    assert "ENTFALLEN AUS DER DELTA-LISTE" not in cleaned
+    assert "[ENTFALLEN] CPI 340.7320" not in cleaned
+    assert "Dollar/Liquidität: aktueller Markttext bleibt bestehen." in cleaned
 
 
 def test_sp500_enriched_company_name_row_is_recognized_in_canonical_matrix():

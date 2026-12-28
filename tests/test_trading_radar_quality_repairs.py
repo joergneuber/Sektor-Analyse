@@ -164,7 +164,7 @@ Indizes und Marktbreite: Nasdaq Composite Index (^IXIC) bei 25017.28 (Quelle: Ya
 
 def test_authoritative_tips_sync_updates_current_shorthand_and_inline_dfii10_date():
     macro = (
-        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL | "
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL_CACHED | "
         "SOURCE=https://api.stlouisfed.org/fred/series/observations"
     )
     report = """Marktregime-Datenstichtag: 2026-12-23

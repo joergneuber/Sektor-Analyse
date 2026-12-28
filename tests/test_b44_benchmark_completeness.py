@@ -144,6 +144,42 @@ def test_fully_complete_nonempty_basis_is_ok_and_uses_actual_completed_close(mon
     assert (tmp_path / "Benchmark_Live.txt").exists()
 
 
+def test_benchmark_prefers_validated_sqlite_history_before_direct_yahoo(monkeypatch, tmp_path):
+    db_path = tmp_path / "historical_ohlcv.sqlite"
+    db_path.write_bytes(b"test-db-placeholder")
+    monkeypatch.setenv("NMM_HISTORICAL_OHLCV_DB", str(db_path))
+    cached = pd.DataFrame(
+        {
+            "Open": [199.0, 219.0], "High": [201.0, 221.0],
+            "Low": [198.0, 218.0], "Close": [200.0, 220.0],
+            "Adj Close": [200.0, 220.0], "Volume": [1000.0, 1000.0],
+        },
+        index=pd.to_datetime(["2026-08-10", "2026-11-30"]),
+    )
+    cached.attrs["ohlcv_quality"] = {
+        "quality_status": "PASS", "reason_codes": [],
+    }
+    cached.attrs["history_sources"] = {
+        "2026-08-10": "Yahoo:yfinance:EUNL.DE",
+        "2026-11-30": "Yahoo:yfinance:EUNL.DE",
+    }
+    monkeypatch.setattr(
+        "historical_ohlcv.load_history", lambda ticker, db_path: cached.copy()
+    )
+    monkeypatch.setattr(
+        benchmark.yf, "download",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Yahoo direct must not replace a validated SQLite history")
+        ),
+    )
+    result = benchmark._download_close(
+        "EUNL.DE", dt.date(2026, 8, 7), dt.date(2026, 11, 30)
+    )
+    assert result.tolist() == [200.0, 220.0]
+    assert result.attrs["benchmark_history_source"] == "SQLite:historical_ohlcv.sqlite"
+    assert result.attrs["ohlcv_quality"]["quality_status"] == "PASS"
+
+
 def test_eunl_reference_position_is_counted_but_not_a_system_trade(monkeypatch, tmp_path):
     result, _ = _run(
         monkeypatch, tmp_path,
@@ -228,7 +264,7 @@ def test_incomplete_ohlcv_quality_gate_is_reported_as_exclusion_reason(monkeypat
     assert "benchmark_quality_valid_ratio_below_95_percent" in reasons
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert errors == []
+    assert any("nicht vollständig berechnet" in error for error in errors)
 
 
 def test_existing_etf_etc_freshness_grace_is_visible_not_replaced_by_new_threshold(monkeypatch, tmp_path):
@@ -264,6 +300,7 @@ def test_pre_benchmark_closed_position_is_audited_but_not_part_of_expected_popul
     assert result["out_of_scope_count"] == 1
     assert "OLD" not in calls
     assert "status=out_of_scope; reason=position_closed_before_benchmark_start" in result["text"]
+    assert "invalid_position_date_order" not in result["out_of_scope_positions"][0]["reasons"]
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
     assert errors == []
@@ -539,7 +576,7 @@ def test_report_gate_rejects_ok_true_for_partial_data_basis():
     ) + "\n" + excluded
     valid_errors = []
     report_gate._validate_live_benchmark_completeness(partial, valid_errors)
-    assert valid_errors == []
+    assert any("nicht vollständig berechnet" in error for error in valid_errors)
 
     tampered = partial.replace("Benchmark-ok: false", "Benchmark-ok: true")
     errors = []
@@ -567,7 +604,7 @@ def test_partial_calculation_is_explicit_and_gate_accepts_auditable_subset(monke
     assert (result["expected_count"], result["calculated_count"], result["excluded_count"]) == (2, 1, 1)
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert errors == []
+    assert any("nicht vollständig berechnet" in error for error in errors)
 
 
 def test_failed_empty_calculation_is_validly_reported_but_never_ok(monkeypatch, tmp_path):
@@ -576,7 +613,7 @@ def test_failed_empty_calculation_is_validly_reported_but_never_ok(monkeypatch, 
     assert result["ok"] is False
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert errors == []
+    assert any("nicht vollständig berechnet" in error for error in errors)
 
 
 def test_report_gate_rejects_count_mismatch_and_missing_exclusion_reason():

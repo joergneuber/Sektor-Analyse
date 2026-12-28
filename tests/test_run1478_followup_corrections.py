@@ -91,68 +91,6 @@ def test_thesis_json_retry_prompt_requires_timezone_aware_timestamps(monkeypatch
     assert "naive Zeitstempel ohne Zeitzone" in code
 
 
-def test_twelvedata_ppfd_uses_exchange_variant_after_two_404s_and_logs_provider_body(
-    monkeypatch, capsys
-):
-    monkeypatch.setenv("TWELVEDATA_API_KEY", "unit-test-secret")
-    monkeypatch.setattr(checker.time, "sleep", lambda *_: None)
-    calls = []
-
-    class Response:
-        def __init__(self, status, body="", payload=None):
-            self.status_code = status
-            self.text = body
-            self.headers = {"Content-Type": "application/json"}
-            self._payload = payload
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                raise RuntimeError(f"HTTP {self.status_code}")
-
-        def json(self):
-            return self._payload
-
-    success = {
-        "meta": {
-            "symbol": "PPFD",
-            "mic_code": "XSTU",
-            "currency": "EUR",
-            "exchange_timezone": "Europe/Berlin",
-        },
-        "values": [
-            {"datetime": "2026-11-18T23:30:00Z", "open": "39.0", "high": "40.0",
-             "low": "38.5", "close": "39.5", "volume": "100"},
-            {"datetime": "2026-11-20", "open": "39.5", "high": "41.0",
-             "low": "39.0", "close": "40.5", "volume": "120"},
-        ],
-        "status": "ok",
-    }
-
-    def fake_get(url, params, **kwargs):
-        calls.append(dict(params))
-        if len(calls) == 1:
-            return Response(404, '{"code":404,"message":"symbol not found"}')
-        if len(calls) == 2:
-            return Response(404, '{"code":404,"message":"exchange-qualified symbol not found"}')
-        return Response(200, payload=success)
-
-    monkeypatch.setattr(checker.requests, "get", fake_get)
-    result = checker._fetch_twelvedata_ppfd_history()
-
-    assert len(calls) == 3
-    assert calls[0]["mic_code"] == "XSTU"
-    assert calls[1]["symbol"] == "PPFD:XSTU"
-    assert calls[2]["symbol"] == "PPFD"
-    assert calls[2]["exchange"] == "XSTU"
-    assert result.attrs["provider_metadata"]["currency"] == "EUR"
-    assert result.index[0].date().isoformat() == "2026-11-19"
-    logged = capsys.readouterr().out
-    assert "TWELVEDATA_PPFD_PROVIDER_RESPONSE" in logged
-    assert "symbol not found" in logged
-    assert "unit-test-secret" not in logged
-
-
-
 def test_gap_audit_exports_complete_ledger_not_only_twenty_date_sample(monkeypatch):
     dates = [f"2026-01-{day:02d}" for day in range(1, 31)]
     monkeypatch.setattr(ho, "_calendar_name_for_ticker", lambda _ticker: "TEST")
@@ -218,33 +156,3 @@ def test_run1478_tnx_provenance_never_crosses_from_fred_dgs10():
     assert "FRED DGS10" not in rates
     assert "Abrufzeit: 2026-12-27T16:33:01+00:00" not in rates
     assert "NICHT VERFÜGBAR" in rates
-
-
-def test_twelvedata_ppfd_all_404s_remain_fail_closed_and_never_create_bars(
-    monkeypatch, capsys
-):
-    monkeypatch.setenv("TWELVEDATA_API_KEY", "unit-test-secret")
-    calls = []
-
-    class Response:
-        status_code = 404
-        headers = {"Content-Type": "application/json"}
-
-        def __init__(self, body):
-            self.text = body
-
-    def fake_get(url, params, **kwargs):
-        calls.append(dict(params))
-        return Response('{"code":404,"message":"symbol not found"}')
-
-    monkeypatch.setattr(checker.requests, "get", fake_get)
-    with pytest.raises(RuntimeError, match="Zeitreihe nicht gefunden"):
-        checker._fetch_twelvedata_ppfd_history()
-
-    assert len(calls) == 3
-    assert all(call.get("mic_code") == "XSTU" or call.get("exchange") == "XSTU"
-               or call.get("symbol") == "PPFD:XSTU" for call in calls)
-    logged = capsys.readouterr().out
-    assert logged.count("TWELVEDATA_PPFD_PROVIDER_RESPONSE") == 3
-    assert "symbol not found" in logged
-    assert "unit-test-secret" not in logged

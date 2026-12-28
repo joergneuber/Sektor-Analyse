@@ -264,9 +264,19 @@ def test_thesis_register_evidence_is_inserted_inside_section_two(tmp_path):
     source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-             and n.name in {"_trading_radar_thesenregister_nachweis_text", "_trading_radar_thesenregister_nachweis_einfuegen"}]
+             and n.name in {
+                 "_trading_radar_public_section_matches",
+                 "_trading_radar_thesenregister_nachweis_text",
+                 "_trading_radar_thesenregister_nachweis_einfuegen",
+             }]
     node = next(n for n in nodes if n.name == "_trading_radar_thesenregister_nachweis_einfuegen")
-    namespace = {"os": os, "re": __import__("re"), "tempfile": __import__("tempfile")}
+    from trading_radar_five_part import public_section_matches
+    namespace = {
+        "os": os,
+        "re": __import__("re"),
+        "tempfile": __import__("tempfile"),
+        "_trading_radar_public_section_matches": public_section_matches,
+    }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "thesis_evidence.py", "exec"), namespace)
     report_path = tmp_path / "radar.txt"
     report_path.write_text(

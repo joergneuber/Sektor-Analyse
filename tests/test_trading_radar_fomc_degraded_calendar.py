@@ -121,6 +121,59 @@ def test_annual_fed_calendar_rejects_first_day_and_strategy_only_meeting():
     assert "Strategy Meeting" in strategy_day.detail or "kein eindeutiger" in strategy_day.detail
 
 
+def test_run1480_betroffene_these_field_does_not_start_phantom_undated_event():
+    report = """1. Gesamtmarkt und Marktregime
+Ereignisradar:
+- Ereignis: FOMC-Zinsentscheid
+  Event-ID: FOMC_DECISION
+  Datum: 2027-01-27
+  Uhrzeit: NICHT VERFÜGBAR (im vorläufigen Jahreskalender nicht ausgewiesen)
+  Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+  Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+  Zeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)
+  Letzter Wert: NICHT VERFÜGBAR
+  Konsens: NICHT VERFÜGBAR
+- Betroffene These / Assetklasse / Offene Position: makro_zins_infrastruktur_2026 | Zinsen/Dollar | EUNL.DE
+- Szenarien: Unter Konsens: Wachstum; Entsprechend Konsens: Fortsetzung; Über Konsens: Druck.
+- Reaktionskanäle: US-Treasury-Yields, DXY.
+- Bestätigung/Widerlegung: Bestätigung stützt die These.
+- Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt; Quelle fehlt)
+- Uhrzeit: NICHT VERFÜGBAR
+- Zeitzone: NICHT VERFÜGBAR
+- Kennzahl: NICHT VERFÜGBAR
+- Berichtszeitraum: NICHT VERFÜGBAR
+- Letzter Wert: NICHT VERFÜGBAR
+- Konsens: NICHT VERFÜGBAR
+2. Relative Stärke und Kapitalrotation
+"""
+    normalized, findings = market.normalize_event_section(
+        report,
+        today=date(2026, 12, 28),
+        fomc_requester=requester_for_annual,
+    )
+    assert "Ereignis ohne Datum" not in findings
+    assert "Ereignis ohne verifizierte Quelle" not in findings
+    assert "- Ereignis: FOMC-Zinsentscheid" in normalized
+    assert "- Betroffene These / Assetklasse / Offene Position:" in normalized
+
+
+def test_run1480_actual_report_has_no_phantom_undated_event_after_normalization():
+    report_path = (
+        Path(__file__).parent / "fixtures" / "run1480"
+        / "Trading_Radar_2026-12-28_NICHT_FINAL.txt"
+    )
+    report = report_path.read_text(encoding="utf-8")
+    normalized, findings = market.normalize_event_section(
+        report,
+        today=date(2026, 12, 28),
+        fomc_requester=requester_for_annual,
+    )
+    assert "Ereignis ohne Datum" not in findings
+    assert "Ereignis ohne verifizierte Quelle" not in findings
+    assert normalized.count("Event-ID: FOMC_DECISION") == 1
+
+
 def test_annual_date_listing_is_not_trusted_without_revised_schedule_release():
     def annual_without_release(url, **kwargs):
         if url == "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm":

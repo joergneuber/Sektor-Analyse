@@ -89,6 +89,50 @@ def test_tips_parser_accepts_series_qualified_plural_current_claim():
     )
 
 
+def test_tips_final_validator_accepts_balanced_outer_claim_parenthesis_before_fred_source():
+    report = """1. Gesamtmarkt und Marktregime
+Marktregime-Datenstichtag: 2026-12-24
+- Risikotreiber: Fortgesetztes restriktives Zinsumfeld (Realzins bei 2.86 %) (Quelle: FRED DFII10, Datenstand: 2026-12-22) und Volatilität.
+2. Relative Stärke und Kapitalrotation
+"""
+    macro = (
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL_CACHED | "
+        "SERIES_ID=DFII10 | SOURCE=https://api.stlouisfed.org/fred/series/observations"
+    )
+    assert radar._trading_radar_validate_tips_real_yield_against_macro_source(
+        report, macro
+    ) == []
+
+
+def test_tips_macro_retry_parser_accepts_series_qualified_verzeichnen_phrase():
+    claim = (
+        "Kurzbegründung: Die Realzinsen (10Y TIPS, Serie: FRED: DFII10) "
+        "verzeichnen einen Wert von 2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22)."
+    )
+    source = (
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL_CACHED | "
+        "SERIES_ID=DFII10 | SOURCE=https://api.stlouisfed.org/fred/series/observations"
+    )
+    repaired, findings = radar._gemini_radar_macro_tips_provenance_repair(claim, source)
+    assert findings == []
+    assert "2.86 % (Quelle: FRED DFII10, Datenstand: 2026-12-22)" in repaired
+
+
+def test_run1480_actual_report_tips_real_cached_source_is_accepted():
+    report_path = (
+        Path(__file__).parent / "fixtures" / "run1480"
+        / "Trading_Radar_2026-12-28_NICHT_FINAL.txt"
+    )
+    report = report_path.read_text(encoding="utf-8")
+    macro = (
+        "Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL_CACHED | "
+        "SOURCE=https://api.stlouisfed.org/fred/series/observations?series_id=DFII10"
+    )
+    assert radar._trading_radar_validate_tips_real_yield_against_macro_source(
+        report, macro
+    ) == []
+
+
 def test_source_conflict_enum_survives_final_entity_name_normalization():
     report = (
         "- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; "

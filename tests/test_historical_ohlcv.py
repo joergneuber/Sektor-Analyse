@@ -2081,3 +2081,81 @@ def test_incremental_download_does_not_request_unverifiable_recent_history(monke
 
     assert result["PPFD.SG"].index.max() == pd.Timestamp("2026-11-04")
     assert calls == []
+
+
+def test_ppfd_repair_is_always_disabled_even_when_requested(monkeypatch):
+    import sys
+    import types
+    import historical_ohlcv as ho
+
+    frame = pd.DataFrame(
+        {
+            "Open": [10.0], "High": [12.0], "Low": [9.0],
+            "Close": [11.0], "Adj Close": [11.0], "Volume": [100.0],
+        },
+        index=pd.DatetimeIndex(["2026-11-03"]),
+    )
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        return frame
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=fake_download))
+    ho._download_batch(["PPFD.SG"], start="2026-11-03", end="2026-11-04", repair=True)
+    assert len(calls) == 1
+    assert calls[0]["repair"] is False
+    assert calls[0]["auto_adjust"] is False
+
+
+def test_mixed_download_keeps_repair_for_other_symbols_but_not_ppfd(monkeypatch):
+    import sys
+    import types
+    import historical_ohlcv as ho
+
+    frame = pd.DataFrame(
+        {
+            "Open": [10.0], "High": [12.0], "Low": [9.0],
+            "Close": [11.0], "Adj Close": [11.0], "Volume": [100.0],
+        },
+        index=pd.DatetimeIndex(["2026-11-03"]),
+    )
+    calls = []
+
+    def fake_download(**kwargs):
+        calls.append(kwargs)
+        return frame
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(download=fake_download))
+    result = ho._download_batch(
+        ["AAPL", "PPFD.SG"], start="2026-11-03", end="2026-11-04", repair=True
+    )
+    assert len(calls) == 2
+    repair_by_ticker = {call["tickers"]: call["repair"] for call in calls}
+    assert repair_by_ticker == {"AAPL": True, "PPFD.SG": False}
+    assert set(result) == {"AAPL", "PPFD.SG"}
+
+
+def test_load_history_preserves_per_bar_source_provenance(tmp_path):
+    import historical_ohlcv as ho
+
+    db = tmp_path / "source-provenance.sqlite"
+    ho.init_db(db)
+    frame = pd.DataFrame(
+        {
+            "Open": [10.0, 11.0, 12.0], "High": [12.0, 13.0, 14.0],
+            "Low": [9.0, 10.0, 11.0], "Close": [11.0, 12.0, 13.0],
+            "Adj Close": [11.0, 12.0, 13.0], "Volume": [100.0, 110.0, 120.0],
+        },
+        index=pd.DatetimeIndex(["2026-11-03", "2026-11-04", "2026-11-05"]),
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            ho._upsert_frames(conn, {"PPFD.SG": frame}, source="Yahoo:yfinance:PPFD.SG")
+
+    loaded = ho.load_history("PPFD.SG", db_path=db)
+    assert loaded.attrs["history_sources"] == {
+        "2026-11-03": "Yahoo:yfinance:PPFD.SG",
+        "2026-11-04": "Yahoo:yfinance:PPFD.SG",
+        "2026-11-05": "Yahoo:yfinance:PPFD.SG",
+    }
