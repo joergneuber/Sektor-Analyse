@@ -9134,7 +9134,102 @@ def _gemini_radar_macro_block_deduplizieren_identische_felder(block):
     ), []
 
 
-def _gemini_radar_macro_block_repair(report_text, retry_text, required):
+def _gemini_radar_macro_tips_provenance_repair(block, source_context):
+    """Bind numeric TIPS claims only to an exact frozen REAL/FRED/DFII10 observation."""
+    text = str(block or "")
+    source = str(source_context or "")
+    # A missing source context is relevant only when the candidate actually
+    # makes a numeric TIPS claim. Requiring DFII10 for a macro block that does
+    # not mention TIPS at all incorrectly rejects otherwise complete retries
+    # (including the independent MAKROPHASE retry after a section retry).
+    claim_pattern = re.compile(
+        r"(?i)(?:Realzins(?:en)?\s*(?:\(\s*)?10Y\s*TIPS(?:\s*\))?|"
+        r"Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
+        r"TIPS[- ]Realrendite\s*10Y)"
+        r"(?:\s*\(\s*FRED\s*:\s*DFII10\s*\))?"
+        r"\s*(?:bei|von|:|=)\s*([+-]?\d+(?:[.,]\d+)?)\s*%"
+    )
+    if not claim_pattern.search(text):
+        return text, []
+
+    source_match = None
+    for line in source.splitlines():
+        if not re.search(r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:", line):
+            continue
+        if not re.search(r"(?i)SERIES_ID\s*=\s*DFII10", line):
+            continue
+        if not re.search(r"(?i)STATUS\s*=\s*REAL", line):
+            continue
+        if not re.search(r"(?i)api\.stlouisfed\.org/fred/series/observations", line):
+            continue
+        value_match = re.search(
+            r"(?i)^\s*Realzins\s+10Y\s+TIPS\s*:\s*([+-]?\d+(?:[.,]\d+)?)", line
+        )
+        date_match = re.search(r"(?i)Datenstand\s*=\s*(20\d{2}-\d{2}-\d{2})", line)
+        if value_match and date_match:
+            source_match = (value_match.group(1).replace(",", "."), date_match.group(1))
+            break
+    if source_match is None:
+        return text, ["MAKROPHASE: keine eindeutige REAL/FRED/DFII10-Quellzeile für TIPS-Provenienz verfügbar"]
+
+    from decimal import Decimal
+    source_value, source_date = source_match
+    authoritative_value = Decimal(source_value)
+    matches = list(claim_pattern.finditer(text))
+    for match in reversed(matches):
+        claim_value = Decimal(match.group(1).replace(",", "."))
+        if claim_value != authoritative_value:
+            return text, [
+                "MAKROPHASE: numerischer TIPS-Beleg widerspricht dem eingefrorenen "
+                f"FRED DFII10-Wert ({match.group(1)}% vs. {source_value}%, Datenstand {source_date})"
+            ]
+        tail = text[match.end():]
+        annotation_pattern = re.compile(
+            r"(?i)^\s*\(\s*Quelle\s*:\s*FRED\s*DFII10\s*,\s*"
+            r"Datenstand\s*:\s*(20\d{2}-\d{2}-\d{2})\s*\)"
+        )
+        existing = annotation_pattern.match(tail)
+        expected = f" (Quelle: FRED DFII10, Datenstand: {source_date})"
+        if existing:
+            if existing.group(1) != source_date:
+                return text, ["MAKROPHASE: vorhandener TIPS-Datenstand weicht vom eingefrorenen DFII10-Quellstand ab"]
+        else:
+            text = text[:match.end()] + expected + text[match.end():]
+    return text, []
+
+
+def _gemini_radar_market_cutoff_from_inputs(eingabedateien):
+    """Read the frozen Market-First risk-session cutoff without guessing a date."""
+    candidates = sorted(
+        (
+            (str(name), str(path))
+            for name, path in (eingabedateien or {}).items()
+            if "market-first datenpaket" in str(name).casefold() and path
+        ),
+        key=lambda item: item[0],
+    )
+    for _name, path in candidates:
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        # Macro freshness follows the risk-session cutoff; XNYS is only a fallback.
+        for key in ("risk_session", "as_of_date", "xnys_session"):
+            value = payload.get(key)
+            if isinstance(value, str) and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value.strip()):
+                try:
+                    datetime.date.fromisoformat(value.strip())
+                except ValueError:
+                    continue
+                return value.strip()
+    return None
+
+
+def _gemini_radar_macro_block_repair(
+    report_text, retry_text, required, source_context=None, data_cutoff=None
+):
     """Übernimmt nur einen vollständig validierten Makrophasenblock aus dem Retry."""
     sections = _gemini_radar_abschnitte(report_text, required)
     executive = sections.get("1. Trading-Radar")
@@ -9148,6 +9243,12 @@ def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     )
     if duplicate_field_errors:
         return report_text, duplicate_field_errors
+    if source_context is not None:
+        candidate, provenance_errors = _gemini_radar_macro_tips_provenance_repair(
+            candidate, source_context
+        )
+        if provenance_errors:
+            return report_text, provenance_errors
 
     heading_pattern = re.compile(
         r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?MAKROPHASE[ \t]*:?[ \t]*$"
@@ -9166,7 +9267,7 @@ def _gemini_radar_macro_block_repair(report_text, retry_text, required):
     else:
         repaired_executive = executive.rstrip() + "\n\n" + candidate
 
-    errors = validate_macro_phase_block(repaired_executive)
+    errors = validate_macro_phase_block(repaired_executive, data_cutoff=data_cutoff)
     if errors:
         return report_text, errors
     sections["1. Trading-Radar"] = repaired_executive.strip()
@@ -9384,7 +9485,7 @@ def _gemini_radar_targeted_retry_prompt(
     )
 
 
-def _gemini_radar_targeted_macro_retry_prompt(report_text, eingabedateien, required):
+def _gemini_radar_targeted_macro_retry_prompt(report_text, eingabedateien, required, data_cutoff=None):
     """Create a small, macro-only retry prompt with the canonical five-phase contract."""
     sections = _gemini_radar_abschnitte(report_text, required)
     section_one = sections.get("1. Trading-Radar", "")[:12000]
@@ -9403,9 +9504,23 @@ def _gemini_radar_targeted_macro_retry_prompt(report_text, eingabedateien, requi
         "Status, Phase, Sonderzustand, Übergang, Evidenz, Gegenbelege, "
         "Datenlücken und Gate-Status müssen aus den Originalquellen ableitbar "
         "sein. Bei uneindeutiger Grundlage die vorgesehenen NICHT EINDEUTIG/"
-        "GESPERRT-Felder verwenden. Keine Phase, Zahl, Quelle oder Freigabe erfinden.\n\n"
+        "GESPERRT-Felder verwenden. Keine Phase, Zahl, Quelle oder Freigabe erfinden. "
+        "WICHTIG TIPS: Wenn du einen numerischen 10Y-TIPS-Realzins nennst, muss "
+        "unmittelbar nach dem Prozentwert exakt die Quellenbindung "
+        "'(Quelle: FRED DFII10, Datenstand: YYYY-MM-DD)' stehen. Verwende dafür "
+        "ausschließlich die Zeile 'Realzins 10Y TIPS' aus den autoritativen Makroquellen; "
+        "Wert und Datum müssen exakt übereinstimmen. Wenn keine eindeutige REAL/FRED/"
+        "DFII10-Zeile vorhanden ist, nenne keinen numerischen TIPS-Wert und benenne "
+        "stattdessen die Datenlücke.\n\n"
         "FÜNF-PHASEN-REPORTVERTRAG:\n" + FIVE_PHASE_REPORT_CONTRACT
         + "\n\nVORHANDENER ABSCHNITT 1:\n" + section_one
+        + (
+            "\n\nFROZEN MARKET-FIRST DATEN-CUTOFF: " + data_cutoff
+            + " (risk_session; ausschließlich für die 7-Tage-Frischeprüfung verwenden)."
+            if data_cutoff else
+            "\n\nFROZEN MARKET-FIRST DATEN-CUTOFF: NICHT VERFÜGBAR; "
+            "keinen Cutoff ableiten oder erfinden."
+        )
         + "\n\nAUTORITATIVE MAKROQUELLEN:\n" + source_context
     )
 
@@ -9868,8 +9983,10 @@ __QUELLEN__
         )
         parsed_sections = _gemini_radar_abschnitte(radar_text, required)
         missing = [heading for heading in required if heading not in parsed_sections]
+        macro_data_cutoff = _gemini_radar_market_cutoff_from_inputs(eingabedateien)
         macro_errors = validate_macro_phase_block(
-            parsed_sections.get("1. Trading-Radar", "")
+            parsed_sections.get("1. Trading-Radar", ""),
+            data_cutoff=macro_data_cutoff,
         )
 
         # Fehlende Abschnitte werden einzeln und mit kleinem, quellenspezifischem
@@ -9942,12 +10059,14 @@ __QUELLEN__
             # Sie wird auch dann nachgefordert, wenn ein anderer Abschnitt fehlt.
             parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
             macro_errors = validate_macro_phase_block(
-                parsed_sections.get("1. Trading-Radar", "")
+                parsed_sections.get("1. Trading-Radar", ""),
+                data_cutoff=macro_data_cutoff,
             )
             if macro_errors:
                 macro_retry_label = "Trading-Radar-MAKROPHASE-Retry"
                 macro_retry_prompt = _gemini_radar_targeted_macro_retry_prompt(
-                    radar_text or "", eingabedateien, required
+                    radar_text or "", eingabedateien, required,
+                    data_cutoff=macro_data_cutoff,
                 )
                 try:
                     macro_retry_text = _gemini_radar_run_targeted_retry(
@@ -9961,9 +10080,14 @@ __QUELLEN__
                             + ":macrophase-retry"
                         ),
                     )
+                    macro_source_context = _gemini_radar_targeted_retry_source_context(
+                        eingabedateien, "MAKROPHASE"
+                    )
                     radar_text, remaining_macro_errors = (
                         _gemini_radar_macro_block_repair(
-                            radar_text or "", macro_retry_text, required
+                            radar_text or "", macro_retry_text, required,
+                            source_context=macro_source_context,
+                            data_cutoff=macro_data_cutoff,
                         )
                     )
                     macro_errors = remaining_macro_errors
@@ -10134,9 +10258,9 @@ __QUELLEN__
                     "Gib genau einen fenced Block mit dem Marker TRADING_RADAR_THESEN_JSON und "
                     "gültigem JSON aus; keine Einleitung und keinen weiteren Bericht. "
                     "replaced_by ist Pflicht: bei ERSETZT die aktive Nachfolger-thesis_id, sonst null. "
-                    "Schema: {\"data_cutoff\":\"ISO-Zeitstempel\",\"theses\":["
-                    "{\"thesis_id\":\"stabile ID\",\"version\":1,\"updated_at\":\"ISO-Zeitstempel\","
-                    "\"data_cutoff\":\"ISO-Zeitstempel\",\"thesis\":\"These\","
+                    "Schema: {\"data_cutoff\":\"ISO-8601-Zeitstempel mit Zeitzone, z. B. 2026-12-27T16:00:00+00:00\",\"theses\":["
+                    "{\"thesis_id\":\"stabile ID\",\"version\":1,\"updated_at\":\"ISO-8601-Zeitstempel mit Zeitzone\","
+                    "\"data_cutoff\":\"ISO-8601-Zeitstempel mit Zeitzone\",\"thesis\":\"These\","
                     "\"horizon\":\"Zeithorizont\",\"alternative\":\"belegte Alternative oder konkrete Datenluecke\","
                     "\"evidence\":[\"Beleg\"],"
                     "\"counter_evidence\":[\"Gegenbeleg\"],\"confidence\":\"niedrig|mittel|hoch\","
@@ -10144,7 +10268,9 @@ __QUELLEN__
                     "\"invalidate_triggers\":[\"Invalidierungstrigger\"],"
                     "\"event_dependencies\":[],\"asset_classes\":[],\"candidates\":[],"
                     "\"metric_snapshot\":{\"kennzahl_name\":{\"value\":null,\"unit\":\"Einheit\","
-                    "\"source\":\"konkrete bereitgestellte Quelle\",\"data_cutoff\":\"ISO-Zeitstempel\"}},"
+                    "\"source\":\"konkrete bereitgestellte Quelle\",\"data_cutoff\":\"ISO-8601-Zeitstempel mit Zeitzone\"}},"
+                    "Alle Zeitstempel müssen ein explizites Z oder einen UTC-Offset (+00:00) enthalten; "
+                    "naive Zeitstempel ohne Zeitzone sind ungültig und werden vom Register abgelehnt. "
                     "\"status\":\"NEU|BESTÄTIGT|ABGESCHWÄCHT|WARTET AUF EREIGNIS|INVALIDIERT|ERSETZT\",\"replaced_by\":null}]}. "
                     "Nutze ausschließlich die folgenden Berichtsfakten und das Register. "
                     "Jede neue thesis_id benötigt mindestens eine Kennzahl in metric_snapshot; value darf nur dann null sein, "
@@ -23624,6 +23750,13 @@ def _trading_radar_vorbericht_delta_nicht_verifizierbar(report_text):
         if len(legacy_headings) == 8:
             return text, []
         return text, ["fünf öffentliche Hauptabschnitte fehlen."]
+    text = re.sub(
+        r"(?i),?\s*welche\s+hier\s+als\s+relative\s+Abweichung\s+"
+        r"gegenüber\s+dem\s+Vorbericht\s+gewertet\s+wird",
+        "",
+        text,
+    )
+    headings = _trading_radar_public_section_matches(text)
     body_start, body_end = headings[0].end(), headings[1].start()
     body = text[body_start:body_end]
     start_markers = list(re.finditer(
@@ -27862,8 +27995,21 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
         }
         return matching[0] if len(signatures) == 1 and matching else {}
 
-    def source_metadata_for(report_value, decimals):
+    def source_metadata_for(report_value, decimals, *, target_line=None):
         tolerance = (0.5 * (10 ** (-decimals))) + 1e-8
+        # A formal Zinsen/Renditen row may be an abbreviated copy of a
+        # separately rendered Yahoo ^TNX observation elsewhere in the same
+        # report. Reuse that metadata only for the exact same value and the
+        # exact same ^TNX instrument; never transfer it to FRED DGS10.
+        if target_line and re.search(r"(?i)\^TNX", str(target_line)):
+            # ^TNX is a Yahoo Finance instrument identity. Reuse only a complete,
+            # exact-value Yahoo ^TNX observation from this report. A numerically
+            # matching FRED DGS10/DFII10 observation is a different source record
+            # and must never be attached to this Yahoo-labelled report claim.
+            report_tnx_metadata = report_yahoo_tnx_metadata_for(
+                report_value, decimals, target_line=target_line
+            )
+            return report_tnx_metadata if report_tnx_metadata else {}
         matching = [
             metadata for source_value, metadata in macro_observations
             if abs(source_value - report_value) <= tolerance
@@ -27885,6 +28031,8 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
             if len(signatures) == 1:
                 return complete_matching[0]
             return explicit_conflict_metadata_for(report_value, decimals)
+        if report_tnx_metadata:
+            return report_tnx_metadata
         if len(matching) == 1:
             return matching[0]
         return explicit_conflict_metadata_for(report_value, decimals)
@@ -27965,6 +28113,50 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                 filtered_matches.append(match)
         matches = filtered_matches
         return matches
+
+    def report_yahoo_tnx_metadata_for(report_value, decimals, *, target_line):
+        """Return one complete, value-bound Yahoo ^TNX record from this report."""
+        if not re.search(r"(?i)\^TNX", str(target_line or "")):
+            return {}
+        tolerance = (0.5 * (10 ** (-decimals))) + 1e-8
+        required = ("Quelle", "Abrufzeit", "Datenstichtag", "Einheit", "Verzögerung")
+        matching = []
+        for candidate_line in str(text or "").splitlines():
+            if candidate_line == target_line or not re.search(r"(?i)\^TNX", candidate_line):
+                continue
+            records = _us10y_observation_records(candidate_line)
+            if len(records) != 1:
+                continue
+            try:
+                candidate_value = float(records[0][0])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if abs(candidate_value - report_value) > tolerance:
+                continue
+            if not _treasury_observation_has_complete_provenance(candidate_line):
+                continue
+            for candidate_match in production_us10y_matches(candidate_line):
+                if not re.search(r"(?i)\^TNX", candidate_match.group(0)):
+                    continue
+                # The canonical evidence line uses top-level pipe-delimited
+                # provenance rather than an immediately attached parenthesis.
+                provenance_tail = (
+                    candidate_line.split("|", 1)[1]
+                    if "|" in candidate_line else candidate_line
+                )
+                metadata = fields(provenance_tail)
+                source = str(metadata.get("Quelle") or "")
+                if (
+                    all(not is_missing(metadata.get(key)) for key in required)
+                    and metadata.get("Einheit", "").strip() == "%"
+                    and re.search(r"(?i)Yahoo\s+Finance\s*\(\s*\^TNX\s*\)", source)
+                ):
+                    matching.append(metadata)
+        signatures = {
+            tuple(sorted((key, value) for key, value in metadata.items() if value))
+            for metadata in matching
+        }
+        return matching[0] if len(signatures) == 1 and matching else {}
 
     def enrich_multiple_us10y_observations(line):
         """Value-bind missing local fields before deciding a multi-value row is ambiguous."""
@@ -28089,7 +28281,7 @@ def _trading_radar_treasury_provenienz_ergänzen(text, makro_text="", eingabedat
                 continue
             candidate = _local_parenthesized_annotation(line, match.end())
             candidate_fields = fields(candidate[2]) if candidate else {}
-            source_metadata = source_metadata_for(report_value, decimals)
+            source_metadata = source_metadata_for(report_value, decimals, target_line=line)
             wrong_fred_alias = bool(
                 source_metadata
                 and re.search(r"(?i)\bFRED\s+DGS10\b", str(source_metadata.get("Quelle") or ""))
@@ -30161,7 +30353,9 @@ def speichere_ergebnis(text, eingabedateien=None):
             from trading_radar_neuauswertung import (
                 validate_radar_report_strict, ensure_structured_thesis_block,
             )
-            text, thesis_block_synthesized = ensure_structured_thesis_block(text)
+            text, thesis_block_synthesized = ensure_structured_thesis_block(
+                text, register_path=thesis_register_path
+            )
             # Bind current TIPS and sector RS claims to the report's authoritative
             # source observations before strict validation and thesis-register persistence.
             text, authoritative_tips_findings = synchronize_authoritative_tips_claims(

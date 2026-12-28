@@ -1524,8 +1524,13 @@ def normalize_market_first_report_structure(report: str) -> str:
     return text
 
 
-def validate_macro_phase_block(section: str) -> list[str]:
-    """Validate the canonical five-phase block without deriving a phase or gate."""
+def validate_macro_phase_block(section: str, *, data_cutoff: str | date | None = None) -> list[str]:
+    """Validate the canonical five-phase block without deriving a phase or gate.
+
+    ``data_cutoff`` is the explicit frozen Market-First risk-session date. It is
+    supplied by the production retry path when the pre-render Gemini section
+    does not yet contain the later-appended live snapshot.
+    """
     text = str(section or "")
     errors: list[str] = []
     legacy_labels = ("Basisszenario", "Positives Alternativszenario", "Negatives Alternativszenario")
@@ -1606,17 +1611,26 @@ def validate_macro_phase_block(section: str) -> list[str]:
 
     # Numerical TIPS claims require exact FRED DFII10 provenance and a
     # maximum age of seven calendar days relative to the report's live cutoff.
-    cutoff_match = re.search(
-        r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", text
-    ) or re.search(
-        r"(?im)^\s*(?:[-*•]\s*)?Marktregime-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", text
-    )
     cutoff_date = None
-    if cutoff_match:
+    if data_cutoff is not None:
         try:
-            cutoff_date = date.fromisoformat(cutoff_match.group(1))
-        except ValueError:
-            cutoff_date = None
+            cutoff_date = (
+                data_cutoff if isinstance(data_cutoff, date)
+                else date.fromisoformat(str(data_cutoff).strip())
+            )
+        except (TypeError, ValueError):
+            errors.append("MAKROPHASE: expliziter Market-First-Daten-Cutoff ist nicht ISO-datiert")
+    else:
+        cutoff_match = re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?Datenstand UTC\s*:\s*(20\d{2}-\d{2}-\d{2})", text
+        ) or re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?Marktregime-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", text
+        )
+        if cutoff_match:
+            try:
+                cutoff_date = date.fromisoformat(cutoff_match.group(1))
+            except ValueError:
+                cutoff_date = None
     for label in ("Kurzbegründung", "Stützende Evidenz", "Gegenbelege", "Datenlücken und Revisionen"):
         evidence_text = values[label]
         tips_claim_pattern = re.compile(
@@ -1782,9 +1796,10 @@ def audit_market_first_content(report: str) -> list[str]:
             next_field = re.compile(
                 r"(?i)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
                 r"(?:Thesen-ID|These-ID|Thesis-ID|Status|These|Horizont|"
-                r"Gegenbelege|Gegenbeleg|Alternative(?:szenario)?|"
-                r"Bestätigungstrigger|Bestaetigungstrigger|Invalidierungstrigger|"
-                r"Belege|Datenstichtag|Aktualisiert|Ereignisabhängigkeiten|"
+                r"Gegenbelege|Gegenbeleg|counter_evidence|Alternative(?:szenario)?|alternative|"
+                r"Bestätigungstrigger|Bestaetigungstrigger|confirm_triggers|"
+                r"Invalidierungstrigger|invalidate_triggers|"
+                r"Belege|evidence|Datenstichtag|Aktualisiert|Ereignisabhängigkeiten|event_dependencies|"
                 r"Assetklassen|Verknüpfte Kandidaten|Trigger|Gegenargumente?|"
                 r"Regel-/Datenstatus|Statusgruppe|Asset/Ticker|Ticker|Asset)"
                 r"(?:\*\*|__|\*)?[ \t]*[:=]"
@@ -2187,10 +2202,10 @@ def audit_market_first_content(report: str) -> list[str]:
                 block = thesis[pos:end]
                 label = f"These {idx}"
                 for field, pattern in (
-                    ("Gegenbelege", r"Gegenbelege|Gegenbeleg"),
-                    ("Alternative", r"Alternative(?:szenario)?"),
-                    ("Bestätigungstrigger", r"Bestätigungstrigger|Bestaetigungstrigger"),
-                    ("Invalidierungstrigger", r"Invalidierungstrigger"),
+                    ("Gegenbelege", r"Gegenbelege|Gegenbeleg|counter_evidence"),
+                    ("Alternative", r"Alternative(?:szenario)?|alternative"),
+                    ("Bestätigungstrigger", r"Bestätigungstrigger|Bestaetigungstrigger|confirm_triggers"),
+                    ("Invalidierungstrigger", r"Invalidierungstrigger|invalidate_triggers"),
                 ):
                     if not has_value(block, pattern, shared_placeholders=True):
                         errors.append(f"MARKT-FIRST: {label}: Pflichtfeld '{field}' fehlt oder ist unbelegt")
@@ -2496,7 +2511,231 @@ def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
     return changes
 
 
-def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
+def _ensure_structured_thesis_block_from_register(
+    report: str, *, register_path: str | Path | None = None
+) -> tuple[str, bool]:
+    """Promote a complete YAML-style thesis record only when it matches the persisted register.
+
+    This is deliberately not a prose-to-thesis inference path. The report must
+    enumerate every active register ID and every visible decision field must
+    match the persisted record. Version, timestamps and metric snapshots are
+    copied unchanged from that same validated register; otherwise the function
+    leaves the report untouched and the strict gate remains closed.
+    """
+    import copy
+    import json
+
+    text = str(report or "")
+    path = Path(register_path) if register_path is not None else Path.cwd() / ".trading_radar_thesen.json"
+    if not path.is_file():
+        return text, False
+    try:
+        register = json.loads(path.read_text(encoding="utf-8"))
+        from trading_radar_thesen import _validate_register_snapshot, TERMINAL_STATUSES
+        _validate_register_snapshot(register, label="Five-part thesis synthesis baseline")
+    except Exception:
+        return text, False
+    register_items = register.get("theses") if isinstance(register, dict) else None
+    if not isinstance(register_items, list):
+        return text, False
+
+    # Accept both the internal eight-section input (before public rendering)
+    # and an already-rendered five-section report. The JSON block is inserted
+    # into the thesis chapter, never into the event chapter.
+    five = extract_public_sections(text)
+    is_five = all(key in five for key in (
+        "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation",
+        "thesen_szenarien_vorschau", "technische_kandidaten_trading",
+        "portfolio_auswirkung",
+    ))
+    if is_five:
+        thesis_body = five.get("thesen_szenarien_vorschau", "")
+        next_match = re.search(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4\s*[.·]\s*Technische Kandidaten und Trading[^\r\n]*$", text
+        )
+    else:
+        headings = list(re.finditer(
+            r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(\d+)\s*[.·]\s*([^\r\n]+?)\s*$", text
+        ))
+        section2 = next((m for m in headings if m.group(1) == "2" and
+                         re.sub(r"\s+", " ", m.group(2)).strip().casefold() == "thesen-update"), None)
+        section3 = next((m for m in headings if m.group(1) == "3" and
+                         re.sub(r"\s+", " ", m.group(2)).strip().casefold() == "ereignisradar"), None)
+        if not section2 or not section3 or section2.start() >= section3.start():
+            return text, False
+        thesis_body = text[section2.end():section3.start()]
+        next_match = section3
+
+    # One top-level YAML-style record begins at each explicit thesis_id line.
+    starts = list(re.finditer(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?thesis_id[ \t]*:[ \t]*(?P<id>[^\s#]+)[ \t]*$",
+        thesis_body,
+    ))
+    if not starts:
+        return text, False
+    records: dict[str, dict[str, Any]] = {}
+    scalar_fields = {
+        "status", "thesis", "horizon", "confidence", "alternative", "replaced_by"
+    }
+    list_fields = {
+        "asset_classes", "candidates", "evidence", "counter_evidence",
+        "confirm_triggers", "invalidate_triggers", "event_dependencies",
+    }
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(thesis_body)
+        block = thesis_body[start.start():end]
+        thesis_id = start.group("id").strip()
+        if thesis_id in records:
+            return text, False
+        item: dict[str, Any] = {"thesis_id": thesis_id}
+        field_matches = list(re.finditer(
+            r"(?m)^[ \t]{2}(?P<field>[a-z_]+)[ \t]*:[ \t]*(?P<value>[^\r\n]*)$", block
+        ))
+        for field_match in field_matches:
+            field = field_match.group("field")
+            value = field_match.group("value").strip()
+            if field in scalar_fields:
+                if value.casefold() == "null":
+                    item[field] = None
+                else:
+                    item[field] = value.strip("'\"")
+            elif field in list_fields:
+                values = []
+                value_start = field_match.end()
+                next_field = next((m.start() for m in field_matches if m.start() > field_match.start()), len(block))
+                for line in block[value_start:next_field].splitlines():
+                    bullet = re.match(r"^[ \t]{4}[-*•][ \t]+(.+?)\s*$", line)
+                    if bullet:
+                        values.append(bullet.group(1).strip().strip("'\""))
+                    elif line.strip() and not re.match(r"^[ \t]{4}", line):
+                        return text, False
+                item[field] = values
+        if not item.get("thesis_id"):
+            return text, False
+        records[thesis_id] = item
+
+    active_register: dict[str, dict[str, Any]] = {}
+    for item in register_items:
+        if not isinstance(item, dict):
+            return text, False
+        thesis_id = str(item.get("thesis_id") or "").strip()
+        status = canonicalize_thesis_status(item.get("status"))
+        if not thesis_id:
+            return text, False
+        is_active = item.get("active", True) is not False and status not in TERMINAL_STATUSES
+        if is_active:
+            if thesis_id in active_register:
+                return text, False
+            active_register[thesis_id] = item
+    if set(records) != set(active_register):
+        return text, False
+
+    def normalize_value(value: Any) -> str:
+        return " ".join(str(value or "").split())
+
+    def normalize_evidence(value: Any) -> str:
+        result = normalize_value(value)
+        # The report's entity-enrichment layer can expand the FRED alias into
+        # a mixed provider chain. Canonicalize only that exact DFII10 label and
+        # its attached citation; the numeric observation and date are retained.
+        result = re.sub(
+            r"(?i)\(10Y TIPS,\s*Serie:\s*FRED:\s*.*?FRED\s*\(DFII10\)\)",
+            "(10Y TIPS, Serie: FRED: DFII10)", result,
+        )
+        result = re.sub(
+            r"(?i)\(Quelle:\s*FRED\s+.*?FRED\s*\(DFII10\),\s*Datenstand:\s*(20\d{2}-\d{2}-\d{2})\)",
+            r"(Quelle: FRED DFII10, Datenstand: \1)", result,
+        )
+        result = re.sub(
+            r"(?i),\s*Quelle:\s*FRED\s+.*?FRED\s*\(DFII10\),\s*Datenstand:\s*20\d{2}-\d{2}-\d{2}\)?",
+            "", result,
+        )
+        result = re.sub(r"(?i);\s*Sektor-RS-Datenstichtag:\s*20\d{2}-\d{2}-\d{2}", "", result)
+        return normalize_value(result)
+
+    payload_theses = []
+    for thesis_id, visible in records.items():
+        persisted = active_register[thesis_id]
+        for field in ("status", "thesis", "horizon", "confidence", "alternative"):
+            if field not in visible or normalize_value(visible[field]) != normalize_value(persisted.get(field)):
+                return text, False
+        if canonicalize_thesis_status(visible.get("status")) != canonicalize_thesis_status(persisted.get("status")):
+            return text, False
+        for field in list_fields:
+            visible_values = visible.get(field)
+            persisted_values = persisted.get(field)
+            if not isinstance(visible_values, list) or not isinstance(persisted_values, list):
+                return text, False
+            if field == "evidence":
+                visible_norm = [normalize_evidence(value) for value in visible_values]
+                persisted_norm = [normalize_evidence(value) for value in persisted_values]
+            else:
+                visible_norm = [normalize_value(value) for value in visible_values]
+                persisted_norm = [normalize_value(value) for value in persisted_values]
+            if visible_norm != persisted_norm:
+                return text, False
+        visible_replaced = visible.get("replaced_by")
+        persisted_replaced = persisted.get("replaced_by")
+        if visible_replaced != persisted_replaced:
+            return text, False
+        # All machine-only lifecycle metadata is copied from the verified
+        # persisted record; none is synthesized from prose.
+        canonical_field_order = (
+            "thesis_id", "version", "updated_at", "data_cutoff", "thesis",
+            "horizon", "alternative", "evidence", "counter_evidence",
+            "confidence", "confirm_triggers", "invalidate_triggers",
+            "event_dependencies", "asset_classes", "candidates", "status",
+            "replaced_by",
+        )
+        canonical = {
+            key: copy.deepcopy(persisted[key])
+            for key in canonical_field_order if key in persisted
+        }
+        if not REQUIRED.issubset(canonical):
+            return text, False
+        if "metric_snapshot" in persisted:
+            canonical["metric_snapshot"] = copy.deepcopy(persisted["metric_snapshot"])
+        payload_theses.append(canonical)
+
+    cutoff_match = re.search(
+        r"(?im)^[ \t]*Gemeinsamer Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    ) or re.search(
+        r"(?im)^[ \t]*Marktregime-Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    ) or re.search(
+        r"(?im)^[ \t]*Datenstand UTC[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    )
+    report_cutoff = cutoff_match.group(1) if cutoff_match else None
+    register_cutoffs = {str(item.get("data_cutoff") or "") for item in payload_theses}
+    if not report_cutoff or len(register_cutoffs) != 1:
+        return text, False
+    if report_cutoff[:10] != next(iter(register_cutoffs))[:10]:
+        return text, False
+    payload = {"data_cutoff": next(iter(register_cutoffs)), "theses": payload_theses}
+    if validate_thesis_register(payload):
+        return text, False
+    if validate_thesis_ids_match_report(text, payload):
+        return text, False
+
+    block = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```"
+    insertion = next_match.start()
+    prefix = text[:insertion].rstrip()
+    suffix = text[insertion:]
+    repaired = prefix + "\n\n" + block + "\n\n" + suffix
+    try:
+        parsed = extract_thesis_json(repaired)
+    except ValueError:
+        return text, False
+    if validate_thesis_register(parsed) or validate_thesis_ids_match_report(repaired, parsed):
+        return text, False
+    return repaired, True
+
+
+def ensure_structured_thesis_block(
+    report: str, *, register_path: str | Path | None = None
+) -> tuple[str, bool]:
     """Build the required thesis JSON from explicit report fields when Gemini omits it.
 
     No thesis is invented: all mandatory values must be present in the report's
@@ -2509,6 +2748,12 @@ def ensure_structured_thesis_block(report: str) -> tuple[str, bool]:
     text = str(report or "")
     existing_blocks = [item[0] for item in _thesis_json_fences(text)
                        if item[2] in {"canonical", "json_marker"}]
+    if not existing_blocks:
+        promoted, promoted_ok = _ensure_structured_thesis_block_from_register(
+            text, register_path=register_path
+        )
+        if promoted_ok:
+            return promoted, True
     five_part_sections = __import__("trading_radar_five_part").extract_public_sections(text)
     if all(key in five_part_sections for key in (
         "gesamtmarkt_marktregime", "relative_staerke_kapitalrotation",

@@ -2406,6 +2406,10 @@ def fred_snapshot(name, series_id):
     }
     display_decimals = 2 if series_id in rate_series_ids else 4
     base = f"{name}: {_fmt(value,display_decimals)} | Datenstand={date} | STATUS={status} | SOURCE={source_label}"
+    if name == "Realzins 10Y TIPS":
+        # Preserve the exact FRED series identity in the source line so the
+        # report repair can bind a numeric claim to DFII10 without inference.
+        base += f" | SERIES_ID={series_id} | UNIT=%"
     if name == "US 10Y Treasury":
         # saved_at is written atomically with the FRED cache entry after the
         # actual source request. A missing timestamp remains unavailable;

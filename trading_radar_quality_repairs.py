@@ -17,7 +17,10 @@ _TIPS_CLAIM_RE = _re.compile(
     r"(?i)(?P<label>(?:Realzins(?:en)?|"
     r"10Y[- ]TIPS[- ]Realzins|10Y\s*TIPS(?:\s*(?:Realzins|Realrendite|real\s+yield))?|"
     r"TIPS[- ]Realrendite\s*10Y))"
-    r"(?P<annotation>(?:\s*\([^)]*(?:FRED\s*:\s*DFII10|10Y\s*TIPS)[^)]*\))*)"
+    # Provider/entity enrichment can add one nested parenthetical such as
+    # "FRED (DFII10)" inside the series label. Accept that bounded structure,
+    # including the historically emitted missing outer close before "bei".
+    r"(?P<annotation>\s*\((?:[^()]|\([^()]*\))*(?:FRED\s*:?\s*DFII10|10Y\s*TIPS)(?:[^()]|\([^()]*\))*?\)?)?"
     r"(?P<connector>\s*(?:(?:liegt|steht|notiert|beträgt|betraegt)\s+)?(?:bei|von|:|=)\s*|"
     r"\s*verzeichn(?:et|en|ete|eten)\s+(?:einen\s+)?(?:Wert|Realzins|Realrendite)\s+(?:von|bei)\s*|\s*)"
     r"(?P<open>\(?\s*)"
@@ -194,7 +197,7 @@ def reconcile_stale_tips_claims(report_text: str, macro_text: str, previous_repo
                     return match.group(0)
                 changed = True
                 return (
-                    match.group("label") + match.group("annotation")
+                    match.group("label") + (match.group("annotation") or "")
                     + match.group("connector") + new_s + " %"
                 )
 
@@ -1009,82 +1012,87 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
         return report_text, ["DFII10-Synchronisierung gesperrt: Beobachtung passt nicht zum Berichtszeitraum."]
 
     def update_dfii10_provenance(line: str):
-        """Update only the FRED DFII10 citation attached to a TIPS claim.
-
-        A physical report line can also contain DXY, US10Y or sector data.
-        Their observation dates must not be overwritten by TIPS synchronization.
-        """
+        """Collapse only the current claim's DFII10 provenance to one FRED citation."""
         claims = list(_TIPS_CLAIM_RE.finditer(line))
         if not claims:
             return line, False
-        source_groups = []
-        for open_pos, char in enumerate(line):
-            if char != "(":
-                continue
-            depth = 0
-            for pos in range(open_pos, len(line)):
-                if line[pos] == "(":
-                    depth += 1
-                elif line[pos] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        candidate = line[open_pos:pos + 1]
-                        attached = any(
-                            open_pos >= claim.end() and open_pos - claim.end() <= 180
-                            for claim in claims
-                        )
-                        if attached and _re.search(
-                            r"(?i)FRED\s*:?\s*DFII10", candidate
-                        ):
-                            source_groups.append((open_pos, pos + 1, candidate))
-                        break
-        if source_groups:
-            # Update only DFII10 citation groups, not other source annotations.
-            for group_start, group_end, group in reversed(source_groups):
-                updated_group = _re.sub(
-                    r"(?i)(Datenstand|Datenstichtag)\s*[:=]\s*20\d{2}-\d{2}-\d{2}",
-                    lambda match: match.group(1) + ": " + new_date.isoformat(),
-                    group,
-                )
-                if not _re.search(r"(?i)Daten(?:stand|stichtag)\s*:", updated_group):
-                    bare_date = _re.search(r"20\d{2}-\d{2}-\d{2}", updated_group)
-                    if bare_date:
-                        updated_group = (
-                            updated_group[:bare_date.start()]
-                            + "Datenstand: " + new_date.isoformat()
-                            + updated_group[bare_date.end():]
-                        )
-                    else:
-                        updated_group = updated_group[:-1].rstrip() + ", Datenstand: " + new_date.isoformat() + ")"
-                line = line[:group_start] + updated_group + line[group_end:]
-            return line, True
-
-        # Legacy unparenthesized source annotations are supported only in the
-        # bounded suffix immediately following the parsed TIPS value.
+        changed = False
         for claim in reversed(claims):
-            suffix_start = claim.end()
-            suffix = line[suffix_start:]
-            source_match = _re.search(
-                r"(?i)Quelle\s*:\s*FRED\s*:?\s*DFII10[^;|)]{0,80}",
-                suffix[:180],
-            )
-            if source_match:
-                citation = source_match.group(0)
-                citation_updated = _re.sub(
-                    r"(?i)(Datenstand|Datenstichtag)\s*[:=]\s*20\d{2}-\d{2}-\d{2}",
-                    lambda match: match.group(1) + ": " + new_date.isoformat(),
-                    citation,
+            annotation_text = claim.group("annotation") or ""
+            canonical_label_annotation = ""
+            if _re.search(r"(?i)10Y\s*TIPS", annotation_text):
+                series = (
+                    "10Y TIPS Realrendite"
+                    if _re.search(r"(?i)Realrendite", annotation_text)
+                    else "10Y TIPS"
                 )
-                if not _re.search(r"(?i)Datenstand\s*:", citation_updated):
-                    citation_updated += ", Datenstand: " + new_date.isoformat()
-                line = line[:suffix_start] + suffix[:source_match.start()] + citation_updated + suffix[source_match.end():]
-                return line, True
+                canonical_label_annotation = f" ({series}, Serie: FRED: DFII10)"
+            replacement = (
+                claim.group("label") + canonical_label_annotation
+                + claim.group("connector") + claim.group("open")
+                + claim.group("value") + " %" + claim.group("close").strip()
+            )
+            suffix = line[claim.end():]
+            citation_style = "Quelle: FRED DFII10"
 
-        # A series identifier in the label is not a source citation. Add an
-        # explicit, dated FRED citation directly after the current claim.
-        claim = claims[0]
-        provenance = f" (Quelle: FRED DFII10, Datenstand: {new_date.isoformat()})"
-        return line[:claim.end()] + provenance + line[claim.end():], True
+            # Only inspect the first parenthetical group immediately after the
+            # claim. A later FRED reference may belong to another metric.
+            leading = len(suffix) - len(suffix.lstrip())
+            rest = suffix[leading:]
+            if rest.startswith("("):
+                depth = 0
+                group_end = None
+                for cursor, char in enumerate(rest):
+                    if char == "(":
+                        depth += 1
+                    elif char == ")":
+                        depth -= 1
+                        if depth == 0:
+                            group_end = cursor + 1
+                            break
+                if group_end is not None:
+                    group = rest[:group_end]
+                    if (
+                        _re.search(r"(?i)FRED", group)
+                        and _re.search(r"(?i)DFII10", group)
+                    ):
+                        if (
+                            _re.search(r"(?i)FRED\s*:\s*DFII10", group)
+                            and not _re.search(r"(?i)Quelle\s*:", group)
+                        ):
+                            citation_style = "FRED: DFII10"
+                        rest = rest[group_end:]
+                        # Remove a duplicated unparenthesized FRED chain only
+                        # when it immediately follows the just-removed citation.
+                        duplicate, duplicate_end = _re.subn(
+                            r"^\s*,\s*Quelle\s*:\s*FRED\b.*?(?=,\s*(?:DXY|VIX|Nasdaq|Russell|S&P\s*500|US[- ]?10Y)\b|$)",
+                            "",
+                            rest,
+                            count=1,
+                            flags=_re.IGNORECASE,
+                        )
+                        if duplicate_end:
+                            rest = duplicate
+                        suffix = suffix[:leading] + rest
+                    else:
+                        suffix = suffix
+            else:
+                # A standalone, unparenthesized citation may also immediately
+                # follow the claim. Do not consume any later market indicator.
+                duplicate, duplicate_end = _re.subn(
+                    r"^\s*,\s*Quelle\s*:\s*FRED\b.*?(?=,\s*(?:DXY|VIX|Nasdaq|Russell|S&P\s*500|US[- ]?10Y)\b|$)",
+                    "",
+                    suffix,
+                    count=1,
+                    flags=_re.IGNORECASE,
+                )
+                if duplicate_end:
+                    suffix = duplicate
+            citation = f" ({citation_style}, Datenstand: {new_date.isoformat()})"
+            new_line = line[:claim.start()] + replacement + citation + suffix
+            changed = changed or new_line != line
+            line = new_line
+        return line, changed
 
     updated = []
     for line in report_text.splitlines(keepends=True):
@@ -1124,7 +1132,7 @@ def synchronize_authoritative_tips_claims(report_text: str, macro_text: str) -> 
             nonlocal line_changed
             line_changed = True
             return (
-                match.group("label") + match.group("annotation")
+                match.group("label") + (match.group("annotation") or "")
                 + match.group("connector") + match.group("open")
                 + f"{new_value:.2f} %" + match.group("close")
             )

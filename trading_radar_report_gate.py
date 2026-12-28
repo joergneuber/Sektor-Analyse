@@ -43,14 +43,40 @@ HEADER_RE = re.compile(
 
 
 def _section_body(text: str, number: int, title: str) -> str:
-    """Return the body of one canonical numbered section, bounded by the next heading."""
+    """Return a logical report section from either legacy or public five-part layout."""
     expected = {index: name.casefold() for index, name in enumerate(SECTION_NAMES, start=1)}
+    all_headings = list(HEADER_RE.finditer(text))
     headings = [
-        match for match in HEADER_RE.finditer(text)
+        match for match in all_headings
         if expected.get(int(match.group("number"))) == match.group("title").strip().casefold()
     ]
     start = next((m for m in headings if int(m.group("number")) == number
                   and m.group("title").strip().casefold() == title.casefold()), None)
+
+    # M-01..M-10 validators retain logical legacy section identifiers, while
+    # the public report contract has five differently numbered headings.
+    # Resolve only the exact, approved logical-to-public aliases; do not infer
+    # a section from fuzzy title similarity or arbitrary numbered prose.
+    public_aliases = {
+        (1, "trading-radar"): (1, "gesamtmarkt und marktregime"),
+        (2, "thesen-update"): (3, "thesen, szenarien und vorschau"),
+        (4, "assetklassenvergleich"): (2, "relative stärke und kapitalrotation"),
+        (5, "technische kandidaten"): (4, "technische kandidaten und trading"),
+        (6, "portfolio & risiko"): (5, "portfolio-auswirkung"),
+        (7, "msci-vergleich"): (5, "portfolio-auswirkung"),
+    }
+    if start is None:
+        alias = public_aliases.get((number, title.casefold()))
+        if alias:
+            public_number, public_title = alias
+            start = next((m for m in all_headings
+                          if int(m.group("number")) == public_number
+                          and m.group("title").strip().casefold() == public_title), None)
+            if start is not None:
+                end = next((m.start() for m in all_headings
+                            if m.start() > start.start()
+                            and int(m.group("number")) > public_number), len(text))
+                return text[start.end():end]
     if start is None:
         return ""
     end = next((m.start() for m in headings if m.start() > start.start()
@@ -4155,7 +4181,12 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
         # relabel that same unavailable observation as a missing session.
         matrix_sp_rows = [
             line for line in relative.splitlines()
-            if re.search(r"(?i)S&P\s*500\s*\(\^GSPC\)", line)
+            # Company-name enrichment can wrap the canonical index ticker, e.g.
+            # "S&P 500 (S&P 500 Index (^GSPC))". The row identity is the joint
+            # presence of the index label and its exact ticker, not the nesting
+            # depth of provider display names.
+            if re.search(r"(?i)S&P\s*500", line)
+            and re.search(r"(?i)\^GSPC", line)
             and re.search(r"(?i)\b1M\b", line)
             and re.search(r"(?i)\b3M\b", line)
         ]

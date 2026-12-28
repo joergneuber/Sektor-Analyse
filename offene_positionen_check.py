@@ -381,9 +381,8 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
         "apikey": api_key,
     }
     # Twelve Data documents both the MIC parameter and the SYMBOL:EXCHANGE
-    # notation. Some instrument routes resolve only through the latter. Try
-    # the explicit MIC form first; on a genuine not-found response, retry once
-    # using the documented exchange-qualified symbol. Metadata validation below
+    # notation. Some instrument routes resolve only through one of these
+    # documented parameter forms. Try them in a bounded order; metadata validation below
     # remains mandatory, so this cannot silently accept another listing.
     request_variants = [
         base_params,
@@ -391,9 +390,14 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
             **{key: value for key, value in base_params.items() if key != "mic_code"},
             "symbol": "PPFD:XSTU",
         },
+        {
+            **{key: value for key, value in base_params.items() if key != "mic_code"},
+            "exchange": "XSTU",
+        },
     ]
     payload = None
     last_not_found = None
+    provider_failures = []
     for variant_index, params in enumerate(request_variants):
         for attempt in range(1, 5):
             try:
@@ -408,7 +412,26 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
                     continue
                 raise
             if response.status_code == 404:
-                last_not_found = "HTTP 404"
+                # Keep the actual provider response for diagnosis. Never log the
+                # request URL/query string because it contains the API key.
+                response_body = str(getattr(response, "text", "") or "").strip()
+                response_body = response_body.replace(api_key, "***")[:1200]
+                variant_label = (
+                    f"symbol={params.get('symbol', 'PPFD')};"
+                    f"mic_code={params.get('mic_code', '-')};"
+                    f"exchange={params.get('exchange', '-')}"
+                )
+                provider_failures.append({
+                    "variant": variant_label,
+                    "http_status": int(response.status_code),
+                    "content_type": str(getattr(response, "headers", {}).get("Content-Type", "")),
+                    "body": response_body or "<empty>",
+                })
+                print(
+                    "TWELVEDATA_PPFD_PROVIDER_RESPONSE | "
+                    + json.dumps(provider_failures[-1], ensure_ascii=False, sort_keys=True)
+                )
+                last_not_found = f"HTTP 404 ({variant_label}; body={response_body or '<empty>'})"
                 break
             if response.status_code == 429:
                 if attempt < 4:
@@ -428,6 +451,21 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
                     or "not found" in str(candidate.get("message") or "").casefold()
                 )
             ):
+                api_error = {
+                    "variant": (
+                        f"symbol={params.get('symbol', 'PPFD')};"
+                        f"mic_code={params.get('mic_code', '-')};"
+                        f"exchange={params.get('exchange', '-')}"
+                    ),
+                    "http_status": int(response.status_code),
+                    "api_code": candidate.get("code"),
+                    "message": str(candidate.get("message") or "API 404")[:1200],
+                }
+                provider_failures.append(api_error)
+                print(
+                    "TWELVEDATA_PPFD_PROVIDER_RESPONSE | "
+                    + json.dumps(api_error, ensure_ascii=False, sort_keys=True)
+                )
                 last_not_found = str(candidate.get("message") or "API 404")
                 break
             payload = candidate
@@ -438,7 +476,11 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
             break
     if not isinstance(payload, dict):
         suffix = f": {last_not_found}" if last_not_found else ""
-        raise RuntimeError(f"Twelve Data PPFD-Zeitreihe nicht gefunden{suffix}.")
+        variants = len(request_variants)
+        raise RuntimeError(
+            f"Twelve Data PPFD-Zeitreihe nicht gefunden nach {variants} Requestvarianten"
+            f"{suffix}."
+        )
     if payload.get("status") == "error" or not isinstance(payload.get("values"), list):
         message = payload.get("message") or payload.get("status") or "keine Zeitreihe"
         raise RuntimeError(f"Twelve Data PPFD API-Fehler: {message}")
@@ -447,11 +489,17 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
     actual_symbol = str(meta.get("symbol") or "").strip().upper()
     actual_mic = str(meta.get("mic_code") or "").strip().upper()
     actual_currency = str(meta.get("currency") or "").strip().upper()
-    if actual_symbol != "PPFD" or actual_mic != "XSTU" or actual_currency != "EUR":
+    actual_timezone = str(meta.get("exchange_timezone") or "").strip()
+    if (
+        actual_symbol != "PPFD" or actual_mic != "XSTU"
+        or actual_currency != "EUR" or actual_timezone != "Europe/Berlin"
+    ):
         raise RuntimeError(
             "Twelve Data PPFD-Metadaten stimmen nicht mit der Zielnotierung überein "
             f"(symbol={actual_symbol or 'FEHLT'}, mic_code={actual_mic or 'FEHLT'}, "
-            f"currency={actual_currency or 'FEHLT'}; erwartet PPFD/XSTU/EUR)."
+            f"currency={actual_currency or 'FEHLT'}, "
+            f"exchange_timezone={actual_timezone or 'FEHLT'}; "
+            "erwartet PPFD/XSTU/EUR/Europe/Berlin)."
         )
 
     values = payload["values"]
@@ -465,10 +513,24 @@ def _fetch_twelvedata_ppfd_history() -> pd.DataFrame:
         "datetime": "Date", "open": "Open", "high": "High",
         "low": "Low", "close": "Close", "volume": "Volume",
     })
-    hist["Date"] = pd.to_datetime(hist["Date"], errors="coerce")
-    if hist["Date"].dt.tz is not None:
-        hist["Date"] = hist["Date"].dt.tz_localize(None)
-    hist["Date"] = hist["Date"].dt.normalize()
+    # Twelve Data daily bars are keyed to the exchange-local session date.
+    # Preserve naive date-only values as local dates; convert explicitly
+    # timezone-aware timestamps to Europe/Berlin before deriving that date.
+    from zoneinfo import ZoneInfo
+    exchange_zone = ZoneInfo(actual_timezone)
+
+    def _exchange_session_date(value):
+        try:
+            stamp = pd.Timestamp(value)
+            if pd.isna(stamp):
+                return pd.NaT
+            if stamp.tzinfo is not None:
+                stamp = stamp.tz_convert(exchange_zone)
+            return pd.Timestamp(stamp.date())
+        except (TypeError, ValueError, OverflowError):
+            return pd.NaT
+
+    hist["Date"] = hist["Date"].map(_exchange_session_date)
     for column in ("Open", "High", "Low", "Close", "Volume"):
         if column in hist.columns:
             hist[column] = pd.to_numeric(hist[column], errors="coerce")

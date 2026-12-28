@@ -371,6 +371,12 @@ def _analyse_trading_day_gaps(
                     "missing_sessions": len(missing_dates),
                     "recent_missing_sessions": len(recent_missing),
                     "historical_missing_sessions": len(historical_missing),
+                    # Persist the complete date ledger. Samples remain for compact
+                    # human-readable summaries, but must never be the only evidence
+                    # for a reconciliation involving more than 20 missing sessions.
+                    "missing_dates": missing_dates,
+                    "recent_missing_dates": recent_missing,
+                    "historical_missing_dates": historical_missing,
                     "missing_dates_sample": missing_dates[:20],
                     "recent_missing_dates_sample": recent_missing[:20],
                     "historical_missing_dates_sample": historical_missing[:20],
@@ -1307,6 +1313,9 @@ def update_database(
                 as_of_date=as_of_date,
             )
             initial_gap_dates = gap_scan["gap_dates_by_ticker"]
+            # Keep the complete per-ticker/date evidence in the run result;
+            # counts alone cannot support a forensic 76-gap reconciliation.
+            stats["gap_dates_by_ticker_before"] = initial_gap_dates
             stats["gap_tickers_found"] = gap_scan["gap_ticker_count"]
             stats["gap_sessions_found"] = gap_scan["gap_session_count"]
             stats["gap_calendar_unverified"] = len(gap_scan["calendar_unverified_tickers"])
@@ -1382,6 +1391,7 @@ def update_database(
             )
             stats["gap_sessions_remaining"] = remaining["gap_session_count"]
             stats["gap_tickers_remaining"] = remaining["gap_ticker_count"]
+            stats["gap_dates_by_ticker_after"] = remaining["gap_dates_by_ticker"]
             stats["gap_registry_reconciliation_after"] = _reconcile_dynamic_gaps_with_registry(
                 remaining["gap_dates_by_ticker"], lookback_start=remaining.get("lookback_start"),
                 lookback_end=remaining.get("lookback_end"), tickers=provider_tickers,
@@ -1883,7 +1893,10 @@ def _reconcile_dynamic_gaps_with_registry(
             "registry_only_not_currently_detected_sessions": len(registry_only),
             "registry_outside_window_sessions": len(registry_outside),
             "registry_not_scanned_sessions": len(registry_not_scanned),
+            "dynamic_gap_dates_by_ticker": grouped(dynamic),
+            "matched_gap_dates_by_ticker": grouped(matched),
             "new_dynamic_gap_dates_by_ticker": grouped(new_dynamic),
+            "registered_gap_dates_by_ticker": grouped(registry_window),
             "registry_only_not_currently_detected_dates_by_ticker": grouped(registry_only),
             "registry_outside_window_dates_by_ticker": grouped(registry_outside),
             "registry_not_scanned_dates_by_ticker": grouped(registry_not_scanned),
