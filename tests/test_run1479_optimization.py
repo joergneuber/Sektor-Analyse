@@ -322,3 +322,17 @@ def test_non_tnx_nominal_yield_can_still_use_value_bound_fred_dgs10():
     )
     result = resolver(5.03, 2, target_line="US 10Y Treasury: 5.03%")
     assert result == fred
+
+
+def test_non_tnx_source_metadata_without_target_line_does_not_reference_tnx_local():
+    fred = {
+        "Quelle": "FRED DGS10",
+        "Abrufzeit": "2026-12-25T00:00:00+00:00",
+        "Datenstichtag": "2026-12-24",
+        "Einheit": "%",
+        "Verzögerung": "1",
+    }
+    resolver = _source_metadata_helper(
+        yahoo_metadata={}, macro_observations=[(4.94, fred)]
+    )
+    assert resolver(4.94, 2) == fred
