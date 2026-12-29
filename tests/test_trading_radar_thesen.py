@@ -1100,3 +1100,59 @@ def test_extract_and_version_sync_accept_inline_generic_json_fence_in_legacy_the
     assert register_result["current_sha256"] == hashlib.sha256(register_path.read_bytes()).hexdigest()
     persisted = json.loads(register_path.read_text(encoding="utf-8"))
     assert [item["thesis_id"] for item in persisted["theses"]] == ["macro-usd-001"]
+
+
+def test_five_part_rendered_thesis_is_promoted_only_after_exact_register_match(tmp_path):
+    import json
+    from trading_radar_neuauswertung import ensure_structured_thesis_block, extract_thesis_json
+
+    data = payload()
+    register_path = tmp_path / "register.json"
+    assert update_register(report(data), str(register_path))["updated"] is True
+
+    item = data["theses"][0]
+    five_part = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "Gemeinsamer Datenstichtag: 2026-10-21T18:00:00+02:00\n"
+        "Marktregime: neutral.\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+        "Relative-Stärke-Matrix: geprüft.\n"
+        "3. Thesen, Szenarien und Vorschau\n"
+        f"Thesis ID: {item['thesis_id']} (Version 1)\n"
+        f"Status: {item['status']}\n"
+        f"Thesen-Name: {item['thesis']}\n"
+        f"Horizont: {item['horizon']}\n"
+        f"Belege: {'; '.join(item['evidence'])}\n"
+        f"Gegenbelege: {'; '.join(item['counter_evidence'])}\n"
+        f"Alternative: {item['alternative']}\n"
+        f"Bestätigungstrigger: {'; '.join(item['confirm_triggers'])}\n"
+        f"Invalidierungstrigger: {'; '.join(item['invalidate_triggers'])}\n"
+        f"Konfidenz: {item['confidence']}\n"
+        f"Ereignisabhängigkeiten: {'; '.join(item['event_dependencies'])}\n"
+        f"Assetklassen: {'; '.join(item['asset_classes'])}\n"
+        f"Verknüpfte Kandidaten: {'; '.join(item['candidates'])}\n"
+        "Thesenregister – kompakte Übersicht:\n"
+        f"- {item['thesis_id']} | Version 1 | Status {item['status']} | Konfidenz {item['confidence']}\n"
+        "4. Technische Kandidaten und Trading\n"
+        "Keine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\n"
+        "Keine Positionsänderung.\n"
+    )
+
+    promoted, changed = ensure_structured_thesis_block(
+        five_part, register_path=register_path
+    )
+    assert changed is True
+    payload_out = extract_thesis_json(promoted)
+    assert payload_out["theses"][0]["thesis_id"] == item["thesis_id"]
+    assert payload_out["theses"][0]["version"] == 1
+
+    altered = five_part.replace(
+        "Alternative: DXY stabilisiert sich trotz Renditedifferenz.",
+        "Alternative: Abweichende, nicht registrierte Alternative.",
+    )
+    rejected, changed = ensure_structured_thesis_block(
+        altered, register_path=register_path
+    )
+    assert changed is False
+    assert "TRADING_RADAR_THESEN_JSON" not in rejected

@@ -2159,3 +2159,58 @@ def test_load_history_preserves_per_bar_source_provenance(tmp_path):
         "2026-11-04": "Yahoo:yfinance:PPFD.SG",
         "2026-11-05": "Yahoo:yfinance:PPFD.SG",
     }
+
+
+def test_position_exception_mode_writes_verified_manifest_and_keeps_technical_lock(tmp_path, monkeypatch):
+    import json
+    import sys
+    import historical_ohlcv as ho
+
+    positions = tmp_path / "Offene_Positionen.csv"
+    database = tmp_path / "historical_ohlcv.sqlite"
+    output = tmp_path / "position_exceptions.json"
+    positions.write_text("Ticker;Einstiegsdatum;Status\nPPFD.SG;2026-03-01;Offen\n", encoding="utf-8")
+    database.write_bytes(b"database")
+    monkeypatch.setattr(ho, "verify_open_positions", lambda *args, **kwargs: {
+        "ok": False,
+        "checked": 1,
+        "failures": {"PPFD.SG": ["LAST_3_BARS_NOT_VALID", "EXPECTED_SESSION_UNAVAILABLE"]},
+        "results": {"PPFD.SG": {
+            "rows": 80, "last_date": "2026-12-18",
+            "quality_status": "INCOMPLETE",
+        }},
+    })
+    monkeypatch.setattr(sys, "argv", [
+        "historical_ohlcv.py", "verify-open-positions",
+        "--db", str(database), "--positions-file", str(positions),
+        "--allow-position-exceptions", "--exception-report", str(output),
+    ])
+
+    assert ho.main() == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["status"] == "COMPLETE_WITH_POSITION_EXCEPTIONS"
+    assert payload["exception_count"] == 1
+    assert payload["exceptions"][0]["technical_status"] == "BLOCKED"
+    assert payload["exceptions"][0]["stop_tp_allowed"] is False
+
+
+def test_position_exception_mode_rejects_unclassified_global_or_unknown_failure(tmp_path, monkeypatch):
+    import sys
+    import historical_ohlcv as ho
+
+    positions = tmp_path / "Offene_Positionen.csv"
+    database = tmp_path / "historical_ohlcv.sqlite"
+    output = tmp_path / "position_exceptions.json"
+    positions.write_text("Ticker;Einstiegsdatum;Status\nPPFD.SG;2026-03-01;Offen\n", encoding="utf-8")
+    database.write_bytes(b"database")
+    monkeypatch.setattr(ho, "verify_open_positions", lambda *args, **kwargs: {
+        "ok": False, "checked": 1,
+        "failures": {"PPFD.SG": ["DATABASE_CORRUPTION"]},
+        "results": {"PPFD.SG": {"rows": 0, "last_date": None, "quality_status": "UNKNOWN"}},
+    })
+    monkeypatch.setattr(sys, "argv", [
+        "historical_ohlcv.py", "verify-open-positions",
+        "--db", str(database), "--positions-file", str(positions),
+        "--allow-position-exceptions", "--exception-report", str(output),
+    ])
+    assert ho.main() == 1

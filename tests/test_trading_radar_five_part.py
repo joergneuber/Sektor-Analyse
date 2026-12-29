@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import json
 import zipfile
+import pytest
 from pathlib import Path
 
 import trading_radar_five_part as five
@@ -556,3 +557,67 @@ def test_xle_current_three_month_rs_claims_follow_canonical_matrix_but_delta_is_
         "(Quelle: Yahoo Finance, Datenstichtag: 2026-12-21); "
         "Sektor-RS-Datenstichtag: 2026-12-21"
     )
+
+
+def test_run_bound_master_snapshot_overlays_only_technical_fields_and_preserves_tab2():
+    import io
+    import openpyxl
+    from trading_radar_five_part import (
+        _build_run_bound_master_snapshot,
+        _xlsx_master_position_rows_from_bytes,
+    )
+
+    workbook = openpyxl.Workbook()
+    open_tab = workbook.active
+    open_tab.title = "Offene Positionen+Check"
+    open_tab.append(["Ticker", "Name", "Einstiegsdatum", "Aktueller_Kurs", "Technischer_Zustand"])
+    open_tab.append(["PPFD.SG", "PPFD", "2026-03-01", "1.20", "ALT"])
+    closed = workbook.create_sheet("Geschlossene Positionen")
+    closed.append(["Ticker", "Einstiegsdatum", "Status"])
+    closed.append(["OLD", "2025-01-01", "Geschlossen"])
+    source = io.BytesIO()
+    workbook.save(source)
+    master_bytes = source.getvalue()
+
+    headers = ["Ticker", "Name", "Einstiegsdatum", "Aktueller_Kurs", "Technischer_Zustand"]
+    csv_rows = [{
+        "Ticker": "PPFD.SG",
+        "Name": "PPFD",
+        "Einstiegsdatum": "2026-03-01",
+        "Aktueller_Kurs": "1.25",
+        "Technischer_Zustand": "TECHNISCH GESPERRT",
+    }]
+    snapshot_bytes, differences = _build_run_bound_master_snapshot(
+        master_bytes, headers, csv_rows
+    )
+    assert master_bytes != snapshot_bytes
+    assert {item["field"] for item in differences} == {"Aktueller_Kurs", "Technischer_Zustand"}
+    snapshot = _xlsx_master_position_rows_from_bytes(snapshot_bytes)
+    original = _xlsx_master_position_rows_from_bytes(master_bytes)
+    assert snapshot["open_positions"][0]["Aktueller_Kurs"] == "1.25"
+    assert snapshot["open_positions"][0]["Technischer_Zustand"] == "TECHNISCH GESPERRT"
+    assert snapshot["closed_positions"] == original["closed_positions"]
+    assert original["open_positions"][0]["Aktueller_Kurs"] == "1.20"
+
+
+def test_run_bound_master_snapshot_rejects_non_technical_master_field_changes():
+    import io
+    import openpyxl
+    from trading_radar_five_part import _build_run_bound_master_snapshot
+
+    workbook = openpyxl.Workbook()
+    ws = workbook.active
+    ws.title = "Offene Positionen+Check"
+    ws.append(["Ticker", "Name", "Einstiegsdatum", "Status"])
+    ws.append(["PPFD.SG", "PPFD", "2026-03-01", "Offen"])
+    closed = workbook.create_sheet("Geschlossene Positionen")
+    closed.append(["Ticker", "Einstiegsdatum", "Status"])
+    closed.append(["OLD", "2025-01-01", "Geschlossen"])
+    buf = io.BytesIO()
+    workbook.save(buf)
+    with pytest.raises(ValueError, match="Nicht-technisches Masterfeld"):
+        _build_run_bound_master_snapshot(
+            buf.getvalue(),
+            ["Ticker", "Name", "Einstiegsdatum", "Status"],
+            [{"Ticker": "PPFD.SG", "Name": "Renamed", "Einstiegsdatum": "2026-03-01", "Status": "Offen"}],
+        )

@@ -1898,3 +1898,162 @@ def test_metal_quote_validator_accepts_distinct_fully_dated_quotes():
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-11.",
     )
     assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []
+
+
+def test_historical_sp500_thesis_value_is_explicitly_labelled_when_live_snapshot_conflicts():
+    text = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; Datenstichtag: 2026-12-24; Quelle: Yahoo Finance (^GSPC); Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix: S&P 500 ohne aktuelle Werte.
+3. Thesen, Szenarien und Vorschau
+Gegenbeleg: S&P 500 Schlusskurs 6974.08 (Datenstichtag: 2026-12-16).
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine Änderung.
+"""
+    marked = radar._trading_radar_historische_sp500_thesenwerte_kennzeichnen(text)
+    assert "Historische Evidenz (Vorbericht; Datenstichtag 2026-12-16)" in marked
+    assert "S&P 500 Schlusskurs 6974.08" in marked
+
+
+def test_historical_sp500_marker_does_not_hide_same_day_or_undated_values():
+    text = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; Datenstichtag: 2026-12-24; Status: SOURCE_CONFLICT.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix: S&P 500 ohne aktuelle Werte.
+3. Thesen, Szenarien und Vorschau
+Gegenbeleg: S&P 500 Schlusskurs 7000 (Datenstichtag: 2026-12-24).
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Keine Änderung.
+"""
+    marked = radar._trading_radar_historische_sp500_thesenwerte_kennzeichnen(text)
+    assert "Historische Evidenz" not in marked
+
+
+def test_single_position_ohlcv_exception_is_documented_but_not_a_global_finality_finding(tmp_path):
+    import hashlib
+    import json
+
+    positions = tmp_path / "Offene_Positionen.csv"
+    database = tmp_path / "historical_ohlcv.sqlite"
+    positions.write_text("Ticker;Einstiegsdatum;Status\nPPFD.SG;2026-03-01;Offen\n", encoding="utf-8")
+    database.write_bytes(b"verified database")
+    manifest = {
+        "schema_version": 1,
+        "status": "COMPLETE_WITH_POSITION_EXCEPTIONS",
+        "positions_file": str(positions),
+        "positions_file_sha256": hashlib.sha256(positions.read_bytes()).hexdigest(),
+        "database_file": str(database),
+        "database_file_sha256": hashlib.sha256(database.read_bytes()).hexdigest(),
+        "checked_count": 1,
+        "exception_count": 1,
+        "exceptions": [{
+            "ticker": "PPFD.SG",
+            "rows": 80,
+            "last_date": "2026-12-18",
+            "quality_status": "INCOMPLETE",
+            "reasons": ["LAST_3_BARS_NOT_VALID", "EXPECTED_SESSION_UNAVAILABLE"],
+            "technical_status": "BLOCKED",
+            "stop_tp_allowed": False,
+        }],
+        "unclassified_tickers": [],
+    }
+    manifest_path = tmp_path / "exceptions.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    validated, findings = radar._trading_radar_validate_position_exception_manifest(
+        manifest_path
+    )
+    assert findings == []
+    assert validated["exception_count"] == 1
+
+    report_text = (
+        "1. Gesamtmarkt und Marktregime\nMarktregime: neutral.\n"
+        "2. Relative Stärke und Kapitalrotation\nMatrix geprüft.\n"
+        "3. Thesen, Szenarien und Vorschau\nThese geprüft.\n"
+        "4. Technische Kandidaten und Trading\nKeine Kandidaten.\n"
+        "5. Portfolio-Auswirkung\nPPFD.SG bleibt im Portfolio.\n"
+        "TRADING_RADAR_FACHLICH_FINAL=FINAL\n"
+    )
+    noted = radar._trading_radar_position_exception_note(report_text, validated)
+    assert "PPFD.SG: TECHNISCH GESPERRT" in noted
+    assert "Stop/TP nicht zulässig" in noted
+    assert noted.endswith("TRADING_RADAR_FACHLICH_FINAL=FINAL\n")
+
+
+def test_position_exception_cannot_cover_an_active_technical_candidate(tmp_path):
+    import hashlib
+    import json
+
+    positions = tmp_path / "Offene_Positionen.csv"
+    database = tmp_path / "historical_ohlcv.sqlite"
+    positions.write_text("Ticker;Einstiegsdatum;Status\nPPFD.SG;2026-03-01;Offen\n", encoding="utf-8")
+    database.write_bytes(b"verified database")
+    manifest = {
+        "schema_version": 1,
+        "status": "COMPLETE_WITH_POSITION_EXCEPTIONS",
+        "positions_file": str(positions),
+        "positions_file_sha256": hashlib.sha256(positions.read_bytes()).hexdigest(),
+        "database_file": str(database),
+        "database_file_sha256": hashlib.sha256(database.read_bytes()).hexdigest(),
+        "checked_count": 1,
+        "exception_count": 1,
+        "exceptions": [{
+            "ticker": "PPFD.SG", "rows": 10, "last_date": "2026-12-18",
+            "quality_status": "INCOMPLETE", "reasons": ["LAST_3_BARS_NOT_VALID"],
+            "technical_status": "BLOCKED", "stop_tp_allowed": False,
+        }],
+        "unclassified_tickers": [],
+    }
+    manifest_path = tmp_path / "exceptions.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    candidate_report = """1. Gesamtmarkt und Marktregime
+Marktregime: neutral.
+2. Relative Stärke und Kapitalrotation
+Matrix geprüft.
+3. Thesen, Szenarien und Vorschau
+These geprüft.
+4. Technische Kandidaten und Trading
+- Asset/Ticker: PPFD.SG (PPFD.SG)
+- Statusgruppe: TECHNISCH PRÜFEN
+5. Portfolio-Auswirkung
+PPFD.SG bleibt im Portfolio.
+"""
+    _, findings = radar._trading_radar_validate_position_exception_manifest(
+        manifest_path, report_text=candidate_report
+    )
+    assert any("aktive technische Kandidaten" in item for item in findings)
+
+
+def test_complete_position_manifest_requires_zero_exceptions_and_valid_source_hashes(tmp_path):
+    import hashlib
+    import json
+
+    positions = tmp_path / "Offene_Positionen.csv"
+    database = tmp_path / "historical_ohlcv.sqlite"
+    positions.write_text("Ticker;Einstiegsdatum;Status\nPPFD.SG;2026-03-01;Offen\n", encoding="utf-8")
+    database.write_bytes(b"verified database")
+    manifest = {
+        "schema_version": 1,
+        "status": "COMPLETE",
+        "positions_file": str(positions),
+        "positions_file_sha256": hashlib.sha256(positions.read_bytes()).hexdigest(),
+        "database_file": str(database),
+        "database_file_sha256": hashlib.sha256(database.read_bytes()).hexdigest(),
+        "checked_count": 1,
+        "exception_count": 0,
+        "exceptions": [],
+        "unclassified_tickers": [],
+    }
+    manifest_path = tmp_path / "exceptions.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    validated, findings = radar._trading_radar_validate_position_exception_manifest(manifest_path)
+    assert findings == []
+    assert validated["status"] == "COMPLETE"

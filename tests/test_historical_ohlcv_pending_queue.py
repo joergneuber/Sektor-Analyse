@@ -578,7 +578,15 @@ case "$*" in
   *" sync-open-positions "*) exit "${POSITION_SYNC_RC:-0}" ;;
   *" update"*) if [ "${CREATE_FILES:-0}" -eq 1 ]; then printf x > historical_ohlcv.sqlite; printf x > historical_ohlcv_universe.json; fi; exit "${UPDATE_RC:-0}" ;;
   *" coverage "*) exit "${COVERAGE_RC:-0}" ;;
-  *" verify-open-positions "*) exit "${POSITIONS_RC:-0}" ;;
+  *" verify-open-positions "*)
+    if [[ "$*" == *"--allow-position-exceptions"* ]]; then
+      if [ "${POSITION_EXCEPTIONS:-0}" -eq 1 ]; then
+        echo "HIST-OHLCV-POSITION-EXCEPTIONS=COMPLETE_WITH_POSITION_EXCEPTIONS|checked=1|blocked=1|unclassified=0"
+      fi
+      exit "${EXCEPTION_RC:-0}"
+    fi
+    exit "${POSITIONS_RC:-0}"
+    ;;
 esac
 exit 99
 ''', encoding="utf-8")
@@ -600,6 +608,16 @@ exit 99
     assert "position_sync_exit=0" in complete
     assert "status=partial" in run_case("partial", CREATE_FILES=1, UPDATE_RC=1)
     assert "status=partial" in run_case("position-sync-partial", CREATE_FILES=1, POSITION_SYNC_RC=1)
+    scoped = run_case(
+        "position-exception", CREATE_FILES=1, POSITIONS_RC=1,
+        EXCEPTION_RC=0, POSITION_EXCEPTIONS=1,
+    )
+    assert "status=complete_with_position_exceptions" in scoped
+    assert "positions_exit=1" in scoped
+    assert "position_exception_exit=0" in scoped
+    assert "status=partial" in run_case(
+        "unclassified-position-error", CREATE_FILES=1, POSITIONS_RC=1, EXCEPTION_RC=1
+    )
     assert "status=failed" in run_case("failed", UPDATE_RC=1)
 
 
