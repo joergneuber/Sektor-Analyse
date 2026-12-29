@@ -30,6 +30,40 @@ def _quality_frame(value: float, status: str = "PASS") -> pd.DataFrame:
     return frame
 
 
+def _quality_check_returning(result):
+    def quality_check(
+        ticker, frame, *, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
+        return result
+
+    return quality_check
+
+
+def _direct_fetch_returning(result):
+    def direct_fetch(
+        ticker, *, period, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
+        return result
+
+    return direct_fetch
+
+
+def _unexpected_direct_fetch(
+    ticker, *, period, instrument_type=None, instrument_name=None,
+    require_structure=False, window_sessions=252,
+):
+    raise AssertionError("Unexpected direct Yahoo fallback")
+
+
+def _unexpected_quality_gate(
+    ticker, frame, *, instrument_type=None, instrument_name=None,
+    require_structure=False, window_sessions=252,
+):
+    raise AssertionError("Quality gate must not run without primary data")
+
+
 def test_exsa_uses_direct_yahoo_fallback_only_after_primary_quality_rejection():
     calls = []
     primary = pd.DataFrame()
@@ -43,11 +77,17 @@ def test_exsa_uses_direct_yahoo_fallback_only_after_primary_quality_rejection():
         calls.append(("raw", ticker))
         return pd.DataFrame({"Close": [100.0]})
 
-    def quality_check(ticker, frame, *, instrument_type=None, instrument_name=None):
+    def quality_check(
+        ticker, frame, *, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
         calls.append(("quality", ticker, instrument_type, instrument_name))
         return primary
 
-    def direct_fetch(ticker, *, period):
+    def direct_fetch(
+        ticker, *, period, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
         calls.append(("direct", ticker, period))
         return fallback
 
@@ -82,7 +122,10 @@ def test_exsa_uses_direct_yahoo_fallback_when_primary_fetch_raises():
         calls.append(("raw", ticker))
         raise TimeoutError("primary Yahoo request timed out")
 
-    def direct_fetch(ticker, *, period):
+    def direct_fetch(
+        ticker, *, period, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
         calls.append(("direct", ticker, period))
         return fallback
 
@@ -90,10 +133,7 @@ def test_exsa_uses_direct_yahoo_fallback_when_primary_fetch_raises():
         "pd": pd,
         "_get_yf_history_raw": raw_fetch,
         "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None:
-                (_ for _ in ()).throw(
-                    AssertionError("Quality gate must not run without primary data")
-                )
+            _unexpected_quality_gate
         ),
         "get_yf_history_from_yahoo": direct_fetch,
         "print": lambda *args, **kwargs: None,
@@ -124,10 +164,8 @@ def test_exsa_primary_exception_and_failed_direct_fallback_remain_fail_closed():
     namespace = {
         "pd": pd,
         "_get_yf_history_raw": raw_fetch,
-        "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: frame
-        ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: fallback,
+        "_quality_checked_frame": _unexpected_quality_gate,
+        "get_yf_history_from_yahoo": _direct_fetch_returning(fallback),
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -143,12 +181,8 @@ def test_non_benchmark_primary_fetch_exception_keeps_legacy_propagation():
     namespace = {
         "pd": pd,
         "_get_yf_history_raw": raw_fetch,
-        "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: frame
-        ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: (_ for _ in ()).throw(
-            AssertionError("No new retry for non-benchmark tickers")
-        ),
+        "_quality_checked_frame": _unexpected_quality_gate,
+        "get_yf_history_from_yahoo": _unexpected_direct_fetch,
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -171,9 +205,9 @@ def test_exsa_accepts_pass_with_exclusions_from_quality_gate():
         "pd": pd,
         "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: primary
+            _quality_check_returning(primary)
         ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: fallback,
+        "get_yf_history_from_yahoo": _direct_fetch_returning(fallback),
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -186,16 +220,18 @@ def test_exsa_does_not_retry_when_primary_quality_gate_passes():
     calls = []
     primary = _quality_frame(120.0)
 
+    def quality_check(
+        ticker, frame, *, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
+        calls.append(("quality", ticker))
+        return primary
+
     namespace = {
         "pd": pd,
         "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [120.0]}),
-        "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None:
-                calls.append(("quality", ticker)) or primary
-        ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: (_ for _ in ()).throw(
-            AssertionError("Direct fallback must not run for a valid primary result")
-        ),
+        "_quality_checked_frame": quality_check,
+        "get_yf_history_from_yahoo": _unexpected_direct_fetch,
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -219,9 +255,9 @@ def test_exsa_remains_fail_closed_when_direct_yahoo_also_fails_quality_gate():
         "pd": pd,
         "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: primary
+            _quality_check_returning(primary)
         ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: fallback,
+        "get_yf_history_from_yahoo": _direct_fetch_returning(fallback),
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -239,9 +275,9 @@ def test_exsa_rejects_nonempty_direct_fallback_without_pass_quality_status():
         "pd": pd,
         "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: primary
+            _quality_check_returning(primary)
         ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: fallback,
+        "get_yf_history_from_yahoo": _direct_fetch_returning(fallback),
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
@@ -255,13 +291,18 @@ def test_non_benchmark_ticker_does_not_receive_new_direct_retry():
         "quality_status": "INCOMPLETE", "reason_codes": ["MISSING_EXPECTED_SESSION"]
     }
     calls = []
+
+    def direct_fetch(
+        ticker, *, period, instrument_type=None, instrument_name=None,
+        require_structure=False, window_sessions=252,
+    ):
+        calls.append(ticker)
+
     namespace = {
         "pd": pd,
         "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
-        "_quality_checked_frame": (
-            lambda ticker, frame, *, instrument_type=None, instrument_name=None: primary
-        ),
-        "get_yf_history_from_yahoo": lambda ticker, *, period: calls.append(ticker),
+        "_quality_checked_frame": _quality_check_returning(primary),
+        "get_yf_history_from_yahoo": direct_fetch,
         "print": lambda *args, **kwargs: None,
     }
     function = _load_function("market_cache.py", "get_yf_history", namespace)
