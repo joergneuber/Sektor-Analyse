@@ -193,7 +193,12 @@ def test_market_first_package_is_captured_before_gemini_and_reused_without_secon
         lambda: {"fetcher": lambda requested: (fetch_calls.append(list(requested)) or data.copy(deep=True))},
     )
 
-    result = production._trading_radar_prepare_market_first_package()
+    # The fixture contains observations through 2026-12-24. Freeze the
+    # validation cutoff to that same completed session; do not make current
+    # wall-clock time silently turn a deterministic fixture into stale data.
+    result = production._trading_radar_prepare_market_first_package(
+        as_of_time="2026-12-24T22:00:00+00:00"
+    )
 
     assert result["capture_status"] == "CAPTURED"
     assert result["package_path"] and result["evidence_path"]
