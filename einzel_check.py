@@ -873,9 +873,17 @@ def finde_sektor_information(ticker):
 # ============================================================
 
 def hole_kursdaten(ticker):
-    """Lädt zwei Jahre Daten und verwendet anschließend ca. 52 Wochen."""
+    """Laedt zentrale OHLCV-Historie und verwendet anschliessend ca. 52 Wochen."""
     try:
-        data = yf.Ticker(ticker).history(period="2y")
+        # Einzel-Check nutzt dieselbe persistente OHLCV-/Cache-Prioritaet wie
+        # die uebrigen Scanner. Die bisherige strukturelle Freigaberegel
+        # (letzte drei erwartete Sitzungen muessen gueltig sein) bleibt explizit
+        # erhalten und darf nicht auf die allgemeine Default-Policy absinken.
+        from market_cache import get_yf_history
+
+        data = get_yf_history(
+            ticker, require_structure=True, window_sessions=252,
+        )
     except Exception as exc:
         if _ist_eindeutig_technisch_ungueltig(exc):
             raise TechnischUngueltigerTickerError(
@@ -883,19 +891,22 @@ def hole_kursdaten(ticker):
             ) from exc
         raise RuntimeError(f"Yahoo-Kursdatenabruf vorübergehend fehlgeschlagen: {exc}") from exc
 
+    if data is None:
+        raise RuntimeError("Yahoo lieferte vorübergehend keine Kursdaten")
     if data.empty:
-        # Leere Antwort allein ist kein sicherer Delisting-Nachweis.
+        # Eine leere Provider-Antwort bleibt ein temporaerer Datenfehler.
+        # Eine vom zentralen Quality Gate explizit gesperrte Historie bleibt
+        # dagegen ein struktureller Ausschluss und wird wie bisher None.
+        quality = getattr(data, "attrs", {}).get("ohlcv_quality", {})
+        if quality:
+            return None
         raise RuntimeError("Yahoo lieferte vorübergehend keine Kursdaten")
 
     required = ["Close", "High", "Low", "Volume"]
     if not all(column in data.columns for column in required):
         return None
-    from ohlcv_quality_gate import quality_checked_frame
-    data = quality_checked_frame(
-        data, ticker, window_sessions=252, require_structure=True,
-    )
-    if data.empty:
-        return None
+    # get_yf_history hat bereits das zentrale Gate mit require_structure=True
+    # angewendet. Keine zweite, abweichend konfigurierte Prüfung ausführen.
 
     stichtag = pd.Timestamp(
         datetime.date.today() - datetime.timedelta(days=365)

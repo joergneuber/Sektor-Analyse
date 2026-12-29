@@ -838,15 +838,18 @@ def _get_yf_history_raw(
 
 
 def get_yf_history(
-    ticker: str, *, instrument_type=None, instrument_name=None
+    ticker: str, *, instrument_type=None, instrument_name=None,
+    require_structure: bool = False, window_sessions: int = 252,
 ) -> pd.DataFrame:
     """Gibt nur nach dem zentralen Tages-OHLCV-Quality-Gate Daten frei.
 
     EXSA.DE ist der gemeinsame EU-Benchmark. Wenn die Cache-/SQLite-/Yahoo-
     Primaerkette an einer aktuellen erwarteten Session scheitert, wird genau
     fuer diesen Benchmark ein direkter, cachefreier Yahoo-Abruf versucht.
-    Auch dieser Abruf muss dasselbe Quality Gate bestehen; ein ungueltiger
-    oder unvollstaendiger Fallback bleibt gesperrt.
+    Auch dieser Abruf muss dasselbe Quality Gate mit identischer Struktur- und
+    Fenster-Policy bestehen. Scanner koennen ``require_structure=True``
+    explizit setzen; der bisherige Standard bleibt fuer andere Verbraucher
+    unveraendert.
     """
     ticker_key = str(ticker or "").strip().upper()
     primary_exception = None
@@ -854,6 +857,8 @@ def get_yf_history(
         checked = _quality_checked_frame(
             ticker_key,
             _get_yf_history_raw(ticker_key),
+            require_structure=require_structure,
+            window_sessions=window_sessions,
             instrument_type=instrument_type,
             instrument_name=instrument_name,
         )
@@ -896,7 +901,11 @@ def get_yf_history(
     # Die Funktion fragt Yahoo ohne Projekt-/SQLite-Cache ab und fuehrt
     # _quality_checked_frame erneut aus. Sie darf deshalb nur einen Datensatz
     # zurueckgeben, der das zentrale Gate tatsaechlich bestanden hat.
-    fallback = get_yf_history_from_yahoo(ticker_key, period="1y")
+    fallback = get_yf_history_from_yahoo(
+        ticker_key, period="1y", require_structure=require_structure,
+        window_sessions=window_sessions, instrument_type=instrument_type,
+        instrument_name=instrument_name,
+    )
     fallback_quality = getattr(fallback, "attrs", {}).get("ohlcv_quality", {})
     fallback_status = str(fallback_quality.get("quality_status", "")).strip().upper()
     if (
@@ -919,7 +928,8 @@ def get_yf_history(
 
 
 def get_yf_history_from_yahoo(
-    ticker: str, *, period: str = "1y", instrument_type=None, instrument_name=None
+    ticker: str, *, period: str = "1y", instrument_type=None, instrument_name=None,
+    require_structure: bool = False, window_sessions: int = 252,
 ) -> pd.DataFrame:
     """Direkter Yahoo-Finance-Fallback ohne SQLite-/Projektcache.
 
@@ -963,10 +973,16 @@ def get_yf_history_from_yahoo(
         print(f"WARNUNG-YAHOO-FALLBACK: {symbol} Yahoo lieferte keine Daten.")
         return blocked
 
-    checked = _quality_checked_frame(
-        symbol, raw, window_sessions=252,
-        instrument_type=instrument_type, instrument_name=instrument_name,
-    )
+    quality_kwargs = {
+        "window_sessions": window_sessions,
+        "instrument_type": instrument_type,
+        "instrument_name": instrument_name,
+    }
+    # Den bisherigen Default-Aufrufvertrag beibehalten: require_structure=False
+    # wird nicht als zusaetzliches Keyword an bestehende Verbraucher gereicht.
+    if require_structure:
+        quality_kwargs["require_structure"] = True
+    checked = _quality_checked_frame(symbol, raw, **quality_kwargs)
     quality = checked.attrs.get("ohlcv_quality", {})
     status = str(quality.get("quality_status", "INCOMPLETE")).upper()
     print(
