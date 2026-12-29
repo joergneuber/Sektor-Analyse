@@ -104,6 +104,10 @@ WORKFLOW_COMPONENT_FILES = {
     "Historische OHLCV-Datenbank aktualisieren": ("historical_ohlcv.py",),
     "Historische OHLCV Coverage prüfen": ("historical_ohlcv.py",),
     "Gemeinsamen Marktdaten-Cache initialisieren": (".github/workflows/main.yml",),
+    "Technische Positionen nach finaler OHLCV-Synchronisierung neu berechnen": (
+        "offene_positionen_check.py",
+        ".github/workflows/main.yml",
+    ),
     "Historische OHLCV Regressionstests": (
         "tests/test_historical_ohlcv.py",
         "tests/test_historical_ohlcv_pending_queue.py",
