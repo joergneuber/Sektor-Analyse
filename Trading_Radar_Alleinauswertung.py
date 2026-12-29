@@ -1103,6 +1103,111 @@ def _trading_radar_remove_legacy_closed_section(report_text):
     return pattern.sub("", str(report_text or ""))
 
 
+
+_OHLCV_POSITION_EXCEPTION_PREFIXES = (
+    "NO_STORED_BARS", "INSUFFICIENT_HISTORY:", "QUALITY_GATE:",
+    "LATEST_BAR_NOT_VALID", "LAST_3_BARS_NOT_VALID", "STALE_HISTORY:",
+    "EXPECTED_SESSION_ERROR:", "EXPECTED_SESSION_UNAVAILABLE",
+)
+
+
+def _trading_radar_validate_position_exception_manifest(
+    path="ohlcv_open_position_exceptions.json",
+    *,
+    report_text: str | None = None,
+) -> tuple[dict | None, list[str]]:
+    """Validate a strictly position-scoped OHLCV exception manifest."""
+    manifest_path = Path(path)
+    if not manifest_path.is_file():
+        return None, ["Maschinenlesbarer Nachweis für Einzelpositions-Ausnahmen fehlt."]
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return None, [f"Einzelpositions-Ausnahmen nicht lesbar: {type(exc).__name__}: {exc}"]
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        return None, ["Einzelpositions-Ausnahmen besitzen ein unbekanntes Schema."]
+    status = str(payload.get("status") or "").upper()
+    exceptions = payload.get("exceptions")
+    if status not in {"COMPLETE", "COMPLETE_WITH_POSITION_EXCEPTIONS"} or not isinstance(exceptions, list):
+        return None, ["Einzelpositions-Ausnahmen sind nicht vollständig/validiert."]
+    if payload.get("unclassified_tickers"):
+        return None, ["Einzelpositions-Ausnahmen enthalten nicht klassifizierte Ticker."]
+    if type(payload.get("checked_count")) is not int or payload["checked_count"] < 0:
+        return None, ["Einzelpositions-Ausnahmen besitzen keine gültige Prüfsumme der geprüften Positionen."]
+    if type(payload.get("exception_count")) is not int or payload["exception_count"] != len(exceptions):
+        return None, ["Einzelpositions-Ausnahmen: Anzahl im Manifest stimmt nicht."]
+    if (status == "COMPLETE_WITH_POSITION_EXCEPTIONS") != bool(exceptions):
+        return None, ["Einzelpositions-Ausnahmen: Status und Ausnahmeliste widersprechen sich."]
+    for file_key, hash_key in (
+        ("positions_file", "positions_file_sha256"),
+        ("database_file", "database_file_sha256"),
+    ):
+        source = Path(str(payload.get(file_key) or ""))
+        expected = str(payload.get(hash_key) or "")
+        if not source.is_file() or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            return None, [f"Einzelpositions-Ausnahmen: Quelldatei/Hash fehlt ({file_key})."]
+        actual = hashlib.sha256(source.read_bytes()).hexdigest()
+        if actual != expected:
+            return None, [f"Einzelpositions-Ausnahmen: SHA-256 stimmt nicht ({file_key})."]
+    try:
+        from historical_ohlcv import load_open_position_tickers
+        position_source = Path(str(payload.get("positions_file") or ""))
+        source_tickers = set(load_open_position_tickers(position_source))
+    except Exception as exc:
+        return None, [f"Einzelpositions-Ausnahmen: Positionsuniversum nicht verifizierbar: {type(exc).__name__}: {exc}"]
+    if len(source_tickers) != payload["checked_count"]:
+        return None, ["Einzelpositions-Ausnahmen: Prüfumfang stimmt nicht mit dem offenen Positionsuniversum überein."]
+    seen = set()
+    for item in exceptions:
+        if not isinstance(item, dict):
+            return None, ["Einzelpositions-Ausnahmen enthalten einen ungültigen Eintrag."]
+        ticker = str(item.get("ticker") or "").strip().upper()
+        reasons = item.get("reasons")
+        if not ticker or ticker in seen or not isinstance(reasons, list) or not reasons:
+            return None, ["Einzelpositions-Ausnahmen enthalten fehlende/doppelte Identitäten oder Gründe."]
+        seen.add(ticker)
+        if ticker not in source_tickers:
+            return None, [f"{ticker}: Ausnahme gehört nicht zum aktuellen offenen Positionsuniversum."]
+        if item.get("technical_status") != "BLOCKED" or item.get("stop_tp_allowed") is not False:
+            return None, [f"{ticker}: technische Sperre/Stop-TP-Verbot ist nicht eindeutig ausgewiesen."]
+        if any(
+            not any(str(reason) == prefix or str(reason).startswith(prefix) for prefix in _OHLCV_POSITION_EXCEPTION_PREFIXES)
+            for reason in reasons
+        ):
+            return None, [f"{ticker}: nicht zulässiger Einzelpositions-Fehlergrund."]
+    if report_text is not None and exceptions:
+        candidate_tickers = set(_trading_radar_kandidaten_aus_abschnitt5(report_text))
+        overlap = sorted(candidate_tickers & seen)
+        if overlap:
+            return None, [
+                "Einzelpositions-Ausnahme betrifft zugleich aktive technische Kandidaten; "
+                "diese Kandidaten dürfen nicht freigegeben werden: " + ", ".join(overlap)
+            ]
+    return payload, []
+
+
+def _trading_radar_position_exception_note(report_text: str, manifest: dict) -> str:
+    """Add an explicit portfolio audit note without changing global report finality."""
+    exceptions = manifest.get("exceptions") or []
+    if not exceptions:
+        return report_text
+    lines = [
+        "",
+        "Einzelpositions-Ausnahmen – technische Prüfung gesperrt:",
+        "Die folgenden offenen Positionen bleiben im Portfolio sichtbar, sind aber ohne valide OHLCV-Historie nicht technisch freigegeben. Keine Stop-/TP-Aussage und keine synthetischen Kurse.",
+        "Diese klar abgegrenzten Einzelpositions-Ausnahmen blockieren die Gesamtbericht-Finalität nicht; globale Markt-, RS-, Report-, Evidence- und Archiv-Gates bleiben unverändert verbindlich.",
+    ]
+    for item in exceptions:
+        reasons = "; ".join(str(reason) for reason in item.get("reasons", []))
+        lines.append(f"- {item['ticker']}: TECHNISCH GESPERRT; Stop/TP nicht zulässig; Gründe: {reasons}")
+    note = "\n".join(lines) + "\n"
+    marker = re.search(r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(?:FINAL|NICHT_FINAL)\s*$", report_text)
+    if marker:
+        return report_text[:marker.start()].rstrip() + "\n" + note + report_text[marker.start():]
+    return report_text.rstrip() + "\n" + note
+
+
+
 def _ohlcv_pre_scan_findings(environ=None):
     """Return mandatory pre-scanner OHLCV failures from GitHub step outcomes."""
     environ = os.environ if environ is None else environ
@@ -5346,6 +5451,15 @@ def sammle_eingabedateien():
     gefunden = {}
     for name, muster_liste in DATEIMUSTER.items():
         gefunden[name] = finde_datei(muster_liste)
+
+    # Run-bound position exception evidence is included in the technical annex;
+    # it never replaces the authoritative position master or OHLCV database.
+    for evidence_key, evidence_name in (
+        ("OHLCV_Position_Exceptionen_Final", "ohlcv_open_position_exceptions.json"),
+        ("OHLCV_Position_Exceptionen_PreScan", "ohlcv_pre_scan_position_exceptions.json"),
+    ):
+        evidence_path = os.path.join(os.getcwd(), evidence_name)
+        gefunden[evidence_key] = evidence_path if os.path.isfile(evidence_path) else None
 
     # Die sekundäre XLSX-Datei dient ausschließlich dem Plausibilitätsabgleich;
     # sie überschreibt niemals die autoritative Drive-Masterquelle.
@@ -23934,6 +24048,65 @@ def _trading_radar_historische_delta_grenzen_markieren(report_text):
     return marked, []
 
 
+
+def _trading_radar_historische_sp500_thesenwerte_kennzeichnen(report_text):
+    """Mark dated predecessor S&P evidence as historical when the live close is blocked."""
+    text = str(report_text or "")
+    headings = _trading_radar_public_section_matches(text)
+    if len(headings) != 5:
+        return text
+    executive = text[headings[0].end():headings[1].start()]
+    snapshot = re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        executive,
+    )
+    if not snapshot:
+        return text
+    sp_row = next((
+        line for line in snapshot.group(1).splitlines()
+        if re.search(r"(?i)\^GSPC", line)
+    ), "")
+    if not re.search(r"(?i)SOURCE_CONFLICT|YF_SOURCE_CLOSE_CONFLICT", sp_row):
+        return text
+    conflict_date = re.search(r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", sp_row)
+    if not conflict_date:
+        return text
+    conflict_cutoff = conflict_date.group(1)
+    thesis_start, thesis_end = headings[2].end(), headings[3].start()
+    thesis_body = text[thesis_start:thesis_end]
+    updated_lines = []
+    changed = False
+    for line in thesis_body.splitlines(keepends=True):
+        if not re.search(r"(?i)\^GSPC|S&P\s*500", line):
+            updated_lines.append(line)
+            continue
+        if re.search(r"(?i)historisch|historische evidenz|vorbericht|previous report|prior close", line):
+            updated_lines.append(line)
+            continue
+        value_match = re.search(
+            r"(?i)(?:Schlusskurs|Schlussstand|notiert(?:e)? bei|steht bei|bei)\s*"
+            r"([0-9][0-9.,]*)|"
+            r"(?:1M|3M)(?:[- ]Performance)?\s*[:=]?\s*([+\-−]?[0-9][0-9.,]*)\s*%",
+            line,
+        )
+        date_match = re.search(
+            r"(?i)Daten(?:stichtag|stand)\s*:\s*(20\d{2}-\d{2}-\d{2})",
+            line,
+        )
+        if value_match and date_match and date_match.group(1) < conflict_cutoff:
+            updated_lines.append(
+                f"Historische Evidenz (Vorbericht; Datenstichtag {date_match.group(1)}): "
+                + line.lstrip()
+            )
+            changed = True
+        else:
+            updated_lines.append(line)
+    if not changed:
+        return text
+    return text[:thesis_start] + "".join(updated_lines) + text[thesis_end:]
+
+
 def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     """Bind current VIX/DXY/US10Y prose to the exact same-run live snapshot.
 
@@ -30803,6 +30976,7 @@ def speichere_ergebnis(text, eingabedateien=None):
                     "Finale Index-Datenqualität: " + finding
                     for finding in final_index_quality_findings
                 )
+                text = _trading_radar_historische_sp500_thesenwerte_kennzeichnen(text)
                 text = remove_executive_duplicate_fragments(text)
                 text, final_authoritative_tips_findings = synchronize_authoritative_tips_claims(
                     text, makro_text
@@ -31766,10 +31940,42 @@ if __name__ == "__main__":
         persistence_gate_status = "PASS"
         queue_gate_status = "NOT_RUN"
         market_first_gate_status = "PASS"
-        if persistence_checks["Finale OHLCV-Synchronisierung"] and persistence_checks["Finale OHLCV-Synchronisierung"] != "complete":
+        final_sync_status = persistence_checks["Finale OHLCV-Synchronisierung"]
+        if final_sync_status == "complete_with_position_exceptions":
+            exception_manifest, exception_findings = _trading_radar_validate_position_exception_manifest(
+                "ohlcv_open_position_exceptions.json", report_text=report_text
+            )
+            if exception_findings:
+                persistence_findings.extend(
+                    "Einzelpositions-Ausnahme nicht sicher abgegrenzt: " + item
+                    for item in exception_findings
+                )
+            elif exception_manifest:
+                report_text = _trading_radar_position_exception_note(report_text, exception_manifest)
+                with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                    report_handle.write(report_text)
+                print(
+                    "TRADING_RADAR_POSITION_EXCEPTION_AUDIT=PASS | "
+                    f"checked={exception_manifest['checked_count']} | "
+                    f"blocked={exception_manifest['exception_count']} | "
+                    "global_market_and_candidate_gates=UNCHANGED"
+                )
+        elif final_sync_status == "complete":
+            complete_manifest, complete_manifest_findings = _trading_radar_validate_position_exception_manifest(
+                "ohlcv_open_position_exceptions.json", report_text=report_text
+            )
+            if complete_manifest_findings:
+                persistence_findings.extend(
+                    "Finaler Positionsprüfnachweis nicht verifizierbar: " + item
+                    for item in complete_manifest_findings
+                )
+            elif complete_manifest and complete_manifest.get("exception_count") != 0:
+                persistence_findings.append(
+                    "Finale OHLCV-Synchronisierung meldet complete, aber das Einzelpositionsmanifest enthält Ausnahmen."
+                )
+        elif final_sync_status:
             persistence_findings.append(
-                "Finale OHLCV-Synchronisierung nicht vollständig: "
-                + persistence_checks["Finale OHLCV-Synchronisierung"]
+                "Finale OHLCV-Synchronisierung nicht vollständig: " + final_sync_status
             )
         for check_name in (
             "OHLCV-Release-Persistenz",

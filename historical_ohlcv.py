@@ -24,6 +24,8 @@ import csv
 from contextlib import contextmanager
 import ast
 import datetime as dt
+import hashlib
+import json
 import math
 import os
 import re
@@ -2223,6 +2225,17 @@ def main() -> int:
     )
     parser.add_argument("--ticker")
     parser.add_argument("--positions-file", type=Path, default=DEFAULT_OPEN_POSITIONS_FILE)
+    parser.add_argument(
+        "--allow-position-exceptions", action="store_true",
+        help=(
+            "klassifiziert ausschließlich tickerbezogene OHLCV-Prüffehler als "
+            "technisch gesperrte Einzelpositionen; globale DB-/Coverage-Gates bleiben separat"
+        ),
+    )
+    parser.add_argument(
+        "--exception-report", type=Path, default=Path("ohlcv_open_position_exceptions.json"),
+        help="maschinenlesbarer Nachweis für technisch gesperrte Einzelpositionen",
+    )
     parser.add_argument("--bootstrap", action="store_true", help="beim Update alle Ticker als fehlend behandeln")
     parser.add_argument(
         "--strict", action="store_true",
@@ -2245,6 +2258,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.refresh_current_session_gaps and args.command != "sync-open-positions":
         parser.error("--refresh-current-session-gaps ist nur mit sync-open-positions erlaubt")
+    if args.allow_position_exceptions and args.command != "verify-open-positions":
+        parser.error("--allow-position-exceptions ist nur mit verify-open-positions erlaubt")
 
     if args.command == "update":
         stats = update_database(
@@ -2324,7 +2339,67 @@ def main() -> int:
         return 0
     if args.command == "verify-open-positions":
         report = verify_open_positions(args.db, args.positions_file)
-        return 0 if report["ok"] else 1
+        if not args.allow_position_exceptions:
+            return 0 if report["ok"] else 1
+
+        allowed_prefixes = (
+            "NO_STORED_BARS", "INSUFFICIENT_HISTORY:", "QUALITY_GATE:",
+            "LATEST_BAR_NOT_VALID", "LAST_3_BARS_NOT_VALID", "STALE_HISTORY:",
+            "EXPECTED_SESSION_ERROR:", "EXPECTED_SESSION_UNAVAILABLE",
+        )
+        exceptions = []
+        unclassified = []
+        for ticker, reasons in sorted((report.get("failures") or {}).items()):
+            normalized_reasons = [str(reason).strip() for reason in reasons]
+            if not normalized_reasons or any(
+                not any(reason == prefix or reason.startswith(prefix) for prefix in allowed_prefixes)
+                for reason in normalized_reasons
+            ):
+                unclassified.append(ticker)
+                continue
+            result = (report.get("results") or {}).get(ticker, {})
+            exceptions.append({
+                "ticker": str(ticker),
+                "rows": int(result.get("rows", 0) or 0),
+                "last_date": result.get("last_date"),
+                "quality_status": str(result.get("quality_status") or "UNKNOWN"),
+                "reasons": normalized_reasons,
+                "technical_status": "BLOCKED",
+                "stop_tp_allowed": False,
+            })
+        positions_path = Path(args.positions_file)
+        database_path = Path(args.db)
+        manifest = {
+            "schema_version": 1,
+            "status": (
+                "BLOCKED" if unclassified else
+                "COMPLETE_WITH_POSITION_EXCEPTIONS" if exceptions else "COMPLETE"
+            ),
+            "created_at_utc": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+            "positions_file": str(positions_path),
+            "positions_file_sha256": hashlib.sha256(positions_path.read_bytes()).hexdigest()
+                if positions_path.is_file() else None,
+            "database_file": str(database_path),
+            "database_file_sha256": hashlib.sha256(database_path.read_bytes()).hexdigest()
+                if database_path.is_file() else None,
+            "checked_count": int(report.get("checked", 0)),
+            "exception_count": len(exceptions),
+            "exceptions": exceptions,
+            "unclassified_tickers": unclassified,
+        }
+        args.exception_report.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.exception_report.with_name(args.exception_report.name + ".tmp")
+        temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, args.exception_report)
+        print(
+            "HIST-OHLCV-POSITION-EXCEPTIONS="
+            f"{manifest['status']}|checked={manifest['checked_count']}|"
+            f"blocked={manifest['exception_count']}|unclassified={len(unclassified)}"
+        )
+        if unclassified:
+            print("HIST-OHLCV-POSITION-EXCEPTIONS-FAIL: " + ", ".join(unclassified), file=sys.stderr)
+            return 1
+        return 0
     if args.command == "coverage":
         if not args.db.exists():
             print(f"Datenbank fehlt: {args.db}")

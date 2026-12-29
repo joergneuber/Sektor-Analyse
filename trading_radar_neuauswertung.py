@@ -463,7 +463,7 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
 
     compact_record_id_pattern = re.compile(
         r"(?i)^[ \t]*(?:[-*•]\s*)?(?:Thesen-ID\s*:\s*)?"
-        r"(?P<id>[A-Z0-9])"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
         r"\s*\|\s*Version\s*:?[ \t]*\d+\s*\|\s*Status\b"
     )
 
@@ -471,7 +471,7 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
         candidate_lines = []
         for line in source_text.splitlines():
             is_numbered_thesis = re.search(r"(?i)\bThese\s+\d+\s*:", line)
-            is_explicit_id = re.search(r"(?i)\b(?:Thesen-ID|thesis_id)\b", line)
+            is_explicit_id = re.search(r"(?i)\b(?:Thesis[ \t]+ID|Thesen-ID|thesis_id)\b", line)
             is_compact_status = re.search(
                 r"(?i)\b(?:NEU|BESTÄTIGT|BESTAETIGT|ABGESCHWÄCHT|ABGESCHWAECHT|"
                 r"WARTET AUF EREIGNIS|INVALIDIERT|ERSETZT|VERSTAERKT|WIDERLEGT|UNKLAR)\b",
@@ -505,7 +505,19 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
         return result
 
     primary_ids = extract_readable_ids(primary_text)
-    compact_ids = extract_readable_ids(compact_text) if compact_marker else []
+    # A compact register is only a second view of an already visible thesis.
+    # Without a primary record, accept only its explicit ``Thesen-ID:`` form;
+    # unlabelled hyphenated IDs must not create identities by themselves.
+    if compact_marker and primary_ids:
+        compact_ids = extract_readable_ids(compact_text)
+    elif compact_marker:
+        explicitly_labelled_compact = "\n".join(
+            line for line in compact_text.splitlines()
+            if re.search(r"(?i)\bThesen-ID\s*:", line)
+        )
+        compact_ids = extract_readable_ids(explicitly_labelled_compact)
+    else:
+        compact_ids = []
     # The same thesis may be rendered once as a primary record and once in the
     # compact appendix. Deduplicate exactly one cross-view occurrence, while
     # retaining duplicates within either view so genuine duplicate records fail.
@@ -2515,16 +2527,223 @@ def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
     return changes
 
 
+
+def _ensure_structured_thesis_block_from_rendered_five_part(
+    text: str, register_items: list[dict[str, Any]], next_match: re.Match
+) -> tuple[str, bool]:
+    """Promote explicit five-part thesis prose only after exact register reconciliation."""
+    import copy
+    import json
+    from trading_radar_thesen import TERMINAL_STATUSES
+
+    five = __import__("trading_radar_five_part").extract_public_sections(text)
+    body = five.get("thesen_szenarien_vorschau", "")
+    compact_marker = re.search(
+        r"(?im)^[ \t]*(?:Thesenregister[ \t]*[–-][ \t]*kompakte Übersicht|"
+        r"Thesenregister[ \t]*-[ \t]*kompakte Übersicht)[ \t]*:",
+        body,
+    )
+    if not compact_marker:
+        return text, False
+    primary_body = body[:compact_marker.start()]
+    compact_body = body[compact_marker.end():]
+    headers = list(re.finditer(
+        r"(?im)^[ \t]*Thesis ID[ \t]*:[ \t]*"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"[ \t]*\([ \t]*Version[ \t]+(?P<version>\d+)[ \t]*\)[ \t]*$",
+        primary_body,
+    ))
+    if not headers:
+        return text, False
+
+    label_map = {
+        "status": "status",
+        "thesen-name": "thesis",
+        "these": "thesis",
+        "horizont": "horizon",
+        "belege": "evidence",
+        "gegenbelege": "counter_evidence",
+        "alternative": "alternative",
+        "bestätigungstrigger": "confirm_triggers",
+        "bestaetigungstrigger": "confirm_triggers",
+        "invalidierungstrigger": "invalidate_triggers",
+        "ereignisabhängigkeiten": "event_dependencies",
+        "ereignisabhaengigkeiten": "event_dependencies",
+        "assetklassen": "asset_classes",
+        "verknüpfte kandidaten": "candidates",
+        "verknuepfte kandidaten": "candidates",
+        "konfidenz": "confidence",
+    }
+    scalar_fields = {"status", "thesis", "horizon", "alternative", "confidence"}
+    list_fields = {
+        "evidence", "counter_evidence", "confirm_triggers",
+        "invalidate_triggers", "event_dependencies", "asset_classes", "candidates",
+    }
+    visible: dict[str, dict[str, Any]] = {}
+    for index, header in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(primary_body)
+        chunk = primary_body[header.end():end]
+        thesis_id = header.group("id").strip()
+        if thesis_id in visible:
+            return text, False
+        item: dict[str, Any] = {
+            "thesis_id": thesis_id,
+            "version": int(header.group("version")),
+        }
+        seen_fields = set()
+        for line in chunk.splitlines():
+            match = re.match(r"^[ \t]*(?:[-*•][ \t]*)?(?P<label>[^:]{2,60})[ \t]*:[ \t]*(?P<value>.*?)[ \t]*$", line)
+            if not match:
+                continue
+            label = re.sub(r"\s+", " ", match.group("label").strip()).casefold()
+            field = label_map.get(label)
+            if not field:
+                continue
+            if field in seen_fields:
+                return text, False
+            seen_fields.add(field)
+            value = match.group("value").strip()
+            if field in scalar_fields:
+                item[field] = value
+            else:
+                item[field] = [part.strip() for part in value.split(";") if part.strip()]
+        required_visible = scalar_fields | list_fields
+        if not required_visible.issubset(item):
+            return text, False
+        visible[thesis_id] = item
+
+    active_register: dict[str, dict[str, Any]] = {}
+    for persisted in register_items:
+        if not isinstance(persisted, dict):
+            return text, False
+        thesis_id = str(persisted.get("thesis_id") or "").strip()
+        status = canonicalize_thesis_status(persisted.get("status"))
+        if not thesis_id:
+            return text, False
+        if persisted.get("active", True) is not False and status not in TERMINAL_STATUSES:
+            if thesis_id in active_register:
+                return text, False
+            active_register[thesis_id] = persisted
+    if set(visible) != set(active_register):
+        return text, False
+
+    def norm(value: Any) -> str:
+        return " ".join(str(value or "").split()).strip(" .;")
+
+    def norm_evidence(value: Any) -> str:
+        result = norm(value)
+        result = re.sub(
+            r"(?i)\(10Y TIPS,\s*Serie:\s*FRED:\s*.*?FRED\s*\(DFII10\)\)",
+            "(10Y TIPS, Serie: FRED: DFII10)", result,
+        )
+        result = re.sub(
+            r"(?i)\(Quelle:\s*FRED\s+.*?FRED\s*\(DFII10\),\s*Datenstand:\s*(20\d{2}-\d{2}-\d{2})\)",
+            r"(Quelle: FRED DFII10, Datenstand: \1)", result,
+        )
+        result = re.sub(
+            r"(?i);\s*Sektor-RS-Datenstichtag:\s*20\d{2}-\d{2}-\d{2}", "", result,
+        )
+        return norm(result)
+
+    canonical_theses = []
+    compact_rows = list(re.finditer(
+        r"(?im)^[ \t]*[-*•][ \t]*(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"[ \t]*\|[ \t]*Version[ \t]+(?P<version>\d+)"
+        r"[ \t]*\|[ \t]*Status[ \t]+(?P<status>[^|\r\n]+)"
+        r"(?:\|[ \t]*Konfidenz[ \t]+(?P<confidence>[^|\r\n]+))?",
+        compact_body,
+    ))
+    if len(compact_rows) != len(active_register):
+        return text, False
+    compact_by_id = {}
+    for row in compact_rows:
+        tid = row.group("id").strip()
+        if tid in compact_by_id:
+            return text, False
+        compact_by_id[tid] = row
+    if set(compact_by_id) != set(active_register):
+        return text, False
+
+    for thesis_id, record in visible.items():
+        persisted = active_register[thesis_id]
+        if record["version"] != persisted.get("version"):
+            return text, False
+        if canonicalize_thesis_status(record["status"]) != canonicalize_thesis_status(persisted.get("status")):
+            return text, False
+        compact = compact_by_id[thesis_id]
+        if (
+            int(compact.group("version")) != persisted.get("version")
+            or canonicalize_thesis_status(compact.group("status").strip()) != canonicalize_thesis_status(persisted.get("status"))
+        ):
+            return text, False
+        if compact.group("confidence") and norm(compact.group("confidence")) != norm(record["confidence"]):
+            return text, False
+        for field in ("thesis", "horizon", "alternative", "confidence"):
+            if norm(record[field]) != norm(persisted.get(field)):
+                return text, False
+        for field in list_fields:
+            left = record[field]
+            right = persisted.get(field)
+            if not isinstance(right, list):
+                return text, False
+            normalizer = norm_evidence if field == "evidence" else norm
+            if [normalizer(v) for v in left] != [normalizer(v) for v in right]:
+                return text, False
+        canonical_field_order = (
+            "thesis_id", "version", "updated_at", "data_cutoff", "thesis",
+            "horizon", "alternative", "evidence", "counter_evidence",
+            "confidence", "confirm_triggers", "invalidate_triggers",
+            "event_dependencies", "asset_classes", "candidates", "status",
+            "replaced_by",
+        )
+        canonical = {
+            key: copy.deepcopy(persisted[key])
+            for key in canonical_field_order if key in persisted
+        }
+        if not REQUIRED.issubset(canonical):
+            return text, False
+        if "metric_snapshot" in persisted:
+            canonical["metric_snapshot"] = copy.deepcopy(persisted["metric_snapshot"])
+        canonical_theses.append(canonical)
+
+    cutoff_match = re.search(
+        r"(?im)^[ \t]*Gemeinsamer Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    ) or re.search(
+        r"(?im)^[ \t]*Marktregime-Datenstichtag[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    ) or re.search(
+        r"(?im)^[ \t]*Datenstand UTC[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    )
+    cutoffs = {str(item.get("data_cutoff") or "") for item in canonical_theses}
+    if not cutoff_match or len(cutoffs) != 1 or cutoff_match.group(1)[:10] != next(iter(cutoffs))[:10]:
+        return text, False
+    payload = {"data_cutoff": next(iter(cutoffs)), "theses": canonical_theses}
+    if validate_thesis_register(payload) or validate_thesis_ids_match_report(text, payload):
+        return text, False
+    block = "```TRADING_RADAR_THESEN_JSON\n" + json.dumps(payload, ensure_ascii=False, indent=2) + "\n```"
+    insertion = next_match.start()
+    repaired = text[:insertion].rstrip() + "\n\n" + block + "\n\n" + text[insertion:]
+    try:
+        parsed = extract_thesis_json(repaired)
+    except ValueError:
+        return text, False
+    if validate_thesis_register(parsed) or validate_thesis_ids_match_report(repaired, parsed):
+        return text, False
+    return repaired, True
+
+
 def _ensure_structured_thesis_block_from_register(
     report: str, *, register_path: str | Path | None = None
 ) -> tuple[str, bool]:
-    """Promote a complete YAML-style thesis record only when it matches the persisted register.
+    """Promote a complete YAML record or explicit five-part thesis rendering only when it matches the persisted register.
 
-    This is deliberately not a prose-to-thesis inference path. The report must
-    enumerate every active register ID and every visible decision field must
-    match the persisted record. Version, timestamps and metric snapshots are
-    copied unchanged from that same validated register; otherwise the function
-    leaves the report untouched and the strict gate remains closed.
+    This is not a model/prose inference path. The report must enumerate every
+    active register ID and every visible decision field must match the persisted
+    record. Version, timestamps and metric snapshots are copied unchanged from
+    that same validated register; otherwise the report remains untouched and
+    the strict gate stays closed.
     """
     import copy
     import json
@@ -2553,10 +2772,17 @@ def _ensure_structured_thesis_block_from_register(
         "portfolio_auswirkung",
     ))
     if is_five:
-        thesis_body = five.get("thesen_szenarien_vorschau", "")
         next_match = re.search(
             r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4\s*[.·]\s*Technische Kandidaten und Trading[^\r\n]*$", text
         )
+        if not next_match:
+            return text, False
+        promoted, promoted_ok = _ensure_structured_thesis_block_from_rendered_five_part(
+            text, register_items, next_match
+        )
+        if promoted_ok:
+            return promoted, True
+        thesis_body = five.get("thesen_szenarien_vorschau", "")
     else:
         headings = list(re.finditer(
             r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(\d+)\s*[.·]\s*([^\r\n]+?)\s*$", text

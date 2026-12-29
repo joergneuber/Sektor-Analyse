@@ -330,6 +330,138 @@ def _xlsx_master_position_rows(path: Path) -> dict[str, list[dict[str, Any]]]:
     return _xlsx_master_position_rows_from_bytes(Path(path).read_bytes())
 
 
+
+_REFRESHABLE_POSITION_FIELDS = frozenset({
+    "Aktueller_Kurs", "Performance_Seit_Einstieg%", "Technischer_Zustand",
+    "Trendrichtung", "Technische_Lage", "Support_1", "Support_2",
+    "Widerstand_1", "Widerstand_2", "Widerstand_1_Label",
+    "Widerstand_2_Label", "Breakout_Status", "A-B-C_Status",
+    "Fibonacci_Status", "Fibonacci_Ziel_1", "Fibonacci_Ziel_2",
+    "Fibonacci_Ziel_3", "Trendkanal_Obergrenze", "Measured_Move_Ziel",
+    "Formation", "Round_Number_Zone", "Uebergeordneter_Widerstand",
+    "Uebergeordneter_Widerstand_Label", "Ueberdehnung",
+    "Relative_Staerke_Sektor", "Konfluenz", "Retest_Support",
+    "Technische_Zielzone", "Datenqualitaet", "Analysehinweis",
+})
+
+
+def _build_run_bound_master_snapshot(
+    master_bytes: bytes,
+    csv_headers: list[str],
+    csv_rows: list[dict[str, str]],
+) -> tuple[bytes, list[dict[str, str]]]:
+    """Build a local two-tab snapshot with the final verified technical Tab-1 values.
+
+    The downloaded Drive master remains immutable evidence. Only explicitly
+    refreshable technical fields may differ from it; identity and all portfolio
+    master fields must remain unchanged. Tab 2 is copied byte-for-byte at the
+    workbook-cell level from the downloaded master.
+    """
+    try:
+        import openpyxl
+    except ImportError as exc:
+        raise RuntimeError("openpyxl für den run-gebundenen Positionssnapshot fehlt") from exc
+
+    workbook = openpyxl.load_workbook(io.BytesIO(master_bytes), data_only=False)
+    try:
+        sheet_name = "Offene Positionen+Check"
+        if sheet_name not in workbook.sheetnames:
+            raise ValueError(f"Master-XLSX enthält den Tab '{sheet_name}' nicht")
+        worksheet = workbook[sheet_name]
+        header_row = None
+        headers = []
+        for row_number in range(1, min(5, worksheet.max_row) + 1):
+            values = [str(worksheet.cell(row_number, col).value or "").strip()
+                      for col in range(1, worksheet.max_column + 1)]
+            if "Ticker" in values:
+                header_row, headers = row_number, values
+                break
+        if header_row is None:
+            raise ValueError("Master-XLSX Tab 1 besitzt keine Ticker-Kopfzeile")
+        while headers and not headers[-1]:
+            headers.pop()
+        if len(headers) != len(set(headers)) or any(not item for item in headers):
+            raise ValueError("Master-XLSX Tab 1 besitzt doppelte/leere Spaltenüberschriften")
+        missing_columns = sorted(set(csv_headers) - set(headers))
+        if missing_columns:
+            raise ValueError(
+                "Finale Tab-1-CSV enthält Spalten, die im Master-XLSX fehlen: "
+                + ", ".join(missing_columns)
+            )
+
+        csv_by_identity = {}
+        for row in csv_rows:
+            identity = _position_identity_key(row)
+            if identity is None or identity in csv_by_identity:
+                raise ValueError("Finale Tab-1-CSV enthält fehlende oder doppelte Positionsidentitäten")
+            csv_by_identity[identity] = row
+
+        master_rows = {}
+        row_numbers = {}
+        for row_number in range(header_row + 1, worksheet.max_row + 1):
+            record = {
+                header: worksheet.cell(row_number, index + 1).value
+                for index, header in enumerate(headers)
+            }
+            if not any(str(value or "").strip() for value in record.values()):
+                continue
+            if not str(record.get("Ticker") or "").strip() or str(record.get("Ticker")).strip() == "ANLEITUNG":
+                continue
+            identity = _position_identity_key(record)
+            if identity is None or identity in master_rows:
+                raise ValueError("Master-XLSX Tab 1 enthält fehlende oder doppelte Positionsidentitäten")
+            master_rows[identity] = record
+            row_numbers[identity] = row_number
+
+        if set(master_rows) != set(csv_by_identity):
+            missing = sorted(set(master_rows) - set(csv_by_identity))
+            extra = sorted(set(csv_by_identity) - set(master_rows))
+            raise ValueError(
+                "Master-XLSX und finaler Tab-1-CSV-Refresh haben abweichende Identitäten "
+                f"(CSV-fehlt={len(missing)}, CSV-zusätzlich={len(extra)})"
+            )
+
+        differences = []
+        for identity in sorted(master_rows):
+            original = master_rows[identity]
+            refreshed = csv_by_identity[identity]
+            ticker = str(original.get("Ticker") or "")
+            entry_date = (
+                _date_value(original.get("Einstiegsdatum")).isoformat()
+                if _date_value(original.get("Einstiegsdatum")) else ""
+            )
+            for field in sorted(set(original) & set(refreshed)):
+                before = _normalize_comparison_value(original.get(field))
+                after = _normalize_comparison_value(refreshed.get(field))
+                if before == after:
+                    continue
+                if field not in _REFRESHABLE_POSITION_FIELDS:
+                    raise ValueError(
+                        f"Nicht-technisches Masterfeld wurde durch den OHLCV-Refresh verändert: "
+                        f"{ticker} {field} ({original.get(field)!r} -> {refreshed.get(field)!r})"
+                    )
+                differences.append({
+                    "ticker": ticker, "entry_date": entry_date, "field": field,
+                    "master": str(original.get(field, "")),
+                    "refreshed": str(refreshed.get(field, "")),
+                })
+            row_number = row_numbers[identity]
+            for col_index, field in enumerate(headers, start=1):
+                if field not in csv_headers:
+                    continue
+                value = refreshed.get(field, "")
+                worksheet.cell(row_number, col_index).value = value if str(value).strip() else None
+
+        output = io.BytesIO()
+        workbook.save(output)
+        snapshot_bytes = output.getvalue()
+        if not snapshot_bytes:
+            raise RuntimeError("Run-gebundener Positionssnapshot ist leer")
+        return snapshot_bytes, differences
+    finally:
+        workbook.close()
+
+
 def _xlsx_position_rows_from_bytes(raw: bytes) -> list[dict[str, Any]]:
     return _xlsx_sheet_records_from_bytes(raw, "Offene_Positionen", fallback_first_sheet=False)
 
@@ -515,22 +647,42 @@ def build_technical_annex(
     open_csv_headers, open_csv_rows = _csv_rows(open_path) if open_path else ([], [])
     closed_csv_headers, closed_csv_rows = _csv_rows(Path(closed_path)) if Path(closed_path).is_file() else ([], [])
     master_xlsx_bytes = master_xlsx_path.read_bytes() if master_xlsx_path else b""
+    run_snapshot_bytes = b""
+    master_refresh_differences: list[dict[str, str]] = []
+    original_master_positions = {"open_positions": [], "closed_positions": []}
     if master_xlsx_bytes:
-        master_positions = _xlsx_master_position_rows_from_bytes(master_xlsx_bytes)
-        open_rows = master_positions["open_positions"]
-        closed_rows = master_positions["closed_positions"]
-        if _position_identity_set(open_rows) != _position_identity_set(open_csv_rows):
-            errors = ["Offene Positionen+Check.xlsx und Tab-1-CSV haben abweichende Positionsidentitäten"]
+        original_master_positions = _xlsx_master_position_rows_from_bytes(master_xlsx_bytes)
+        if _position_identity_set(original_master_positions["open_positions"]) != _position_identity_set(open_csv_rows):
+            errors = ["Offene Positionen+Check.xlsx und finaler Tab-1-CSV-Refresh haben abweichende Positionsidentitäten"]
+            open_rows = original_master_positions["open_positions"]
+            closed_rows = original_master_positions["closed_positions"]
+            open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
+            closed_export_differences = _compare_primary_export_fields(closed_rows, closed_csv_rows)
         else:
             errors = []
-        if _position_identity_set(closed_rows) != _position_identity_set(closed_csv_rows):
-            errors.append("Offene Positionen+Check.xlsx und Tab-2-CSV haben abweichende Positionsidentitäten")
-        open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
-        closed_export_differences = _compare_primary_export_fields(closed_rows, closed_csv_rows)
-        if open_export_differences:
-            errors.append("Tab-1-CSV-Feldwerte weichen vom autoritativen Master-XLSX ab")
-        if closed_export_differences:
-            errors.append("Tab-2-CSV-Feldwerte weichen vom autoritativen Master-XLSX ab")
+            try:
+                run_snapshot_bytes, master_refresh_differences = _build_run_bound_master_snapshot(
+                    master_xlsx_bytes, open_csv_headers, open_csv_rows
+                )
+                run_snapshot_path = output_dir / "Offene Positionen+Check_Snapshot.xlsx"
+                run_snapshot_path.write_bytes(run_snapshot_bytes)
+                snapshot_positions = _xlsx_master_position_rows_from_bytes(run_snapshot_bytes)
+                open_rows = snapshot_positions["open_positions"]
+                closed_rows = snapshot_positions["closed_positions"]
+                if _position_identity_set(closed_rows) != _position_identity_set(closed_csv_rows):
+                    errors.append("Run-Snapshot Tab 2 und Geschlossene-Positionen-CSV haben abweichende Identitäten")
+                open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
+                closed_export_differences = _compare_primary_export_fields(closed_rows, closed_csv_rows)
+                if open_export_differences:
+                    errors.append("Run-Snapshot-XLSX und finaler Tab-1-CSV-Refresh haben Feldabweichungen")
+                if closed_export_differences:
+                    errors.append("Run-Snapshot-XLSX und Tab-2-CSV haben Feldabweichungen")
+            except Exception as exc:
+                errors.append(f"Run-gebundener Positionssnapshot konnte nicht erstellt/verifiziert werden: {type(exc).__name__}: {exc}")
+                open_rows = original_master_positions["open_positions"]
+                closed_rows = original_master_positions["closed_positions"]
+                open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
+                closed_export_differences = _compare_primary_export_fields(closed_rows, closed_csv_rows)
     else:
         open_export_differences = []
         closed_export_differences = []
@@ -575,6 +727,8 @@ def build_technical_annex(
         source_files[f"original_sources/{open_path.name}"] = open_path.read_bytes()
     if master_xlsx_path:
         source_files[f"original_sources/{master_xlsx_path.name}"] = master_xlsx_bytes
+    if run_snapshot_bytes:
+        source_files["run_snapshot/Offene Positionen+Check_Snapshot.xlsx"] = run_snapshot_bytes
     if secondary_open_path:
         source_files[f"original_sources/{secondary_open_path.name}"] = secondary_open_path.read_bytes()
     if closed_path.is_file():
@@ -669,12 +823,20 @@ def build_technical_annex(
             "open_positions_field_differences": open_export_differences,
             "closed_positions_field_differences": closed_export_differences,
             "status": "MATCH" if not open_export_differences and not closed_export_differences else "DIFFER",
+            "compared_against": "run_snapshot/Offene Positionen+Check_Snapshot.xlsx",
+        },
+        "master_to_run_snapshot_refresh": {
+            "status": "REFRESHED" if run_snapshot_bytes else "NOT_AVAILABLE",
+            "allowed_technical_field_differences": master_refresh_differences,
+            "difference_count": len(master_refresh_differences),
+            "original_master_sha256": sha256_bytes(master_xlsx_bytes) if master_xlsx_bytes else None,
+            "run_snapshot_sha256": sha256_bytes(run_snapshot_bytes) if run_snapshot_bytes else None,
         },
         "raw_universe_csv_columns": raw_csv_headers,
         "missing_sources": missing_sources,
         "validation_errors": errors,
         "completeness_status": "COMPLETE" if not missing_sources and not errors else "INCOMPLETE",
-        "scope": "Original Trade-Story JSON/CSV are copied byte-for-byte; position rows come from the current authoritative Google Drive master export. Non-tradable candidate records remain in the public candidate section but are not subject to a historical fixed-count reconciliation.",
+        "scope": "The original Google Drive master XLSX is preserved byte-for-byte. The run-bound two-tab snapshot overlays only allowlisted final technical Tab-1 fields from the final verified CSV; all other master fields and Tab-2 history remain unchanged. positions.json is derived from that snapshot. Original Trade-Story JSON/CSV are copied byte-for-byte.",
     }
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     archive_path = output_dir / f"Trading_Radar_Anlage({report_date.isoformat()}).zip"
@@ -785,16 +947,38 @@ def validate_technical_annex(path: Path, expected_sha256: str | None = None) -> 
                     errors.append(f"Datensatzanzahl {key} inkonsistent: Manifest={counts.get(key)} Datei={actual_count}")
             errors.extend(_identity_errors(positions.get("open_positions", []), "Anlage offene Positionen"))
             errors.extend(_identity_errors(positions.get("closed_positions", []), "Anlage geschlossene Positionen"))
-            master_files = [name for name in names if name.startswith("original_sources/Offene Positionen+Check") and name.lower().endswith(".xlsx")]
+            master_files = [
+                name for name in names
+                if name == "original_sources/Offene Positionen+Check.xlsx"
+            ]
+            snapshot_files = [
+                name for name in names
+                if name == "run_snapshot/Offene Positionen+Check_Snapshot.xlsx"
+            ]
             if len(master_files) != 1:
-                errors.append("Autoritativer Offene Positionen+Check.xlsx-Masterexport fehlt oder ist nicht eindeutig")
-                master_positions = {"open_positions": [], "closed_positions": []}
+                errors.append("Unveränderter autoritativer Offene-Positionen-Masterexport fehlt oder ist nicht eindeutig")
+                original_master_positions = {"open_positions": [], "closed_positions": []}
+                original_master_bytes = b""
             else:
-                master_positions = _xlsx_master_position_rows_from_bytes(archive.read(master_files[0]))
-                if master_positions["open_positions"] != positions.get("open_positions", []):
-                    errors.append("Offene Positionsdaten in Anlage weichen vom autoritativen Master-XLSX ab")
-                if master_positions["closed_positions"] != positions.get("closed_positions", []):
-                    errors.append("Geschlossene Positionsdaten in Anlage weichen vom autoritativen Master-XLSX ab")
+                original_master_bytes = archive.read(master_files[0])
+                original_master_positions = _xlsx_master_position_rows_from_bytes(original_master_bytes)
+            if len(snapshot_files) != 1:
+                errors.append("Run-gebundener finaler Positionssnapshot fehlt oder ist nicht eindeutig")
+                snapshot_positions = {"open_positions": [], "closed_positions": []}
+            else:
+                snapshot_bytes = archive.read(snapshot_files[0])
+                snapshot_positions = _xlsx_master_position_rows_from_bytes(snapshot_bytes)
+                if snapshot_positions["open_positions"] != positions.get("open_positions", []):
+                    errors.append("Offene Positionsdaten in positions.json weichen vom Run-Snapshot-XLSX ab")
+                if snapshot_positions["closed_positions"] != original_master_positions["closed_positions"]:
+                    errors.append("Geschlossene Positionsdaten im Run-Snapshot weichen vom unveränderten Master ab")
+                if positions.get("closed_positions", []) != original_master_positions["closed_positions"]:
+                    errors.append("Geschlossene Positionsdaten in positions.json weichen vom unveränderten Master ab")
+                snapshot_meta = manifest.get("master_to_run_snapshot_refresh") or {}
+                if snapshot_meta.get("run_snapshot_sha256") != sha256_bytes(snapshot_bytes):
+                    errors.append("Run-Snapshot-SHA256 im Manifest inkonsistent")
+                if snapshot_meta.get("original_master_sha256") != sha256_bytes(original_master_bytes):
+                    errors.append("Original-Master-SHA256 im Snapshot-Manifest inkonsistent")
             open_csv_files = [name for name in names if name.startswith("original_sources/Offene Positionen+Check") and name.lower().endswith(".csv")]
             closed_csv_files = [name for name in names if name.startswith("original_sources/Geschlossene Positionen_Tab2") and name.lower().endswith(".csv")]
             if len(open_csv_files) != 1 or len(closed_csv_files) != 1:
@@ -806,22 +990,41 @@ def validate_technical_annex(path: Path, expected_sha256: str | None = None) -> 
                     errors.append("Tab-1-CSV-Datensatzanzahl widerspricht Manifest")
                 if counts.get("closed_positions_csv_export") != len(closed_csv_records):
                     errors.append("Tab-2-CSV-Datensatzanzahl widerspricht Manifest")
-                if _position_identity_set(open_csv_records) != _position_identity_set(master_positions["open_positions"]):
-                    errors.append("Tab-1-CSV und autoritativer Master-XLSX haben abweichende Positionsidentitäten")
-                if _position_identity_set(closed_csv_records) != _position_identity_set(master_positions["closed_positions"]):
-                    errors.append("Tab-2-CSV und autoritativer Master-XLSX haben abweichende Positionsidentitäten")
+                if _position_identity_set(open_csv_records) != _position_identity_set(snapshot_positions["open_positions"]):
+                    errors.append("Tab-1-CSV und Run-Snapshot-XLSX haben abweichende Positionsidentitäten")
+                if _position_identity_set(closed_csv_records) != _position_identity_set(original_master_positions["closed_positions"]):
+                    errors.append("Tab-2-CSV und unveränderter Master-XLSX haben abweichende Positionsidentitäten")
                 primary_csv_comparison = {
-                    "open_positions_field_differences": _compare_primary_export_fields(master_positions["open_positions"], open_csv_records),
-                    "closed_positions_field_differences": _compare_primary_export_fields(master_positions["closed_positions"], closed_csv_records),
+                    "open_positions_field_differences": _compare_primary_export_fields(snapshot_positions["open_positions"], open_csv_records),
+                    "closed_positions_field_differences": _compare_primary_export_fields(original_master_positions["closed_positions"], closed_csv_records),
+                    "compared_against": "run_snapshot/Offene Positionen+Check_Snapshot.xlsx",
                 }
                 primary_csv_comparison["status"] = (
                     "MATCH" if not primary_csv_comparison["open_positions_field_differences"]
                     and not primary_csv_comparison["closed_positions_field_differences"] else "DIFFER"
                 )
                 if manifest.get("primary_csv_export_comparison") != primary_csv_comparison:
-                    errors.append("Primär-XLSX/CSV-Feldvergleich im Manifest inkonsistent")
+                    errors.append("Run-Snapshot/CSV-Feldvergleich im Manifest inkonsistent")
                 if primary_csv_comparison["status"] != "MATCH":
-                    errors.append("Primäre CSV-Exporte enthalten Feldabweichungen zum Master-XLSX")
+                    errors.append("Finale CSV-Exporte enthalten Feldabweichungen zum Run-Snapshot-XLSX")
+                try:
+                    _regenerated_snapshot, regenerated_differences = _build_run_bound_master_snapshot(
+                        original_master_bytes, _open_csv_headers, open_csv_records
+                    )
+                    expected_snapshot_meta = {
+                        "status": "REFRESHED",
+                        "allowed_technical_field_differences": regenerated_differences,
+                        "difference_count": len(regenerated_differences),
+                        "original_master_sha256": sha256_bytes(original_master_bytes),
+                        "run_snapshot_sha256": sha256_bytes(snapshot_bytes),
+                    }
+                    if manifest.get("master_to_run_snapshot_refresh") != expected_snapshot_meta:
+                        errors.append("Master-zu-Run-Snapshot-Refreshnachweis im Manifest inkonsistent")
+                    regenerated_positions = _xlsx_master_position_rows_from_bytes(_regenerated_snapshot)
+                    if regenerated_positions["open_positions"] != snapshot_positions["open_positions"]:
+                        errors.append("Run-Snapshot enthält nicht exakt die finalen technischen CSV-Felder")
+                except Exception as exc:
+                    errors.append(f"Master-zu-Run-Snapshot-Refresh nicht reproduzierbar: {type(exc).__name__}: {exc}")
             secondary_files = [name for name in names if name.startswith("original_sources/Offene_Positionen") and name.lower().endswith(".xlsx")]
             if len(secondary_files) != 1:
                 errors.append("Sekundäre Offene_Positionen.xlsx fehlt oder ist nicht eindeutig")
