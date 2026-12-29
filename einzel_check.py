@@ -30,15 +30,17 @@ import json
 import os
 import re
 import sys
+import time
 
 import pandas as pd
-import yfinance as yf
 
 from googleapiclient.http import MediaIoBaseDownload
 
 from analyse import (
     analyze_a_setup,
     analyze_a_setup_eu,
+    fetch_us_batch,
+    _hole_firma_name,
     get_benchmark_close,
     get_eu_benchmark_close,
     sektoren_map,
@@ -665,24 +667,20 @@ TICKER_DEFAULT = [
 ]
 
 # Laufzeit-Cache fuer Firmennamen. Bekannte Projektticker kommen aus
-# NAME_HINWEIS; unbekannte Ticker werden einmalig ueber Yahoo Finance
-# aufgeloest und danach im selben Lauf wiederverwendet.
+# NAME_HINWEIS; unbekannte Ticker werden ueber den persistenten, gedrosselten
+# Firmennamen-Cache aus analyse.py aufgeloest.
 NAME_CACHE = {}
 
 
 def ermittle_firmennamen(ticker):
     """
-    Liefert einen stabilen Firmennamen mit abgestuftem Fallback.
+    Liefert den vollständigen Firmennamen bevorzugt aus Projektzuordnung
+    und anschließend aus dem persistenten, gedrosselten Namenscache in
+    analyse.py. Yahoo wird nur bei einem Cache-Miss aufgerufen.
 
-    Reihenfolge:
-      1. zentrale Projektzuordnung NAME_HINWEIS
-      2. Yahoo-Finance-Metadaten (longName, dann shortName)
-      3. Ticker als letzte technische Notloesung
-
-    Die Funktion veraendert keinerlei Trading-/Kaufkandidatenlogik.
-    Yahoo wird nur fuer einen unbekannten Ticker und hoechstens einmal
-    pro Lauf abgefragt. Fehler bei der Namensauflösung beeinflussen den
-    Einzel-Check selbst nicht.
+    Der bestehende Ticker-Fallback bleibt sichtbar und wird durch
+    _hole_firma_name als fehlender Name protokolliert; er wird nicht als
+    erfolgreich aufgelöster Firmenname gespeichert.
     """
     ticker = str(ticker or "").strip().upper()
     if not ticker:
@@ -692,27 +690,14 @@ def ermittle_firmennamen(ticker):
         return NAME_CACHE[ticker]
 
     name = NAME_HINWEIS.get(ticker)
-    if name:
-        NAME_CACHE[ticker] = name
-        return name
+    if not name:
+        name = _hole_firma_name(ticker)
 
-    try:
-        info = yf.Ticker(ticker).get_info() or {}
-        for key in ("longName", "shortName"):
-            value = info.get(key)
-            if isinstance(value, str) and value.strip():
-                name = value.strip()
-                NAME_CACHE[ticker] = name
-                print(f"  INFO: Firmenname fuer {ticker} ueber Yahoo Finance aufgeloest: {name}")
-                return name
-    except Exception as exc:
-        print(
-            f"  HINWEIS: Firmenname fuer {ticker} konnte nicht ueber Yahoo Finance "
-            f"aufgeloest werden ({type(exc).__name__}: {exc}) - verwende Ticker als Fallback."
-        )
-
-    NAME_CACHE[ticker] = ticker
-    return ticker
+    name = str(name or "").strip()
+    if not name:
+        name = ticker
+    NAME_CACHE[ticker] = name
+    return name
 
 
 NAME_HINWEIS = {
@@ -947,7 +932,8 @@ def berechne_5t_performance_aus_daten(data):
 
 def hole_sektor_etf_5t(etf):
     """
-    Lädt die 5-Tage-Performance eines Sektor-ETFs direkt über yfinance.
+    Lädt die 5-Tage-Performance eines Sektor-ETFs über den zentralen
+    Markt-Cache und dessen OHLCV-Quality-Gate.
 
     Kein Zugriff auf Performance(*).csv und kein Zugriff auf
     Performance_EU(*).csv.
@@ -962,16 +948,17 @@ def hole_sektor_etf_5t(etf):
         return SEKTOR_ETF_CACHE[etf]
 
     try:
-        hist = yf.Ticker(etf).history(period="3mo")
+        # Sektor-ETFs ebenfalls ueber den zentralen Marktcache beziehen.
+        # Das vermeidet einen separaten direkten yfinance-Pfad und nutzt
+        # dieselbe persistente Cache-Prioritaet wie die Einzel-Checks.
+        from market_cache import get_yf_history
+        hist = get_yf_history(
+            etf, require_structure=False, window_sessions=60,
+        )
 
-        if hist.empty or "Close" not in hist.columns:
+        if hist is None or hist.empty or "Close" not in hist.columns:
             SEKTOR_ETF_CACHE[etf] = None
             return None
-
-        from ohlcv_quality_gate import quality_checked_frame
-        hist = quality_checked_frame(
-            hist, etf, window_sessions=60, require_structure=False,
-        )
         if hist.empty or len(hist) < 6 or hist["Close"].iloc[-6:].isna().any():
             SEKTOR_ETF_CACHE[etf] = None
             return None
@@ -1527,7 +1514,7 @@ A_MELDUNGEN_DATEI = os.path.join(
 )
 
 
-def _trendfolge_einzelcheck(ticker, sektor, ist_eu, spy_close, eu_close):
+def _trendfolge_einzelcheck(ticker, sektor, ist_eu, spy_close, eu_close, data=None):
     """Ruft die aktienbasierte Trendfolge nur fuer Aktien/ETFs auf.
 
     BTC/ETH werden im Einzel-Check separat ueber ihre Krypto-Datenquelle und
@@ -1542,15 +1529,19 @@ def _trendfolge_einzelcheck(ticker, sektor, ist_eu, spy_close, eu_close):
         )
         return None
 
+    # Strategien duerfen ihre Indikator-Spalten nicht in den fuer die
+    # nachfolgenden Scanner wiederverwendeten OHLCV-Frame schreiben.
+    strategy_data = data.copy() if data is not None else None
     if ist_eu:
-        return analyze_a_setup_eu(ticker, sektor, eu_close)
-    return analyze_a_setup(ticker, sektor, spy_close)
+        return analyze_a_setup_eu(ticker, sektor, eu_close, data=strategy_data)
+    return analyze_a_setup(ticker, sektor, spy_close, data=strategy_data)
 
 
 def pruefe(
     ticker,
     spy_close,
     eu_close,
+    trendfolge_data=None,
 ):
     trendfolge_res = None
     trendwende_aktien_res = None
@@ -1562,6 +1553,24 @@ def pruefe(
     ist_eu = sektor_info["eu"]
 
     klarname = ermittle_firmennamen(ticker)
+
+    # EU-Trendfolge und nachfolgende Momentum-/Trendwende-/Short-Pruefung
+    # verwenden dieselbe zentrale Yahoo-Historie. So wird die persistente
+    # Historie pro EU-Ticker nicht zweimal geladen. Ein gesperrter oder
+    # voruebergehend nicht verfuegbarer Datensatz bleibt fail-closed.
+    vorab_kursdaten = None
+    vorab_kursdaten_geladen = False
+    if ist_eu:
+        try:
+            vorab_kursdaten = hole_kursdaten(ticker)
+        except Exception as exc:
+            print(
+                f"  HINWEIS: EU-Kursdaten fuer Trendfolge nicht verfuegbar "
+                f"({type(exc).__name__}: {exc}); keine Ersatzdaten."
+            )
+        vorab_kursdaten_geladen = True
+        if vorab_kursdaten is None:
+            vorab_kursdaten = pd.DataFrame()
 
     kopf = ticker
 
@@ -1625,6 +1634,11 @@ def pruefe(
             ist_eu,
             spy_close,
             eu_close,
+            data=(
+                vorab_kursdaten
+                if ist_eu and vorab_kursdaten_geladen
+                else trendfolge_data
+            ),
         )
 
         if trendfolge_res:
@@ -1671,7 +1685,11 @@ def pruefe(
     # --------------------------------------------------------
 
     try:
-        data = hole_kursdaten(ticker)
+        data = (
+            vorab_kursdaten
+            if ist_eu and vorab_kursdaten_geladen
+            else hole_kursdaten(ticker)
+        )
     except Exception as exc:
         # Temporärer Yahoo-/Netzwerk-/Datenfehler: NICHT als Delisting oder
         # technische Ungültigkeit behandeln und daher niemals die Watchlist löschen.
@@ -2077,12 +2095,48 @@ if __name__ == "__main__":
     spy_close = get_benchmark_close()
     eu_close = get_eu_benchmark_close()
 
+    # US-Trendfolge-Daten in robusten Alpaca-Chunks laden statt einen
+    # synchronen Einzelrequest je US-Ticker auszufuehren. Die Batch-Funktion
+    # erzwingt bereits das zentrale OHLCV-Quality-Gate. Fehlt ein Symbol im
+    # Ergebnis, wird fuer diesen Ticker kein zweiter serieller Alpaca-Aufruf
+    # gestartet. Das zentrale Quality-Gate bleibt fail-closed.
+    us_ticker = [
+        ticker for ticker in ticker_liste
+        if "." not in ticker and ticker not in KRYPTOTICKER
+    ]
+    batch_start = time.perf_counter()
+    try:
+        trendfolge_daten_us = fetch_us_batch(us_ticker) if us_ticker else {}
+        if not isinstance(trendfolge_daten_us, dict):
+            print(
+                "WARNUNG: Alpaca-Batch lieferte kein Daten-Mapping; "
+                "kein Einzelabruf-Fallback; fehlende Batchdaten bleiben gesperrt." 
+            )
+            trendfolge_daten_us = {}
+    except Exception as exc:
+        print(
+            f"WARNUNG: Alpaca-Batch fehlgeschlagen "
+            f"({type(exc).__name__}: {exc}); kein Einzelabruf-Fallback, fail-closed." 
+        )
+        trendfolge_daten_us = {}
+    batch_duration = time.perf_counter() - batch_start
+    print(
+        f"INFO: ALPACA-US-BATCH dauer={batch_duration:.2f}s "
+        f"ticker={len(us_ticker)} daten={len(trendfolge_daten_us)}"
+    )
+
     for ticker in ticker_liste:
+        ticker_start = time.perf_counter()
         try:
             pruefe(
                 ticker,
                 spy_close,
                 eu_close,
+                trendfolge_data=(
+                    trendfolge_daten_us.get(ticker, pd.DataFrame())
+                    if "." not in ticker and ticker not in KRYPTOTICKER
+                    else None
+                ),
             )
         except ValueError as e:
             if _ist_eindeutig_technisch_ungueltig(e):
@@ -2097,6 +2151,11 @@ if __name__ == "__main__":
             print(
                 f"\nDATENFEHLER BEI {ticker}: "
                 f"{type(e).__name__}: {e} - Watchlist unverändert."
+            )
+        finally:
+            print(
+                f"INFO: EINZEL-CHECK-DURATION {ticker} "
+                f"{time.perf_counter() - ticker_start:.2f}s"
             )
 
         print()
