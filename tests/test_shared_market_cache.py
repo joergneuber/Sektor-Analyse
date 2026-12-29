@@ -446,3 +446,81 @@ def test_sp500_known_conflict_is_durable_without_any_cache_marker(tmp_path, monk
     assert conflict["reason_code"] == "YF_SOURCE_CLOSE_CONFLICT"
     assert conflict["status"] == "UNRESOLVED"
     assert conflict["policy"] == "FAIL_CLOSED"
+
+
+def test_get_yf_history_forwards_explicit_strict_structure_policy(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    captured = {}
+    frame = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.5], "Volume": [100]},
+        index=pd.to_datetime(["2026-12-04"]),
+    )
+
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: frame.copy())
+
+    def fake_quality(ticker, raw, **kwargs):
+        captured["ticker"] = ticker
+        captured.update(kwargs)
+        return raw
+
+    monkeypatch.setattr(mc, "_quality_checked_frame", fake_quality)
+    result = mc.get_yf_history("AAPL", require_structure=True, window_sessions=252)
+    assert not result.empty
+    assert captured["ticker"] == "AAPL"
+    assert captured["require_structure"] is True
+    assert captured["window_sessions"] == 252
+
+
+def test_exsa_direct_fallback_preserves_strict_structure_policy(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    primary = pd.DataFrame()
+    primary.attrs["ohlcv_quality"] = {
+        "quality_status": "INCOMPLETE", "reason_codes": ["LATEST_SESSION_MISSING"],
+    }
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: primary.copy())
+    calls = {}
+    accepted = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.5], "Volume": [100]},
+        index=pd.to_datetime(["2026-12-04"]),
+    )
+    accepted.attrs["ohlcv_quality"] = {"quality_status": "PASS", "reason_codes": []}
+
+    def fake_fallback(ticker, **kwargs):
+        calls["ticker"] = ticker
+        calls.update(kwargs)
+        return accepted
+
+    monkeypatch.setattr(mc, "get_yf_history_from_yahoo", fake_fallback)
+    result = mc.get_yf_history("EXSA.DE", require_structure=True, window_sessions=252)
+    assert result is accepted
+    assert calls["ticker"] == "EXSA.DE"
+    assert calls["require_structure"] is True
+    assert calls["window_sessions"] == 252
+
+
+def test_direct_yahoo_fallback_applies_requested_structure_policy(monkeypatch):
+    import market_cache as mc
+    mc = importlib.reload(mc)
+    raw = pd.DataFrame(
+        {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.5], "Volume": [100]},
+        index=pd.to_datetime(["2026-12-04"]),
+    )
+    fake_yf = types.SimpleNamespace(Ticker=lambda _ticker: types.SimpleNamespace(history=lambda **_kwargs: raw))
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+    captured = {}
+
+    def fake_quality(ticker, frame, **kwargs):
+        captured["ticker"] = ticker
+        captured.update(kwargs)
+        frame.attrs["ohlcv_quality"] = {"quality_status": "PASS", "reason_codes": []}
+        return frame
+
+    monkeypatch.setattr(mc, "_quality_checked_frame", fake_quality)
+    result = mc.get_yf_history_from_yahoo(
+        "EXSA.DE", period="1y", require_structure=True, window_sessions=252,
+    )
+    assert not result.empty
+    assert captured["require_structure"] is True
+    assert captured["window_sessions"] == 252
