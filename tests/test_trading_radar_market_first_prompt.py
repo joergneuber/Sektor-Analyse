@@ -579,6 +579,18 @@ CPI."""
     assert findings and "fehlgeschlagen" in findings[0], findings
 
 
+def test_thesis_id_match_still_requires_label_for_unlabelled_multi_character_compact_id():
+    report = """2. Thesen-Update
+Thesenregister – kompakte Übersicht:
+OTHER | Version: 2 | Status: BESTÄTIGT | Konfidenz: 70%
+THESENREGISTER-VERGLEICH: PASS
+3. Ereignisradar
+CPI."""
+    payload = {"theses": [{"thesis_id": "OTHER"}]}
+    findings = validate_thesis_ids_match_report(report, payload)
+    assert findings and "keine eindeutigen These-IDs extrahierbar" in findings[0], findings
+
+
 def test_market_first_audit_accepts_single_character_id_in_compact_fallback():
     report = """### 1. Trading-Radar
 Indizes/Marktbreite: S&P 500 breadth 8/11.
