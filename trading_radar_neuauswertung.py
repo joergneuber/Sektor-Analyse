@@ -511,11 +511,19 @@ def validate_thesis_ids_match_report(report: str, payload: Any | None = None) ->
     if compact_marker and primary_ids:
         compact_ids = extract_readable_ids(compact_text)
     elif compact_marker:
-        explicitly_labelled_compact = "\n".join(
-            line for line in compact_text.splitlines()
-            if re.search(r"(?i)\bThesen-ID\s*:", line)
-        )
-        compact_ids = extract_readable_ids(explicitly_labelled_compact)
+        # With no primary prose record, an unlabelled compact row may establish
+        # identity only for a one-character ID. Longer IDs still require the
+        # explicit Thesen-ID label, so arbitrary prose/hyphenated tokens cannot
+        # become thesis identities merely by appearing near a status word.
+        explicitly_identified_compact = []
+        for line in compact_text.splitlines():
+            if re.search(r"(?i)\bThesen-ID\s*:", line):
+                explicitly_identified_compact.append(line)
+                continue
+            compact_record = compact_record_id_pattern.match(line)
+            if compact_record and len(compact_record.group("id")) == 1:
+                explicitly_identified_compact.append(line)
+        compact_ids = extract_readable_ids("\n".join(explicitly_identified_compact))
     else:
         compact_ids = []
     # The same thesis may be rendered once as a primary record and once in the
