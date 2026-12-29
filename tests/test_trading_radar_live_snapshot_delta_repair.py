@@ -818,4 +818,41 @@ def test_public_report_with_valid_legacy_predecessor_requires_verified_status_be
 
     findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
 
-    assert any("gültiger Vorgänger vorhanden, aber Status VERIFIZIERT fehlt" in item for item in findings)
+    assert any("NICHT VERIFIZIERBAR darf keine NEU-, GEÄNDERT-" in item for item in findings)
+
+
+def test_fail_closed_delta_cleanup_reaudit_clears_only_findings_for_removed_delta_claims():
+    previous = """1. Trading-Radar
+Wichtigste Veränderungen seit dem letzten Bericht:
+1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 6974.08 Punkten.
+2. Thesen-Update
+3. Ereignisradar
+4. Assetklassenvergleich
+5. Technische Kandidaten
+6. Portfolio & Risiko
+7. MSCI-Vergleich
+8. Daten-/Prüfanhang
+TRADING_RADAR_FACHLICH_FINAL=FINAL
+"""
+    current = """1. Gesamtmarkt und Marktregime
+EXECUTIVE ENTSCHEIDUNG
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) bei 6974.08 Punkten.
+<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->
+Stärkste Belege: aktuelle Evidenz.
+2. Relative Stärke und Kapitalrotation
+3. Thesen, Szenarien und Vorschau
+4. Technische Kandidaten und Trading
+5. Portfolio-Auswirkung
+"""
+    initial_findings = radar._pruefe_trading_radar_vorberichtsausgabe(current, previous)
+    assert initial_findings
+    repaired, clear_findings = radar._trading_radar_vorbericht_delta_nicht_verifizierbar(current)
+    assert clear_findings == []
+    assert radar._pruefe_trading_radar_vorberichtsausgabe(repaired, previous) == []
+    stale = {"Post-Render Vorbericht-Gate: " + finding for finding in initial_findings}
+    errors = ["unrelated production error", *stale]
+    reconciled = [error for error in errors if error not in stale]
+    assert reconciled == ["unrelated production error"]

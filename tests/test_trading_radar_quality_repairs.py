@@ -354,3 +354,35 @@ def test_dxy_audit_canonical_binding_passes_when_all_report_occurrences_use_snap
     assert binding["status"] == "PASS"
     assert binding["matched_report_observations"] == 2
     assert binding["report_observation_count"] == 2
+
+
+def test_conflict_gap_uses_its_own_snapshot_cutoff_not_market_regime_cutoff():
+    report = """Datenstand UTC: 2026-12-28T06:00:00+00:00
+Marktregime-Datenstichtag: 2026-12-24
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT; YF_SOURCE_CLOSE_CONFLICT; Quelle: Yahoo Finance (^GSPC); Datenstichtag: 2026-12-28.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+"""
+    macro = (
+        "S&P 500: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | "
+        "SOURCE=^GSPC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=unbekannt"
+    )
+    repaired, findings = suppress_market_index_quality_conflicts(report, macro)
+    assert repaired == report
+    assert findings == []
+
+
+def test_conflict_gap_rejects_snapshot_dated_after_report_run():
+    report = """Datenstand UTC: 2026-12-28T06:00:00+00:00
+Marktregime-Datenstichtag: 2026-12-24
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Index S&P 500 (^GSPC): NICHT VERFÜGBAR; Status: SOURCE_CONFLICT; Grund: SOURCE_CONFLICT; YF_SOURCE_CLOSE_CONFLICT; Quelle: Yahoo Finance (^GSPC); Datenstichtag: 2026-12-29.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+"""
+    macro = (
+        "S&P 500: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | "
+        "SOURCE=^GSPC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=unbekannt"
+    )
+    _, findings = suppress_market_index_quality_conflicts(report, macro)
+    assert len(findings) == 1
+    assert "ohne prüfbaren DATES-Wert" in findings[0]
