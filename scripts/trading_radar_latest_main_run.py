@@ -40,6 +40,44 @@ def select_latest_main_run(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def select_latest_report_run(
+    payload: dict[str, Any],
+    artifacts_by_run: dict[int, dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Select the newest main run with a report artifact.
+
+    A cancelled run without an artifact is not a report and may be skipped.
+    Any other newest run without its required artifact remains a hard failure.
+    The selected report is still marked stale when it belongs to an older commit.
+    """
+    latest = select_latest_main_run(payload)
+    ordered = sorted(
+        [run for run in payload["workflow_runs"]
+         if isinstance(run, dict)
+         and run.get("path") == WORKFLOW_PATH
+         and run.get("head_branch") == "main"
+         and run.get("id") is not None
+         and run.get("created_at")],
+        key=lambda run: (str(run["created_at"]), int(run.get("run_number", 0)), int(run["id"])),
+        reverse=True,
+    )
+    for run in ordered:
+        run_id = int(run["id"])
+        artifact_payload = artifacts_by_run.get(run_id)
+        if artifact_payload is None:
+            if run is latest and run.get("conclusion") == "cancelled":
+                continue
+            raise SelectionError(f"Für Hauptlauf {run_id} fehlen Artefakt-Metadaten.")
+        try:
+            artifact = select_report_artifact(artifact_payload, run_id)
+            return latest, run, artifact
+        except SelectionError:
+            if run.get("conclusion") == "cancelled":
+                continue
+            raise
+    raise SelectionError("Kein verfügbarer Trading-Radar-Bericht in den Hauptläufen gefunden.")
+
+
 def report_matches_commit(run: dict[str, Any], expected_commit_sha: str) -> bool:
     """Return true only when the selected production report belongs to this code commit."""
     expected = str(expected_commit_sha or "").strip().lower()
@@ -105,14 +143,33 @@ def main() -> int:
         return 2
     try:
         runs_payload = _gh_api(
-            f"repos/{repository}/actions/workflows/main.yml/runs?branch=main&per_page=1"
+            f"repos/{repository}/actions/workflows/main.yml/runs?branch=main&per_page=100"
         )
-        run = select_latest_main_run(runs_payload)
+        candidates = [
+            run for run in runs_payload.get("workflow_runs", [])
+            if isinstance(run, dict)
+            and run.get("path") == WORKFLOW_PATH
+            and run.get("head_branch") == "main"
+            and run.get("id") is not None
+        ]
+        artifacts_by_run: dict[int, dict[str, Any]] = {}
+        for candidate in sorted(candidates, key=lambda item: str(item.get("created_at", "")), reverse=True):
+            candidate_id = int(candidate["id"])
+            artifacts_by_run[candidate_id] = _gh_api(
+                f"repos/{repository}/actions/runs/{candidate_id}/artifacts?per_page=100"
+            )
+            try:
+                latest_run, run, artifact = select_latest_report_run(
+                    runs_payload, artifacts_by_run
+                )
+                break
+            except SelectionError:
+                if candidate.get("conclusion") == "cancelled":
+                    continue
+                raise
+        else:
+            raise SelectionError("Kein verfügbarer Trading-Radar-Bericht in den Hauptläufen gefunden.")
         run_id = int(run["id"])
-        artifacts_payload = _gh_api(
-            f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"
-        )
-        artifact = select_report_artifact(artifacts_payload, run_id)
     except (SelectionError, subprocess.CalledProcessError, ValueError, KeyError) as exc:
         print(f"LATEST_MAIN_RUN_SELECTION=FAIL | {exc}", file=sys.stderr)
         return 1
@@ -133,7 +190,8 @@ def main() -> int:
             handle.write(f"{key}={value}\n")
     print(
         "LATEST_MAIN_RUN_SELECTED | "
-        f"run_id={outputs['run_id']} | created_at={outputs['run_created_at']} | "
+        f"latest_main_run_id={latest_run.get('id')} | latest_main_conclusion={latest_run.get('conclusion')} | "
+        f"selected_report_run_id={outputs['run_id']} | created_at={outputs['run_created_at']} | "
         f"status={outputs['run_status']} | conclusion={outputs['run_conclusion']} | "
         f"commit={outputs['run_commit']} | artifact_id={outputs['artifact_id']} | "
         f"artifact={outputs['artifact_name']} | digest={outputs['artifact_digest']}"
