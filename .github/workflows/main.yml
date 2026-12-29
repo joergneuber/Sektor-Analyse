@@ -842,9 +842,39 @@ jobs:
             fi
           done
           set -e
+          position_exception_rc=0
+          position_exception_attempted=0
+          # Eine eng klassifizierte Einzelpositionsausnahme darf nur dann den
+          # Gesamt-Sync-Status erhalten, wenn Sync, Datenbankupdate und globale
+          # Coverage fehlerfrei sind. Die Position bleibt im Manifest BLOCKED;
+          # Stop-/TP-Aussagen für sie sind ausdrücklich unzulässig.
+          if [ "$positions_rc" -ne 0 ] &&
+             [ "$position_sync_rc" -eq 0 ] &&
+             [ "$update_rc" -eq 0 ] &&
+             [ "$coverage_rc" -eq 0 ]; then
+            position_exception_attempted=1
+            if exception_output="$(python historical_ohlcv.py verify-open-positions --positions-file Offene_Positionen.csv --allow-position-exceptions 2>&1)"; then
+              exception_command_rc=0
+            else
+              exception_command_rc=$?
+            fi
+            printf '%s\n' "$exception_output"
+            if [ "$exception_command_rc" -eq 0 ] &&
+               printf '%s\n' "$exception_output" | grep -Eq '^HIST-OHLCV-POSITION-EXCEPTIONS=COMPLETE_WITH_POSITION_EXCEPTIONS[|]checked=[0-9]+[|]blocked=[1-9][0-9]*[|]unclassified=0$'; then
+              position_exception_rc=0
+            else
+              position_exception_rc=1
+            fi
+          fi
           if [ -s historical_ohlcv.sqlite ] && [ -s historical_ohlcv_universe.json ]; then
-            if [ "$position_sync_rc" -eq 0 ] && [ "$update_rc" -eq 0 ] && [ "$coverage_rc" -eq 0 ] && [ "$positions_rc" -eq 0 ]; then
-              sync_status="complete"
+            if [ "$position_sync_rc" -eq 0 ] && [ "$update_rc" -eq 0 ] && [ "$coverage_rc" -eq 0 ]; then
+              if [ "$positions_rc" -eq 0 ]; then
+                sync_status="complete"
+              elif [ "$position_exception_attempted" -eq 1 ] && [ "$position_exception_rc" -eq 0 ]; then
+                sync_status="complete_with_position_exceptions"
+              else
+                sync_status="partial"
+              fi
             else
               sync_status="partial"
             fi
@@ -856,7 +886,9 @@ jobs:
           echo "update_exit=${update_rc}" >> "$GITHUB_OUTPUT"
           echo "coverage_exit=${coverage_rc}" >> "$GITHUB_OUTPUT"
           echo "positions_exit=${positions_rc}" >> "$GITHUB_OUTPUT"
-          echo "OHLCV_FINAL_SYNC_STATUS=${sync_status}|position_sync=${position_sync_rc}|update=${update_rc}|coverage=${coverage_rc}|positions=${positions_rc}"
+          echo "position_exception_exit=${position_exception_rc}" >> "$GITHUB_OUTPUT"
+          echo "position_exception_attempted=${position_exception_attempted}" >> "$GITHUB_OUTPUT"
+          echo "OHLCV_FINAL_SYNC_STATUS=${sync_status}|position_sync=${position_sync_rc}|update=${update_rc}|coverage=${coverage_rc}|positions=${positions_rc}|position_exception=${position_exception_rc}"
 
       # Nach dem finalen OHLCV-Abgleich den technischen Positions-Snapshot
       # aus genau diesem persistierten Datenstand neu aufbauen. Kein Drive-Write.
