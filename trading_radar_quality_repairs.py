@@ -275,9 +275,9 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             "Index-Datenqualität: DATA_QUALITY_CONFLICT kann ohne Marktregime-Datenstichtag "
             "nicht dem veröffentlichten Snapshot zugeordnet werden."
         ]
-    # Older unit fixtures and legacy report forms may omit the report run date;
-    # in that case retain the prior strict market-cutoff behavior. Production
-    # reports carry Datenstand UTC and use it to bound the independent snapshot.
+
+    # Legacy report fixtures may omit Datenstand UTC; retain their strict
+    # market-cutoff behavior. Production reports bound snapshots by run date.
     if report_run_date is None:
         report_run_date = report_market_date
 
@@ -324,9 +324,6 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         ):
             return False
         row_date = _re.search(r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", row)
-        # The live snapshot carries its own observation cutoff. It may differ
-        # from the market-regime model cutoff (e.g. a later same-run snapshot),
-        # but it must be explicitly dated and cannot post-date the report run.
         try:
             snapshot_date = _dt.date.fromisoformat(row_date.group(1)) if row_date else None
         except ValueError:

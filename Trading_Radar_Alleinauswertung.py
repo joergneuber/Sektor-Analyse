@@ -4958,10 +4958,8 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
 
     if statuses[0].upper() == "NICHT VERIFIZIERBAR":
         # A structurally valid predecessor does not guarantee that every
-        # narrative claim can be compared deterministically. In that case the
-        # report may fail closed, but only with an empty delta list and no
-        # predecessor-derived categories. The absence of a verified comparison
-        # is not itself a production error; retaining unsupported claims is.
+        # narrative claim can be compared deterministically. Fail closed only
+        # when unsupported delta classifications or statements remain.
         if re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|ENTFALLEN AUS (?:DER )?DELTA-LISTE\s*:", body):
             return [
                 "Vorberichtvergleich: NICHT VERIFIZIERBAR darf keine NEU-, GEÄNDERT-, "
@@ -10499,7 +10497,7 @@ def _trading_radar_market_package_stub_report():
     ))
 
 
-def _trading_radar_prepare_market_first_package():
+def _trading_radar_prepare_market_first_package(*, as_of_time=None):
     """Capture, validate and freeze the run's market evidence before Gemini.
 
     The returned package contains raw provider data, source/feed provenance,
@@ -10519,7 +10517,9 @@ def _trading_radar_prepare_market_first_package():
 
     # Reset all run-local handles before beginning a new production run.
     _TRADING_RADAR_FROZEN_MARKET_FETCHER = None
-    _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = pd.Timestamp.now(tz="UTC").floor("s")
+    _TRADING_RADAR_FROZEN_MARKET_AS_OF_TIME = pd.Timestamp(
+        as_of_time if as_of_time is not None else pd.Timestamp.now(tz="UTC")
+    ).tz_convert("UTC").floor("s")
     _TRADING_RADAR_MARKET_PACKAGE_PATH = os.path.abspath(
         "Trading_Radar_Market_First_Datenpaket.json"
     )
@@ -31016,13 +31016,8 @@ def speichere_ergebnis(text, eingabedateien=None):
                 )
                 delta_was_downgraded = bool(post_render_delta_findings)
                 if post_render_delta_findings:
-                    # The first post-render audit may correctly discover stale or
-                    # unsupported delta labels. Once the fail-closed repair removes
-                    # the complete delta list, those findings describe the bytes
-                    # that no longer exist. Re-audit the repaired report and only
-                    # retain findings that still reproduce against the persisted
-                    # content; never let a successful cleanup remain blocked by
-                    # its own pre-cleanup diagnostics.
+                    # Re-audit the repaired bytes. A successful fail-closed
+                    # cleanup must not remain blocked by findings on removed text.
                     text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(text)
                     validation_errors.extend(
                         "Vorbericht-Fail-Closed: " + finding
@@ -31761,6 +31756,9 @@ if __name__ == "__main__":
             "Finale OHLCV-Synchronisierung": os.environ.get("OHLCV_FINAL_SYNC", "").strip().casefold(),
             "OHLCV-Release-Persistenz": os.environ.get("OHLCV_RELEASE_PERSISTENCE", "").strip().casefold(),
             "OHLCV-Cache-Persistenz": os.environ.get("OHLCV_CACHE_PERSISTENCE", "").strip().casefold(),
+            "Technische Positionsanalyse nach finaler OHLCV-Synchronisierung": os.environ.get(
+                "OHLCV_FINAL_POSITION_ANALYSIS", ""
+            ).strip().casefold(),
         }
         queue_import_status = os.environ.get("OHLCV_QUEUE_IMPORT", "").strip().upper()
         persistence_findings = _ohlcv_pre_scan_findings()
@@ -31773,7 +31771,11 @@ if __name__ == "__main__":
                 "Finale OHLCV-Synchronisierung nicht vollständig: "
                 + persistence_checks["Finale OHLCV-Synchronisierung"]
             )
-        for check_name in ("OHLCV-Release-Persistenz", "OHLCV-Cache-Persistenz"):
+        for check_name in (
+            "OHLCV-Release-Persistenz",
+            "OHLCV-Cache-Persistenz",
+            "Technische Positionsanalyse nach finaler OHLCV-Synchronisierung",
+        ):
             outcome = persistence_checks[check_name]
             if outcome and outcome != "success":
                 persistence_findings.append(f"{check_name} nicht erfolgreich: {outcome}")
@@ -31988,6 +31990,22 @@ if __name__ == "__main__":
             )
             with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
                 report_handle.write(report_text)
+        # Re-check the complete public contract, including the finality marker,
+        # after all post-save audits and immediately before the independent read-back.
+        if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
+            final_contract_findings = validate_trading_radar_five_part_report(report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
+            if final_contract_findings:
+                fachlich_final = "NICHT_FINAL"
+                finality_findings.extend(
+                    "Finaler Fünf-Abschnitt-Vertrag: " + finding
+                    for finding in final_contract_findings
+                )
+                report_text = _trading_radar_report_text_with_final_status_at_eof(
+                    report_text, fachlich_final
+                )
+                with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
+                    report_handle.write(report_text)
+
         # Read-back verification: no in-memory-only success can qualify the
         # published artifact. A failed read-back or marker check is fail-closed.
         try:
@@ -32048,9 +32066,7 @@ if __name__ == "__main__":
             with open(ausgabe_pfad, "r", encoding="utf-8-sig") as report_handle:
                 persisted_report_text = report_handle.read()
         if globals().get("_TRADING_RADAR_FIVE_PART_RENDER_ENABLED"):
-            final_saved_contract_findings = validate_trading_radar_five_part_report(
-                persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=False
-            )
+            final_saved_contract_findings = validate_trading_radar_five_part_report(persisted_report_text, annex=globals().get("_annex_result"), require_macro=True, require_final_marker=True)
             if final_saved_contract_findings:
                 fachlich_final = "NICHT_FINAL"
                 finality_findings.extend(
