@@ -1533,8 +1533,16 @@ def _trendfolge_einzelcheck(ticker, sektor, ist_eu, spy_close, eu_close, data=No
     # nachfolgenden Scanner wiederverwendeten OHLCV-Frame schreiben.
     strategy_data = data.copy() if data is not None else None
     if ist_eu:
-        return analyze_a_setup_eu(ticker, sektor, eu_close, data=strategy_data)
-    return analyze_a_setup(ticker, sektor, spy_close, data=strategy_data)
+        if strategy_data is None:
+            return analyze_a_setup_eu(ticker, sektor, eu_close)
+        return analyze_a_setup_eu(
+            ticker, sektor, eu_close, data=strategy_data,
+        )
+    if strategy_data is None:
+        return analyze_a_setup(ticker, sektor, spy_close)
+    return analyze_a_setup(
+        ticker, sektor, spy_close, data=strategy_data,
+    )
 
 
 def pruefe(
