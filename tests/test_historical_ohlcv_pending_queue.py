@@ -618,6 +618,12 @@ exit 99
     assert "status=partial" in run_case(
         "unclassified-position-error", CREATE_FILES=1, POSITIONS_RC=1, EXCEPTION_RC=1
     )
+    global_gate_failure = run_case(
+        "global-coverage-failure-with-position-exception", CREATE_FILES=1,
+        COVERAGE_RC=1, POSITIONS_RC=1, EXCEPTION_RC=0, POSITION_EXCEPTIONS=1,
+    )
+    assert "status=partial" in global_gate_failure
+    assert "position_exception_attempted=0" in global_gate_failure
     assert "status=failed" in run_case("failed", UPDATE_RC=1)
 
 
