@@ -1,0 +1,142 @@
+﻿NEUBER MACRO & MARKETS
+MAKRO-DATENPAKET | Datenabruf=2026-12-28
+HARTE DATENREGEL: Keine Zahl wird geschaetzt. Fehlende Werte bleiben NICHT VERFUEGBAR.
+STATUS: REAL = Originalwert/Primaerquelle | REAL_PUBLIC_SECONDARY = echter Wert aus oeffentlicher Sekundaerquelle | REAL_CACHED = echter gespeicherter Originalwert, Quelle im Lauf nicht neu erreichbar | CALCULATED = deterministisch berechnet | PROXY = Proxy | UNAVAILABLE = keine belastbare Zahl
+
+1. MONETAERES UMFELD, ZINSEN & LIQUIDITAET
+Fed Funds Effective Rate: 4.14 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Fed Target Range Lower: 4.00 | Datenstand=2026-12-09 | STATUS=REAL | SOURCE=https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm
+Fed Target Range Upper: 4.25 | Datenstand=2026-12-09 | STATUS=REAL | SOURCE=https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm
+ECB Deposit Facility Rate: 2.75 | Datenstand=2026-12-23 | STATUS=REAL | SOURCE=https://www.ecb.europa.eu/mopo/implement/sf/html/index.en.html
+M2: 23623.4000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 2Y Treasury: 4.85 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 5Y Treasury: 4.86 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US 10Y Treasury: 5.02 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=FRED DGS10 (https://api.stlouisfed.org/fred/series/observations) | SERIES_ID=DGS10 | INSTRUMENT=US10Y_NOMINAL | RETRIEVED_AT=2026-12-28T04:46:24+00:00 | DELAY_DAYS=6 | UNIT=%
+US 30Y Treasury: 5.41 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+FED-MARKTERWARTUNG: NICHT BERECHENBAR | STATUS=UNAVAILABLE | Vormonat ist ebenfalls FOMC-Monat; Rekursion erforderlich
+FEDWATCH-A/B: CME-FEDWATCH-ADAPTER | STATUS=CALCULATED | FOMC=2027-01-27
+NEU (cme-fedwatch): 4.00%-4.25%=15.00%, 4.25%-4.50%=85.00% | EFFR=4.14% | ADAPTER_TARGET_META=4.00%-4.25% | NICHT AUTORITATIV
+VERGLEICH: keine direkte Alt/Neu-Zuordnung moeglich
+A/B-REGEL: Die bestehende FED-MARKTERWARTUNG bleibt unveraendert; cme-fedwatch dient ausschliesslich dem Vergleich. Der aktuelle Fed-Zielkorridor wird nur aus der offiziellen FOMC/FRED-Ebene uebernommen.
+
+2. INFLATION, ARBEIT & KONJUNKTUR
+CPI: 337.1960 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.73% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+Core CPI: 340.7320 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+2.93% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+PCE: 132.8470 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.75% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+Core PCE: 131.7100 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+3.41% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+PPI: 290.8690 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations | YOY=+11.06% | YOY_VORJAHRESMONAT=2025-11-01 | YOY_STATUS=CALCULATED
+Durchschnittlicher Stundenlohn: 38.1000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Arbeitslosenquote: 4.0000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+JOLTS Job Openings: 7739.0000 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Initial Jobless Claims: 181000.0000 | Datenstand=2026-12-19 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Industrieproduktion: 102.2902 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Kapazitaetsauslastung: 76.6880 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Consumer Sentiment: 51.5000 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+NFP / Nonfarm Payrolls: -6,000 | Datenstand=2026-11-01 | Vormonat=2026-10-01 | Payrolls=159,209,000 | Previous Payrolls=159,215,000 | NFP-CHECK: 159,209k - 159,215k = -6,000 | NFP-VALIDIERUNG=OK | STATUS=CALCULATED | SOURCE=https://api.stlouisfed.org/fred/series/observations | SERIES=PAYEMS
+ADP Employment Change: +76,000 | Datenstand=2026-11-01 | Vormonat=2026-10-01 | Payrolls=133,028,000 | STATUS=CALCULATED | SOURCE=https://api.stlouisfed.org/fred/series/observations
+ECI-STATUS: STATUS=REAL | TIER=1 | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | REVISIONSPRUEFUNG=AKTUELL | WORKER_GROUP=CIVILIAN | INDUSTRY=ALL_WORKERS | OCCUPATION=ALL_WORKERS | SUBCELL=ALL_WORKERS | SOURCE=BLS API V1 | RELEASEKALENDER_VERIFIZIERT_BIS=2027-Q3
+ECI Gesamtverguetung SA (3M): 0.8% | UNIT=% | SERIES_ID=CIS1010000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Total compensation | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Loehne und Gehaelter SA (3M): 0.7% | UNIT=% | SERIES_ID=CIS1020000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Wages and salaries | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Sozialleistungen SA (3M): 0.9% | UNIT=% | SERIES_ID=CIS1030000000000Q | SA=SA | HORIZONT=3M | ESTIMATE=Total benefits | MEASURE=3M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Gesamtverguetung NSA (12M): 3.4% | UNIT=% | SERIES_ID=CIU1010000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Total compensation | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Loehne und Gehaelter NSA (12M): 3.1% | UNIT=% | SERIES_ID=CIU1020000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Wages and salaries | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI Sozialleistungen NSA (12M): 3.9% | UNIT=% | SERIES_ID=CIU1030000000000A | SA=NSA | HORIZONT=12M | ESTIMATE=Total benefits | MEASURE=12M_PERCENT_CHANGE_CURRENT_DOLLAR | FREQUENZ=QUARTERLY | BEZUGSPERIODE=2026-Q3 | VEROEFFENTLICHUNGSDATUM=2026-10-30T08:30:00-04:00 | DATENSTICHTAG=2026-09-12 | REFERENZDEFINITION=PAY_PERIOD_INCLUDING_12TH | ABRUFZEITPUNKT=2026-12-28T04:46:28+00:00 | STATUS=REAL | SOURCE=BLS API V1
+ECI-REVISIONEN: KEINE SEIT LETZTEM ABRUF
+Reales BIP-Wachstum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BEA NIPA Table 1.1.6
+ISM Manufacturing PMI: 55.4 | Datenmonat=2026-11 | New Orders=56.9 | Production=54.8 | Employment=54.2 | Prices=70.2 | Supplier Deliveries=60.2 | Backlog of Orders=53.6 | Inventories=51.0 | Customers' Inventories=42.6 | New Export Orders=52.5 | Imports=55.4 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=https://www.ismworld.org/supply-management-news-and-reports/reports/ism-pmi-reports/pmi/november/ | QUELLENGRUPPE=OFFICIAL_ISM_HTML_VARIANT_1
+ISM Services PMI: 55.8 | Datenmonat=2026-11 | Business Activity=59.4 | New Orders=61.9 | New Export Orders=55.8 | Employment=48.9 | Prices=68.5 | Supplier Deliveries=55.8 | Backlog=55.8 | Inventories=58.9 | Inventory Sentiment=55.8 | Imports=55.8 | Exports=NICHT_APPLICABLE (kein eigener ISM Services Index) | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=https://tradingeconomics.com/united-states/non-manufacturing-pmi | QUELLENGRUPPE=TRADINGECONOMICS_PUBLIC
+S&P Global Services PMI: 51.7 | Datenmonat=2026-11 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public / S&P Global | DATENTYP=SP_GLOBAL_SERVICES | TIER=TIER3_CONTEXT
+
+3. KREDIT, FINANCIAL CONDITIONS & ANLEIHENMARKT
+SLOOS C&I Tightening: 1.7000 | Datenstand=2026-10-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US High Yield OAS: 3.5800 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US Investment Grade OAS: 0.9700 | Datenstand=2026-12-22 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+Chicago Fed NFCI: -0.4380 | Datenstand=2026-12-18 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+BOND-MARKT
+US 2Y Treasury: 4.85 | Datenstand=2026-12-22 | STATUS=REAL
+US 5Y Treasury: 4.86 | Datenstand=2026-12-22 | STATUS=REAL
+US 10Y Treasury: 5.02 | Datenstand=2026-12-22 | STATUS=REAL
+US 30Y Treasury: 5.41 | Datenstand=2026-12-22 | STATUS=REAL
+Realzins 10Y TIPS: 2.86 | Datenstand=2026-12-22 | STATUS=REAL
+2Y-10Y Spread: 0.17 | STATUS=CALCULATED
+5Y-10Y Spread: 0.16 | STATUS=CALCULATED
+10Y-30Y Spread: 0.39 | STATUS=CALCULATED
+10Y Nominal-Real Differenz: 2.16 | STATUS=CALCULATED
+
+4. EXOGENE FAKTOREN, LIEFERKETTEN & FISKAL
+GSCPI: 1.0787 | Datenstand=2026-11-30 | STATUS=REAL | SOURCE=https://www.newyorkfed.org/medialibrary/research/interactives/gscpi/downloads/gscpi_data.xlsx
+Global Economic Policy Uncertainty: 308.1449 | Datenstand=2026-11-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+US Federal Debt/GDP: 121.4832 | Datenstand=2026-07-01 | STATUS=REAL | SOURCE=https://api.stlouisfed.org/fred/series/observations
+MAKRO-EVENTS / WICHTIGE IMPULSE VORAUS
+JOBLESS_CLAIMS: Unemployment Claims: in 3 Tag(en) (2026-12-31) | SOURCE=ForexFactory (LIVE) | STATUS=REAL_PUBLIC_SECONDARY
+FOREXFACTORY-EVENTDISCOVERY: STATUS=LIVE | EVENTS=37
+MACRO_FOCUS=FOMC | FOCUS_EVENT=FOMC Meeting Minutes | EVENT_STATUS=UPCOMING | PRIORITY=VERY_HIGH | FOCUS_DATE=2026-12-30 | FED_RELEVANCE=VERY_HIGH | WALL_STREET_RELEVANCE=VERY_HIGH | SOURCE=ForexFactory
+MACRO_FOCUS_REGEL: Deterministische Ereignispriorisierung; keine Richtungsentscheidung, kein Buy/Sell-Signal.
+IMPULSE-VORAUS-REGEL: Nur verifizierte Termine; ForexFactory ist Event-Discovery, nicht Datenwert-/Richtungsauthoritaet.
+GEOPOLITIK
+GDELT GKG/Bulk DISCOVERY: 9/9 Slices | nur Treffer mit Börsen-/Marktbezug | LATEST=2026-12-28T04:45:00+00:00
+GDELT DOC DISCOVERY-RANKING: Nahost=30, China/Taiwan=24, Russland/Ukraine=5, Handel/Sanktionen=4, Lieferketten/Schifffahrt=2 | DOC-TOP=3
+GDELT-DOC: HTTP 429 erkannt - DOC-Circuit-Breaker aktiviert; keine weiteren DOC-Anfragen im selben Lauf.
+GDELT-DOC-ARTIKELFALLBACK: NICHT VERFUEGBAR | None
+Nahost: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT
+China/Taiwan: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT
+Russland/Ukraine: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=GDELT
+Handel/Sanktionen: THEMEN_TREFFER_24H_SAMPLE=4 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=GDELT GKG/Bulk | SLICES=9 | ABDECKUNG=24H_SAMPLE | LATEST=2026-12-28T04:45:00+00:00
+Lieferketten/Schifffahrt: THEMEN_TREFFER_24H_SAMPLE=2 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=GDELT GKG/Bulk | SLICES=9 | ABDECKUNG=24H_SAMPLE | LATEST=2026-12-28T04:45:00+00:00
+BOERSENHAMMER / BIG NEWS 24H: UEBER GDELT-DOC DEAKTIVIERT | STATUS=FALLBACK_GKG_BULK | HINWEIS=Nach HTTP 429 keine weitere DOC-Anfrage im selben Lauf.
+GEOPOLITIK-DATENREGEL: GDELT wird zweistufig verarbeitet: GKG/Bulk ist die Börsen-/Markt-Discovery aus 9 ueber 24h verteilten Slices; DOC liefert nur fuer die Top-3 Markt-Themen konkrete Artikel. GKG/Bulk ist keine vollstaendige 24h-Abdeckung und keine vollstaendige Artikelanzahl. Python leitet daraus kein makrooekonomisches Richtungsurteil ab. Konkrete DOC-News duerfen Gemini qualitativ informieren; GDELT bleibt TIER-3 und kann das Makro-Gate nicht sperren.
+
+5. MARKT, FX, KRYPTO & ROHSTOFFE
+LME Nickel: 14880.00 | Datenstand=2026-12-25 | STATUS=REAL_PUBLIC_SECONDARY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PARTIAL_GROUP_PLUS_FIELD_FALLBACK
+LME Blei: 1895.40 | Datenstand=2026-12-24 | STATUS=REAL_PREVIOUS_DAY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PREVIOUS_AVAILABLE_DAY
+LME Zinn: 41143.00 | Datenstand=2026-12-24 | STATUS=REAL_PREVIOUS_DAY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PREVIOUS_AVAILABLE_DAY
+LME Kobalt: 49585.00 | Datenstand=2026-12-24 | STATUS=REAL_PREVIOUS_DAY | SOURCE=TradingEconomics Public Commodities | DATENTYP=TE_PUBLIC_COMMODITY | QUELLENWAHL=PREVIOUS_AVAILABLE_DAY
+LME Kupfer: 11843.00 | Datenstand=2026-12-23 | STATUS=REAL_PREVIOUS_DAY | SOURCE=Westmetall Public | DATENTYP=LME_COPPER_CASH_SETTLEMENT | QUELLENWAHL=PREVIOUS_AVAILABLE_DAY
+S&P 500: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE=^GSPC | REASON=YF_SOURCE_CLOSE_CONFLICT | DATES=unbekannt
+Nasdaq Composite: 25187.150391 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+1.20% | 1M=+6.12% | 3M=-6.95% | 6M=-0.44% | 1J=+6.67% | EMA20=DARUEBER | EMA50=DARUEBER | SOURCE=^IXIC
+Russell 2000: 2701.399902 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+0.53% | 1M=+0.61% | 3M=-4.80% | 6M=-10.25% | 1J=+6.02% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=^RUT
+DAX: 26305.619141 | Datenstand=2026-12-23 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-23 | 5T=+3.30% | 1M=+3.82% | 3M=+4.11% | 6M=+6.62% | 1J=+8.08% | EMA20=DARUEBER | EMA50=DARUEBER | SOURCE=^GDAXI
+EuroStoxx 50: 6241.500000 | Datenstand=2026-12-23 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-23 | 5T=+1.98% | 1M=+2.75% | 3M=-0.49% | 6M=+0.32% | 1J=+8.56% | EMA20=DARUEBER | EMA50=DARUEBER | SOURCE=^STOXX50E
+Nikkei 225: 60245.039062 | Datenstand=2026-12-25 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-25 | 5T=-0.39% | 1M=+5.67% | 3M=-9.22% | 6M=-13.14% | 1J=+19.52% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=^N225
+VIX: 14.820000 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_MARKET | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=-14.78% | 1M=-43.78% | 3M=-0.34% | 6M=-19.50% | 1J=+10.02% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=^VIX
+DXY: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=DX-Y.NYB | DATENTYP=REAL_MARKET
+EUR/USD: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=EURUSD=X | DATENTYP=REAL_MARKET
+USD/JPY: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=JPY=X | DATENTYP=REAL_MARKET
+Bitcoin: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=BTC-USD | DATENTYP=REAL_MARKET
+Ethereum: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=ETH-USD | DATENTYP=REAL_MARKET
+WTI: 80.930000 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=-0.39% | 1M=-1.37% | 3M=-12.42% | 6M=+16.90% | 1J=+38.70% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=CL=F
+Brent: 90.800003 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+0.87% | 1M=-0.66% | 3M=-12.96% | 6M=+26.13% | 1J=+45.89% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=BZ=F
+Erdgas: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=NG=F | DATENTYP=REAL_FUTURES
+Gold: 3646.699951 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=-0.85% | 1M=+2.38% | 3M=-15.61% | 6M=-10.98% | 1J=-19.01% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=GC=F
+Silber: 42.424000 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=-0.75% | 1M=+4.08% | 3M=-33.97% | 6M=-28.36% | 1J=-40.27% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=SI=F
+Platin: 1378.900024 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+4.38% | 1M=+9.55% | 3M=-22.30% | 6M=-15.45% | 1J=-38.51% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=PL=F
+Palladium: 920.599976 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+1.38% | 1M=+7.30% | 3M=-27.15% | 6M=-23.85% | 1J=-47.88% | EMA20=DARUEBER | EMA50=DARUNTER | SOURCE=PA=F
+Kupfer: 5.455000 | Datenstand=2026-12-24 | STATUS=REAL | DATENTYP=REAL_FUTURES | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=+1.34% | 1M=+1.72% | 3M=-18.53% | 6M=-11.18% | 1J=-0.79% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=HG=F
+Aluminium: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=ALI=F | DATENTYP=REAL_FUTURES
+Zink: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=ZNC=F | DATENTYP=REAL_FUTURES
+Lithium: 55.419998 | Datenstand=2026-12-24 | STATUS=PROXY | DATENTYP=PROXY | HINWEIS=letzter verfuegbarer abgeschlossener Datenstand | Letzter_Schluss=2026-12-24 | 5T=-0.41% | 1M=+3.22% | 3M=-19.70% | 6M=-27.01% | 1J=-17.41% | EMA20=DARUNTER | EMA50=DARUNTER | SOURCE=LIT
+Eisenerz: NICHT VERFUEGBAR | STATUS=UNAVAILABLE | SOURCE=TIO=F | DATENTYP=REAL_FUTURES
+Lithium TE: 91400.00 | Einheit=CNY/T | Datenstand=2026-12-28 | STATUS=REAL_PUBLIC_SECONDARY | DATENTYP=TE_PUBLIC_LITHIUM | SOURCE=TradingEconomics Public Commodities | Beobachtungen=67 | CACHE=.macro_cache/lithium_te_cache.json
+
+6. DATENQUALITAETS-GATEKEEPER
+MAKRO-SZENARIO-GATE: FREIGEGEBEN
+DATENQUALITAET: EINGESCHRAENKT
+SEKUNDAERE DATENHINWEISE: GDELT Nahost, GDELT China/Taiwan, GDELT Russland/Ukraine, GDELT Handel/Sanktionen (24H_SAMPLE), GDELT Lieferketten/Schifffahrt (24H_SAMPLE), DXY, Reales BIP-Wachstum
+LME-QUALITAET: HEALTHY
+KRITISCHE DATENLUECKEN: KEINE
+REGEL: Bei GESPERRT darf keine Base/Bull/Bear-Prognose mit Zahlen ausgegeben werden. Die Tagesauswertung darf die bestehende regelbasierte Analyse trotzdem weiter ausgeben.
+CACHE-REGEL: REAL_CACHED darf nur verwendet werden, wenn der gespeicherte Originalwert innerhalb seiner definierten Datenaltersgrenze liegt. Es werden keine Werte fortgeschrieben oder geschaetzt.
+ECI-CACHE-REGEL: REAL_CACHED nur bei letzter laut BLS-Releasekalender veroeffentlichter Quartalsperiode und revisionsaktuellem Snapshot; Original-Abrufzeitpunkt bleibt erhalten. Keine Monatsinterpolation, Schaetzung oder Fortschreibung.
+
+8. GEMINI-MAKRO-INTERPRETATION
+INTERPRETATION: DURCH GEMINI
+PYTHON-ROLLE: Rohdaten, objektive Berechnungen und Datenqualitaets-Gate; keine makrooekonomische Szenario- oder Marktumfeldinterpretation.
+MAKRO-GATE: autoritativ; FREIGEGEBEN erlaubt die Interpretation durch Gemini, GESPERRT begrenzt die Zukunftsaussagen gemaess Master-Anweisung.
+GEMINI-AUFTRAG: Divergenzen und Zusammenhaenge aus dem gesamten Makro-Datenpaket erkennen, interpretieren und daraus Makro-Szenario, Marktumfeld, Sektorwirkung und Zukunftsperspektive ableiten.
+
+9. INTERPRETATIONSREGELN FUER GEMINI
+Die Makro-Interpretation erfolgt vollstaendig durch Gemini auf Basis des gesamten Datenpakets. Keine Python-Schwellen oder vorgefertigten Makro-Urteile uebernehmen.
+Horizonte: 1-4 Wochen | 1-3 Monate | 3-6 Monate | >6 Monate.
+Das MAKRO-SZENARIO-GATE ist die einzige autoritative Python-Entscheidung fuer die Freigabe von Punkt 2; Gemini darf das Gate nicht neu bewerten oder wegen TIER-2-/TIER-3-Luecken ueberschreiben.
+Wenn das MAKRO-SZENARIO-GATE GESPERRT ist: KEINE geschaetzten Makro-Prognosewerte und KEINE kuenstliche Szenario-Sicherheit. Konkrete TIER-1-Datenluecken benennen und Zukunftsaussagen entsprechend begrenzen.
