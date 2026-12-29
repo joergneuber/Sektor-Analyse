@@ -261,15 +261,25 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         r"(?im)^\s*(?:[-*•]\s*)?Marktregime-Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})",
         report_text,
     )
+    run_date_match = _re.search(
+        r"(?im)^\s*(?:[-*•]\s*)?Datenstand\s+UTC\s*:\s*(20\d{2}-\d{2}-\d{2})",
+        report_text,
+    )
     try:
         report_market_date = _dt.date.fromisoformat(report_date_match.group(1)) if report_date_match else None
+        report_run_date = _dt.date.fromisoformat(run_date_match.group(1)) if run_date_match else None
     except ValueError:
-        report_market_date = None
+        report_market_date = report_run_date = None
     if report_market_date is None:
         return report_text, [
             "Index-Datenqualität: DATA_QUALITY_CONFLICT kann ohne Marktregime-Datenstichtag "
             "nicht dem veröffentlichten Snapshot zugeordnet werden."
         ]
+    # Older unit fixtures and legacy report forms may omit the report run date;
+    # in that case retain the prior strict market-cutoff behavior. Production
+    # reports carry Datenstand UTC and use it to bound the independent snapshot.
+    if report_run_date is None:
+        report_run_date = report_market_date
 
     # A conflict on the latest source observation can invalidate an older
     # model-authored summary even when the expected report session is one day
@@ -314,7 +324,14 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         ):
             return False
         row_date = _re.search(r"(?i)Datenstichtag\s*:\s*(20\d{2}-\d{2}-\d{2})", row)
-        if not row_date or row_date.group(1) != report_market_date.isoformat():
+        # The live snapshot carries its own observation cutoff. It may differ
+        # from the market-regime model cutoff (e.g. a later same-run snapshot),
+        # but it must be explicitly dated and cannot post-date the report run.
+        try:
+            snapshot_date = _dt.date.fromisoformat(row_date.group(1)) if row_date else None
+        except ValueError:
+            snapshot_date = None
+        if snapshot_date is None or snapshot_date > report_run_date:
             return False
         if not require_no_numeric_claims:
             return True

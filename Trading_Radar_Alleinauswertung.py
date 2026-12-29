@@ -4956,6 +4956,23 @@ def _pruefe_trading_radar_vorberichtsausgabe(aktueller_bericht, vorheriger_vorbe
             )
         return errors
 
+    if statuses[0].upper() == "NICHT VERIFIZIERBAR":
+        # A structurally valid predecessor does not guarantee that every
+        # narrative claim can be compared deterministically. In that case the
+        # report may fail closed, but only with an empty delta list and no
+        # predecessor-derived categories. The absence of a verified comparison
+        # is not itself a production error; retaining unsupported claims is.
+        if re.search(r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|ENTFALLEN AUS (?:DER )?DELTA-LISTE\s*:", body):
+            return [
+                "Vorberichtvergleich: NICHT VERIFIZIERBAR darf keine NEU-, GEÄNDERT-, "
+                "UNVERÄNDERT- oder ENTFALLEN-Klassifikationen enthalten."
+            ]
+        unverified_statements = _extrahiere_trading_radar_delta_aussagen(text)
+        if unverified_statements:
+            return [
+                "Vorberichtvergleich: NICHT VERIFIZIERBAR erfordert eine vollständig leere Delta-Liste."
+            ]
+        return []
     if statuses[0].upper() != "VERIFIZIERT":
         return ["Vorberichtvergleich: gültiger Vorgänger vorhanden, aber Status VERIFIZIERT fehlt."]
 
@@ -30932,6 +30949,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         historical_delta_findings = []
         post_render_delta_findings = []
         post_render_status_findings = []
+        delta_clear_findings = []
         if len(public_sections_after_render) == 5:
             predecessor_reason = _trading_radar_vorbericht_vergleichsgrund(
                 text, vorbericht_text
@@ -30996,15 +31014,38 @@ def speichere_ergebnis(text, eingabedateien=None):
                     "Post-Render Vorbericht-Gate: " + finding
                     for finding in post_render_delta_findings
                 )
+                delta_was_downgraded = bool(post_render_delta_findings)
                 if post_render_delta_findings:
+                    # The first post-render audit may correctly discover stale or
+                    # unsupported delta labels. Once the fail-closed repair removes
+                    # the complete delta list, those findings describe the bytes
+                    # that no longer exist. Re-audit the repaired report and only
+                    # retain findings that still reproduce against the persisted
+                    # content; never let a successful cleanup remain blocked by
+                    # its own pre-cleanup diagnostics.
                     text, delta_clear_findings = _trading_radar_vorbericht_delta_nicht_verifizierbar(text)
                     validation_errors.extend(
                         "Vorbericht-Fail-Closed: " + finding
                         for finding in delta_clear_findings
                     )
+                    if not delta_clear_findings:
+                        validation_errors = [
+                            error for error in validation_errors
+                            if error not in {
+                                "Post-Render Vorbericht-Gate: " + finding
+                                for finding in post_render_delta_findings
+                            }
+                        ]
+                        post_render_delta_findings = _pruefe_trading_radar_vorberichtsausgabe(
+                            text, vorbericht_text
+                        )
+                        validation_errors.extend(
+                            "Post-Render Vorbericht-Gate: " + finding
+                            for finding in post_render_delta_findings
+                        )
                 delta_audit = vergleiche_trading_radar_vorberichte(vorbericht_text, text)
                 audit_status = delta_audit.get("status", "NICHT_VERIFIZIERBAR")
-                if post_render_delta_findings:
+                if delta_was_downgraded or post_render_delta_findings or delta_clear_findings:
                     audit_status = "NICHT_VERIFIZIERBAR"
             text, post_render_status_findings = _trading_radar_post_render_vorbericht_status_pruefen(
                 text, audit_status
