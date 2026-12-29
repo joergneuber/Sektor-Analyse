@@ -46,7 +46,7 @@ Portfolio.
 def test_run1478_actual_report_promotes_exact_register_json_and_emits_m05_receipts(tmp_path):
     report = (FIXTURES / "Trading_Radar_2026-12-27_NICHT_FINAL.txt").read_text(encoding="utf-8")
     register_path = tmp_path / ".trading_radar_thesen.json"
-    shutil.copy2(FIXTURES / ".trading_radar_thesen.json", register_path)
+    shutil.copy2(FIXTURES / "trading_radar_thesen_fixture.json", register_path)
 
     promoted, changed = ensure_structured_thesis_block(report, register_path=register_path)
     assert changed is True
@@ -62,7 +62,7 @@ def test_run1478_actual_report_promotes_exact_register_json_and_emits_m05_receip
     assert result["count"] == 37
     assert result["unchanged_theses"] == ["makro_zins_infrastruktur_2026"]
     assert result["previous_sha256"] == hashlib.sha256(
-        (FIXTURES / ".trading_radar_thesen.json").read_bytes()
+        (FIXTURES / "trading_radar_thesen_fixture.json").read_bytes()
     ).hexdigest()
     assert result["current_sha256"] != result["previous_sha256"]
     assert result["comparison_sha256"]
@@ -87,7 +87,7 @@ def test_run1478_actual_report_promotes_exact_register_json_and_emits_m05_receip
 def test_run1478_actual_report_market_first_aliases_are_present_after_json_promotion(tmp_path):
     report = (FIXTURES / "Trading_Radar_2026-12-27_NICHT_FINAL.txt").read_text(encoding="utf-8")
     register_path = tmp_path / ".trading_radar_thesen.json"
-    shutil.copy2(FIXTURES / ".trading_radar_thesen.json", register_path)
+    shutil.copy2(FIXTURES / "trading_radar_thesen_fixture.json", register_path)
     promoted, changed = ensure_structured_thesis_block(report, register_path=register_path)
     assert changed is True
     findings = audit_market_first_content(promoted)
