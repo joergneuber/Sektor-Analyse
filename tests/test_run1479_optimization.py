@@ -352,11 +352,12 @@ def test_sp500_enriched_company_name_row_is_recognized_in_canonical_matrix():
 
 
 def test_run1479_source_facts_remain_explicit_and_unrepaired():
-    assert "Twelve Data MIC XSTU" in (ROOT / "RUN1479_REPLAY_AND_CAUSE_MATRIX.md").read_text(encoding="utf-8")
-    assert "HTTP 404" in (ROOT / "RUN1479_REPLAY_AND_CAUSE_MATRIX.md").read_text(encoding="utf-8")
-    assert "expected=60; calculated=0; excluded=60; out_of_scope=11" in (ROOT / "RUN1479_REPLAY_AND_CAUSE_MATRIX.md").read_text(encoding="utf-8")
-    assert "OHLCV_QUEUE_GATE=PASS" in (ROOT / "RUN1479_REPLAY_AND_CAUSE_MATRIX.md").read_text(encoding="utf-8")
-    assert "OHLCV_PERSISTENCE_GATE=FAIL" in (ROOT / "RUN1479_REPLAY_AND_CAUSE_MATRIX.md").read_text(encoding="utf-8")
+    # The checked-in test suite previously depended on an untracked cause-matrix
+    # document. Keep the regression grounded in the archived primary report.
+    assert "HTTP 404" in REPORT
+    assert "TwelveData_ERROR" in REPORT
+    assert "Quality-Gate=INCOMPLETE" in REPORT
+    assert "Quelle geprüft: Yahoo-Fallback" in REPORT
 
 
 def _source_metadata_helper(*, yahoo_metadata, macro_observations):

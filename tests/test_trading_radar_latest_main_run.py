@@ -70,7 +70,7 @@ def test_selects_report_artifact_for_the_exact_run_regardless_of_run_outcome():
     assert _MODULE.select_report_artifact(artifacts, 42)["id"] == 101
 
 
-def test_missing_or_expired_latest_report_never_falls_back_to_an_older_run():
+def test_missing_or_expired_report_for_selected_run_fails_closed():
     artifacts = {"artifacts": [
         {"id": 201, "name": "trading-radar-FINAL-41", "expired": False},
         {"id": 202, "name": "trading-radar-NICHT_FINAL-42", "expired": True},
@@ -118,3 +118,36 @@ def test_regression_workflow_stays_manual_only_and_reads_cross_run_artifacts():
     assert "if: ${{ steps.report-freshness.outputs.is_current == 'true' }}" in workflow
     assert 'if [ -z "$REPORT_COMMIT" ]' in workflow
     assert "Freigabeprüfung bricht fail-closed ab" in workflow
+
+
+def test_cancelled_latest_main_run_without_artifact_uses_previous_report_as_stale():
+    latest_cancelled = _run(1484, "2026-12-29T04:20:26Z", conclusion="cancelled")
+    previous_report = _run(1483, "2026-12-28T20:18:31Z", conclusion="failure")
+    payload = {"workflow_runs": [latest_cancelled, previous_report]}
+    artifacts = {
+        1483: {"artifacts": [
+            {"id": 18092031745, "name": "trading-radar-NICHT_FINAL-1483", "expired": False}
+        ]}
+    }
+    latest, selected, artifact = _MODULE.select_latest_report_run(payload, artifacts)
+    assert latest["id"] == 1484
+    assert selected["id"] == 1483
+    assert artifact["id"] == 18092031745
+    assert _MODULE.report_matches_commit(selected, "sha-1484") is False
+
+
+def test_non_cancelled_latest_main_run_without_artifact_still_fails_closed():
+    latest_failed = _run(1484, "2026-12-29T04:20:26Z", conclusion="failure")
+    previous_report = _run(1483, "2026-12-28T20:18:31Z", conclusion="success")
+    payload = {"workflow_runs": [latest_failed, previous_report]}
+    artifacts = {
+        1483: {"artifacts": [
+            {"id": 18092031745, "name": "trading-radar-NICHT_FINAL-1483", "expired": False}
+        ]}
+    }
+    try:
+        _MODULE.select_latest_report_run(payload, artifacts)
+    except _MODULE.SelectionError as exc:
+        assert "kein verfügbares" in str(exc) or "fehlen Artefakt-Metadaten" in str(exc)
+    else:
+        raise AssertionError("A failed latest run without report must not silently fall back")
