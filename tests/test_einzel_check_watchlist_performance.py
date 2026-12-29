@@ -71,3 +71,39 @@ def test_trendfolge_receives_prefetched_data_copy():
     assert "data.copy()" in source
     assert "analyze_a_setup_eu" in source
     assert "analyze_a_setup" in source
+
+
+def test_trendfolge_keeps_legacy_dispatch_without_prefetched_data():
+    calls = []
+    namespace = {
+        "KRYPTOTICKER": frozenset({"BTC-USD", "ETH-USD"}),
+        "analyze_a_setup": lambda *args: calls.append(("us", args)) or "US",
+        "analyze_a_setup_eu": lambda *args: calls.append(("eu", args)) or "EU",
+    }
+    helper = _exec_function("_trendfolge_einzelcheck", namespace)
+
+    assert helper("MSFT", "Technologie", False, "SPY", "EU") == "US"
+    assert helper("SAP.DE", "Technologie", True, "SPY", "EU") == "EU"
+    assert calls == [
+        ("us", ("MSFT", "Technologie", "SPY")),
+        ("eu", ("SAP.DE", "Technologie", "EU")),
+    ]
+
+
+def test_trendfolge_passes_a_copy_only_when_prefetched_data_exists():
+    calls = []
+    frame = pd.DataFrame({"Close": [100.0, 101.0]})
+    namespace = {
+        "KRYPTOTICKER": frozenset({"BTC-USD", "ETH-USD"}),
+        "analyze_a_setup": lambda *args, **kwargs: calls.append(("us", args, kwargs)) or "US",
+        "analyze_a_setup_eu": lambda *args, **kwargs: calls.append(("eu", args, kwargs)) or "EU",
+    }
+    helper = _exec_function("_trendfolge_einzelcheck", namespace)
+
+    assert helper("MSFT", "Technologie", False, "SPY", "EU", data=frame) == "US"
+    assert helper("SAP.DE", "Technologie", True, "SPY", "EU", data=frame) == "EU"
+    assert [call[0] for call in calls] == ["us", "eu"]
+    for _kind, _args, kwargs in calls:
+        assert set(kwargs) == {"data"}
+        assert kwargs["data"] is not frame
+        pd.testing.assert_frame_equal(kwargs["data"], frame)
