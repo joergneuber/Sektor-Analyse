@@ -621,3 +621,65 @@ def test_run_bound_master_snapshot_rejects_non_technical_master_field_changes():
             ["Ticker", "Name", "Einstiegsdatum", "Status"],
             [{"Ticker": "PPFD.SG", "Name": "Renamed", "Einstiegsdatum": "2026-03-01", "Status": "Offen"}],
         )
+
+
+def test_closed_tab_numeric_xlsx_roundtrip_preserves_authoritative_master_rows(tmp_path):
+    """Integral float serialization in Tab 2 must not create false master drift."""
+    import io
+    import re
+    import zipfile
+    import openpyxl
+
+    inputs, closed_csv = _sources(tmp_path)
+    master_path = Path(inputs["Offene Positionen+Check.xlsx"])
+    workbook = openpyxl.load_workbook(master_path, data_only=False)
+    closed = workbook["Geschlossene Positionen"]
+    closed["F2"].number_format = "0.00"
+    closed["G2"].number_format = "0.00"
+    closed["H1"] = "Nr."
+    closed["H2"] = 1.0
+    closed["H3"] = 2.0
+    closed["H2"].number_format = "0"
+    closed["H3"].number_format = "0"
+    source = io.BytesIO()
+    workbook.save(source)
+    workbook.close()
+
+    # Model the actual Drive XLSX representation: a numerically integral
+    # number is stored as a floating-point XML value and reserialized as int.
+    source_zip = zipfile.ZipFile(io.BytesIO(source.getvalue()))
+    master_buffer = io.BytesIO()
+    with zipfile.ZipFile(master_buffer, "w", zipfile.ZIP_DEFLATED) as target_zip:
+        for name in source_zip.namelist():
+            content = source_zip.read(name)
+            if name == "xl/worksheets/sheet2.xml":
+                xml = content.decode("utf-8")
+                for reference, value in (("F2", "10.0"), ("G2", "12.0"), ("H2", "1.0")):
+                    xml, replacements = re.subn(
+                        rf'(<c\b[^>]*\br="{reference}"[^>]*>.*?<v>)(.*?)(</v>)',
+                        rf"\g<1>{value}\g<3>", xml, count=1, flags=re.DOTALL,
+                    )
+                    assert replacements == 1
+                content = xml.encode("utf-8")
+            target_zip.writestr(name, content)
+    source_zip.close()
+    master_path.write_bytes(master_buffer.getvalue())
+
+    original_rows = five._xlsx_master_position_rows_from_bytes(master_path.read_bytes())["closed_positions"]
+    annex = five.build_technical_annex(
+        report_text=_legacy_report(), input_files=inputs, output_dir=tmp_path,
+        report_date=dt.date(2026, 12, 17), run_id="52700259226",
+        commit_sha="ddaf4b222b88ee45c0605a736171c6812cec8f81", closed_csv=closed_csv,
+    )
+    assert annex["manifest"]["completeness_status"] == "COMPLETE"
+    assert five.validate_technical_annex(Path(annex["path"]), annex["sha256"]) == []
+    with zipfile.ZipFile(annex["path"]) as archive:
+        positions = json.loads(archive.read("positions/positions.json"))
+        snapshot_rows = five._xlsx_master_position_rows_from_bytes(
+            archive.read("run_snapshot/Offene Positionen+Check_Snapshot.xlsx")
+        )["closed_positions"]
+    assert positions["closed_positions"] == original_rows
+    assert original_rows[0]["Nr."] == "1.0"
+    assert snapshot_rows[0]["Nr."] == "1"
+    assert five._position_rows_match_snapshot_semantics(snapshot_rows, original_rows)
+    assert snapshot_rows != original_rows

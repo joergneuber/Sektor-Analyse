@@ -2057,3 +2057,19 @@ def test_complete_position_manifest_requires_zero_exceptions_and_valid_source_ha
     validated, findings = radar._trading_radar_validate_position_exception_manifest(manifest_path)
     assert findings == []
     assert validated["status"] == "COMPLETE"
+
+
+def test_clean_final_ohlcv_sync_does_not_require_exception_manifest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manifest, findings = radar._trading_radar_validate_final_position_proof("complete")
+    assert manifest is None
+    assert findings == []
+
+
+def test_exception_bearing_final_ohlcv_sync_still_requires_exception_manifest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manifest, findings = radar._trading_radar_validate_final_position_proof(
+        "complete_with_position_exceptions"
+    )
+    assert manifest is None
+    assert any("fehlt" in item.lower() for item in findings)
