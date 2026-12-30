@@ -1838,6 +1838,7 @@ def append_live_market_snapshot(
         "",
         "**Live-Marktbelege (verifizierte Schlusskurse; keine Prognose):**",
         f"- Datenstand UTC: {now}",
+        "- Snapshot-Vertrag: 2; Edelmetall-Futures: GC=F, SI=F, PL=F, PA=F.",
         f"- Gemeinsamer abgeschlossener Datenstichtag {session_cutoff.isoformat()}.",
         (
             f"- Marktdaten-Snapshot: Quelle={snapshot_source}; "

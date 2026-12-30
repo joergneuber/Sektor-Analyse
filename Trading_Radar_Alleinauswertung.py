@@ -347,13 +347,21 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_(?:START|END)\s*-->",
         report_text,
     ))
+    # Contract v2 is emitted only by the current production snapshot builder.
+    # Historical snapshots keep their original contract and must not be
+    # retroactively judged against fields that did not exist when they ran.
+    # If v2 is declared, all four dated, exchange-bound Yahoo rows are mandatory.
+    snapshot_contract_v2 = bool(re.search(
+        r"(?im)^\s*-\s*Snapshot-Vertrag\s*:\s*2\b",
+        "\n".join(block.group(1) for block in snapshot_blocks),
+    ))
     if snapshot_marker_present:
         if len(snapshot_blocks) != 1:
             errors.append(
                 "Kanonischer Edelmetall-Snapshot ist nicht eindeutig "
                 f"(Anzahl={len(snapshot_blocks)})."
             )
-        else:
+        elif snapshot_contract_v2:
             snapshot_body = snapshot_blocks[0].group(1)
             for ticker, label_pattern in _METAL_FUTURES.items():
                 exchange_calendar = "COMEX" if ticker in {"GC=F", "SI=F"} else "NYMEX"
