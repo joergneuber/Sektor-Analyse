@@ -495,6 +495,49 @@ def _normalize_comparison_value(value: Any) -> str:
     return re.sub(r"\s+", " ", raw).casefold()
 
 
+_POSITION_SNAPSHOT_DATE_FIELDS = frozenset({
+    "Einstiegsdatum", "Ausstiegsdatum", "Exit_Date", "Ausstieg Datum",
+})
+_POSITION_SNAPSHOT_NUMERIC_FIELDS = frozenset({
+    "Einstieg", "Aktueller_Kurs", "Stop", "TP1", "TP2", "Ausstiegskurs",
+    "Performance_Seit_Einstieg%", "OS_Einstiegskurs", "OS_Aktueller_Kurs",
+    "OS_Performance%", "Nr.",
+})
+
+def _normalize_position_snapshot_value(field: str, value: Any) -> str:
+    """Normalize only XLSX serialization differences in known position fields."""
+    if value is None or str(value).strip() == "":
+        return ""
+    if field in _POSITION_SNAPSHOT_DATE_FIELDS:
+        parsed = _date_value(value)
+        if parsed is not None:
+            return parsed.isoformat()
+    if field in _POSITION_SNAPSHOT_NUMERIC_FIELDS:
+        from decimal import Decimal, InvalidOperation
+        raw = str(value).strip().replace("%", "").replace(",", ".")
+        try:
+            number = Decimal(raw)
+            if number.is_finite():
+                return format(number.normalize(), "f")
+        except (InvalidOperation, ValueError):
+            pass
+    return str(value)
+
+def _position_rows_match_snapshot_semantics(
+    left_rows: list[dict[str, Any]], right_rows: list[dict[str, Any]]
+) -> bool:
+    """Compare ordered Tab-2 rows while ignoring numeric XLSX display coercion."""
+    if len(left_rows) != len(right_rows):
+        return False
+    for left, right in zip(left_rows, right_rows):
+        if set(left) != set(right):
+            return False
+        for field in left:
+            if _normalize_position_snapshot_value(field, left.get(field)) != _normalize_position_snapshot_value(field, right.get(field)):
+                return False
+    return True
+
+
 def _compare_primary_export_fields(primary: list[dict[str, Any]], exported: list[dict[str, Any]]) -> list[dict[str, str]]:
     primary_map = {}
     exported_map = {}
@@ -668,7 +711,13 @@ def build_technical_annex(
                 run_snapshot_path.write_bytes(run_snapshot_bytes)
                 snapshot_positions = _xlsx_master_position_rows_from_bytes(run_snapshot_bytes)
                 open_rows = snapshot_positions["open_positions"]
-                closed_rows = snapshot_positions["closed_positions"]
+                # Tab 2 is never refreshed. Keep positions.json sourced directly
+                # from the immutable Drive master; validate the snapshot separately.
+                closed_rows = original_master_positions["closed_positions"]
+                if not _position_rows_match_snapshot_semantics(
+                    snapshot_positions["closed_positions"], original_master_positions["closed_positions"]
+                ):
+                    errors.append("Run-Snapshot Tab 2 verändert geschlossene Masterdaten")
                 if _position_identity_set(closed_rows) != _position_identity_set(closed_csv_rows):
                     errors.append("Run-Snapshot Tab 2 und Geschlossene-Positionen-CSV haben abweichende Identitäten")
                 open_export_differences = _compare_primary_export_fields(open_rows, open_csv_rows)
@@ -970,7 +1019,9 @@ def validate_technical_annex(path: Path, expected_sha256: str | None = None) -> 
                 snapshot_positions = _xlsx_master_position_rows_from_bytes(snapshot_bytes)
                 if snapshot_positions["open_positions"] != positions.get("open_positions", []):
                     errors.append("Offene Positionsdaten in positions.json weichen vom Run-Snapshot-XLSX ab")
-                if snapshot_positions["closed_positions"] != original_master_positions["closed_positions"]:
+                if not _position_rows_match_snapshot_semantics(
+                    snapshot_positions["closed_positions"], original_master_positions["closed_positions"]
+                ):
                     errors.append("Geschlossene Positionsdaten im Run-Snapshot weichen vom unveränderten Master ab")
                 if positions.get("closed_positions", []) != original_master_positions["closed_positions"]:
                     errors.append("Geschlossene Positionsdaten in positions.json weichen vom unveränderten Master ab")

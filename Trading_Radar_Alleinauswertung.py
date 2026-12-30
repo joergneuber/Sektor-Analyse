@@ -1111,6 +1111,50 @@ _OHLCV_POSITION_EXCEPTION_PREFIXES = (
 )
 
 
+def _trading_radar_validate_final_position_proof(
+    final_sync_status: str,
+    path="ohlcv_open_position_exceptions.json",
+    *,
+    report_text: str | None = None,
+) -> tuple[dict | None, list[str]]:
+    """Validate the final OHLCV proof without requiring an exception file on clean runs.
+
+    A plain ``complete`` status is produced only after strict open-position
+    verification returned zero failures. The exception manifest is emitted
+    only by the explicit position-exception path, so its absence is expected
+    on a clean run. Exception-bearing runs still require the hash-bound proof.
+    """
+    status = str(final_sync_status or "").strip().casefold()
+    manifest_path = Path(path)
+    if status == "complete":
+        if not manifest_path.is_file():
+            return None, []
+        manifest, findings = _trading_radar_validate_position_exception_manifest(
+            manifest_path, report_text=report_text
+        )
+        if findings:
+            return None, findings
+        if manifest and manifest.get("exception_count") != 0:
+            return None, [
+                "Finale OHLCV-Synchronisierung meldet complete, aber das "
+                "Einzelpositionsmanifest enthält Ausnahmen."
+            ]
+        return manifest, []
+    if status == "complete_with_position_exceptions":
+        manifest, findings = _trading_radar_validate_position_exception_manifest(
+            manifest_path, report_text=report_text
+        )
+        if findings:
+            return None, findings
+        if not manifest or manifest.get("exception_count", 0) < 1:
+            return None, [
+                "Finale OHLCV-Synchronisierung meldet Positionsausnahmen, "
+                "aber das Manifest weist keine Ausnahme aus."
+            ]
+        return manifest, []
+    return None, []
+
+
 def _trading_radar_validate_position_exception_manifest(
     path="ohlcv_open_position_exceptions.json",
     *,
@@ -31961,8 +32005,8 @@ if __name__ == "__main__":
                     "global_market_and_candidate_gates=UNCHANGED"
                 )
         elif final_sync_status == "complete":
-            complete_manifest, complete_manifest_findings = _trading_radar_validate_position_exception_manifest(
-                "ohlcv_open_position_exceptions.json", report_text=report_text
+            complete_manifest, complete_manifest_findings = _trading_radar_validate_final_position_proof(
+                final_sync_status, "ohlcv_open_position_exceptions.json", report_text=report_text
             )
             if complete_manifest_findings:
                 persistence_findings.extend(
