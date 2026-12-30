@@ -562,3 +562,16 @@ def test_setup_normalization_keeps_missing_rsi_missing_and_blocks_false_oversold
         "Kurs": 210.0, "TP1": 200.0,
     }))
     assert tp1_reached_without_rsi.iloc[0] == "GELAUFEN"
+
+def test_exchange_cutoff_tracks_european_dst_for_xetra_and_london():
+    # The local close remains fixed while its UTC timestamp shifts at the
+    # European DST transition. Before close, the prior session remains the
+    # latest completed session; after close, the current session is eligible.
+    cases = (
+        ("SAP.DE", "2026-03-27T15:45:00Z", "2026-03-26"),
+        ("SAP.DE", "2026-03-30T15:45:00Z", "2026-03-30"),
+        ("VOD.L", "2026-03-27T15:45:00Z", "2026-03-26"),
+        ("VOD.L", "2026-03-30T15:45:00Z", "2026-03-30"),
+    )
+    for ticker, as_of, expected in cases:
+        assert gate._last_completed_session_date(ticker, as_of=as_of) == expected
