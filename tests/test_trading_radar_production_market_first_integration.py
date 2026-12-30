@@ -252,3 +252,16 @@ NICHT HANDELBAR: Keine Kandidaten
     assert any("Pflichtabschnitt" in finding and "mehrfach vorhanden" in finding for finding in findings), findings
     # First section's group evidence remains available; duplicate structure is the explicit blocker.
     assert not any("Kandidatengruppe 'JETZT TECHNISCH PRÜFEN' fehlt" in finding for finding in findings), findings
+
+
+def test_precious_metal_current_prices_are_bound_to_the_frozen_market_first_snapshot():
+    source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
+    market_source = (ROOT / "trading_radar_market_first.py").read_text(encoding="utf-8")
+    for ticker in ("GC=F", "SI=F", "PL=F", "PA=F"):
+        assert f'"{ticker}"' in market_source
+        assert f'"{ticker}"' in source
+    assert "Der aktuelle Schlusskurs von Gold GC=F, Silber SI=F, Platin PL=F und Palladium PA=F stammt ausschließlich" in source
+    assert "keine Ersatznotierung" in source
+    assert '"precious_metals_sessions"' in source
+    assert 'if symbol in precious_metal_symbols' in source
+    assert "TRADING_RADAR_MARKET_SNAPSHOT_SYMBOLS" in source

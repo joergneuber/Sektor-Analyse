@@ -17,6 +17,7 @@ def _market_data():
         "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
         "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
         "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+        "GC=F", "SI=F", "PL=F", "PA=F",
     ]
     index = pd.date_range("2026-07-01", periods=90, freq="B", tz="UTC")
     columns = pd.MultiIndex.from_product([symbols, ["Close"]])
@@ -27,6 +28,10 @@ def _market_data():
     data[("^TNX", "Close")] = [49.0 + i * 0.001 for i in range(len(index))]
     data[("XLE", "Close")] = [100.0 + i * 0.35 for i in range(len(index))]
     data[("XLV", "Close")] = [100.0 + i * 0.25 for i in range(len(index))]
+    data[("GC=F", "Close")] = [3000.0 + i * 1.0 for i in range(len(index))]
+    data[("SI=F", "Close")] = [35.0 + i * 0.1 for i in range(len(index))]
+    data[("PL=F", "Close")] = [1000.0 + i * 0.5 for i in range(len(index))]
+    data[("PA=F", "Close")] = [1500.0 + i * 0.25 for i in range(len(index))]
     return data
 
 
@@ -37,12 +42,24 @@ def test_sector_etf_matrix_uses_readable_german_labels():
         "### 4. Assetklassenvergleich\nVergleich.\n"
         "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
     )
-    result, findings = append_live_market_snapshot(report, fetcher=lambda _symbols: _market_data())
+    data = _market_data()
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: data,
+        as_of_time=f"{data.index[-1].date()}T23:30:00+00:00",
+    )
     assert not findings
     for ticker, label in SECTOR_ETF_LABELS.items():
         assert f"{label} ({ticker})" in result
     assert "XLE (XLE)" not in result
     assert "XLV (XLV)" not in result
+    for ticker, label in (("GC=F", "Gold Future"), ("SI=F", "Silber Future"),
+                          ("PL=F", "Platin Future"), ("PA=F", "Palladium Future")):
+        row = next(line for line in result.splitlines() if f"{label} ({ticker})" in line)
+        assert "Quelle: Yahoo Finance" in row
+        assert f"Datenstichtag: {data.index[-1].date()}" in row
+        assert "Status: AVAILABLE" in row
+        expected_calendar = "COMEX" if ticker in {"GC=F", "SI=F"} else "NYMEX"
+        assert f"Börsenkalender: {expected_calendar}" in row
 
 
 def test_us10y_different_observation_dates_are_kept_as_inputs_without_publishing_a_pair():
@@ -56,8 +73,17 @@ def test_us10y_different_observation_dates_are_kept_as_inputs_without_publishing
         "### 4. Assetklassenvergleich\nVergleich.\n"
         "### 5. Technische Kandidaten\nKeine Kandidaten.\n"
     )
-    result, findings = append_live_market_snapshot(report, fetcher=lambda _symbols: _market_data(), as_of_time="2026-11-04T16:30:00+00:00")
+    data = _market_data()
+    requested_symbols = []
+    result, findings = append_live_market_snapshot(
+        report,
+        fetcher=lambda symbols: (requested_symbols.extend(symbols) or data),
+        as_of_time="2026-11-04T16:30:00+00:00",
+    )
     assert not findings
+    assert {"GC=F", "SI=F", "PL=F", "PA=F"}.issubset(set(requested_symbols))
+    assert "Gold Future (GC=F) bei" in result
+    assert "Silber Future (SI=F) bei" in result
     live_line = next(
         line for line in result.splitlines()
         if line.startswith("- US-10J-Rendite (^TNX):")
@@ -71,6 +97,20 @@ def test_us10y_different_observation_dates_are_kept_as_inputs_without_publishing
     assert "ZEITLICH UNTERSCHIEDLICHE BEOBACHTUNGEN" not in result
     assert "QUELLENKONFLIKT: OFFEN" not in result
 
+
+
+def test_precious_metal_futures_are_not_forward_filled_from_previous_session():
+    report = "### 1. Trading-Radar\nIndizes/Marktbreite: neutral.\n### 2. Thesen-Update\n"
+    data = _market_data()
+    result, findings = append_live_market_snapshot(
+        report, fetcher=lambda _symbols: data,
+        as_of_time="2026-11-05T00:00:00+00:00",
+    )
+    assert findings == []
+    assert "Gold Future (GC=F): NICHT VERFÜGBAR" in result
+    assert "Silber Future (SI=F): NICHT VERFÜGBAR" in result
+    assert "Platin Future (PL=F): NICHT VERFÜGBAR" in result
+    assert "Palladium Future (PA=F): NICHT VERFÜGBAR" in result
 
 
 def test_report_gate_rejects_separate_temporal_macro_live_pair():
@@ -344,3 +384,18 @@ def test_rotation_linking_reads_spy_relative_rs_suffixes():
     assert "Technologie-ETF (XLK): -9.58%" in result
     assert "US-Sektor-ETF-Referenz: Technologie-ETF (XLK)" in result
     assert "3M-Relative-Stärke: -9.58%" in result
+
+
+def test_precious_metal_snapshot_rejects_non_positive_or_non_finite_quotes():
+    data = _market_data()
+    data[("GC=F", "Close")] = 0.0
+    data[("SI=F", "Close")] = float("inf")
+    result, findings = append_live_market_snapshot(
+        "### 1. Trading-Radar\nIndizes/Marktbreite: neutral.\n### 2. Thesen-Update\n",
+        fetcher=lambda _symbols: data,
+        as_of_time=f"{data.index[-1].date()}T23:30:00+00:00",
+    )
+    assert findings == []
+    assert "Gold Future (GC=F): NICHT VERFÜGBAR" in result
+    assert "Status: INVALID_PRICE" in result
+    assert "Silber Future (SI=F): NICHT VERFÜGBAR" in result
