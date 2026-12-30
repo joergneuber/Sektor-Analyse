@@ -39,6 +39,49 @@ def test_database_upsert_and_load(tmp_path):
     assert float(out.iloc[-1]["Close"]) == 102.0
 
 
+def test_load_recent_history_reads_only_gate_window_without_running_quality_gate(tmp_path, monkeypatch):
+    import historical_ohlcv as ho
+    import ohlcv_quality_gate as quality_gate
+
+    db = tmp_path / "recent-history.sqlite"
+    ho.init_db(db)
+    idx = pd.bdate_range("2022-01-03", periods=1200)
+    frame = pd.DataFrame(
+        {
+            "Open": range(100, 100 + len(idx)),
+            "High": range(102, 102 + len(idx)),
+            "Low": range(99, 99 + len(idx)),
+            "Close": range(101, 101 + len(idx)),
+            "Adj Close": range(101, 101 + len(idx)),
+            "Volume": [1000] * len(idx),
+        },
+        index=idx,
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            assert ho._upsert_frames(conn, {"AAPL": frame}, source="fixture") == len(frame)
+
+    def forbidden_quality_gate(*args, **kwargs):
+        raise AssertionError("load_recent_history darf das Quality-Gate nicht vorwegnehmen")
+
+    monkeypatch.setattr(quality_gate, "apply_ohlcv_quality_gate", forbidden_quality_gate)
+    recent = ho.load_recent_history("AAPL", db, window_sessions=30)
+
+    assert not recent.empty
+    assert len(recent) < 100
+    assert recent.index.max() == idx[-1]
+    assert recent.index.min() >= idx[-1] - pd.Timedelta(days=90)
+    assert recent.attrs["history_load_mode"] == "RECENT_RAW_FOR_CENTRAL_QUALITY_GATE"
+    assert recent.attrs["history_lookback_calendar_days"] == 90
+    assert set(recent.attrs["history_sources"].values()) == {"fixture"}
+
+    # The 252-session scanner path retains more than the 730 calendar days
+    # required by the existing two-year metals consumer.
+    two_year_window = ho.load_recent_history("AAPL", db, window_sessions=252)
+    assert two_year_window.index.min() <= idx[-1] - pd.Timedelta(days=730)
+    assert two_year_window.attrs["history_lookback_calendar_days"] == 756
+
+
 def test_yfinance_multilevel_extraction():
     import historical_ohlcv as ho
     idx = pd.date_range("2026-09-17", periods=2, freq="B")

@@ -203,7 +203,7 @@ def test_lsug_get_yf_history_enforces_three_latest_expected_sessions(monkeypatch
         },
         index=pd.to_datetime(["2026-12-03", "2026-12-04"]),
     )
-    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: frame.copy())
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker, **kwargs: frame.copy())
     original_gate = mc._quality_checked_frame
 
     def fixed_as_of(ticker, raw, **kwargs):
@@ -262,7 +262,7 @@ def test_yahoo_max_history_is_not_compared_with_recent5d_cache(tmp_path, monkeyp
     )
     mc.get_or_fetch_dataframe("yf:SI=F", lambda: max_frame)
     mc.get_or_fetch_dataframe("yf:SI=F:recent5d", lambda: conflicting_recent)
-    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker: pd.DataFrame())
+    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker, **kwargs: pd.DataFrame())
 
     class FakeTicker:
         def __init__(self, _ticker):
@@ -293,7 +293,7 @@ def test_legacy_max_5d_conflict_marker_is_cleared_by_single_source_contract(tmp_
         {"date": "2026-12-07", "max_close": 2.5, "recent5d_close": 2.4}
     ]
     mc._save_cache(cache)
-    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker: pd.DataFrame())
+    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker, **kwargs: pd.DataFrame())
     monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
     monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace())
     raw = mc._get_yf_history_raw("SI=F")
@@ -307,7 +307,7 @@ def test_exsa_direct_fallback_cannot_bypass_yahoo_source_conflict(monkeypatch):
     conflict = [{"date": "2026-12-07", "max_close": 45.89, "recent5d_close": 44.634}]
     raw = pd.DataFrame()
     raw.attrs["market_data_conflicts"] = conflict
-    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: raw)
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker, **kwargs: raw)
     fallback_calls = []
     monkeypatch.setattr(
         mc, "get_yf_history_from_yahoo",
@@ -408,7 +408,7 @@ def test_sp500_legacy_max_5d_conflict_remains_fail_closed_in_market_snapshot(tmp
     conflict = [{"date": "2026-12-07", "max_close": 2.5, "recent5d_close": 2.4}]
     cache["entries"]["yf:^GSPC"]["market_data_conflicts"] = conflict
     mc._save_cache(cache)
-    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker: pd.DataFrame())
+    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker, **kwargs: pd.DataFrame())
     monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
     result = mc.get_yf_market_histories(["^GSPC"])
     assert "^GSPC" in result
@@ -457,7 +457,7 @@ def test_get_yf_history_forwards_explicit_strict_structure_policy(monkeypatch):
         index=pd.to_datetime(["2026-12-04"]),
     )
 
-    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: frame.copy())
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker, **kwargs: frame.copy())
 
     def fake_quality(ticker, raw, **kwargs):
         captured["ticker"] = ticker
@@ -472,6 +472,60 @@ def test_get_yf_history_forwards_explicit_strict_structure_policy(monkeypatch):
     assert captured["window_sessions"] == 252
 
 
+def test_get_yf_history_uses_windowed_persistent_history_and_one_quality_gate(tmp_path, monkeypatch):
+    import market_cache as mc
+    import historical_ohlcv as ho
+    mc = importlib.reload(mc)
+
+    db = tmp_path / "historical.sqlite"
+    ho.init_db(db)
+    index = pd.bdate_range("2025-01-02", periods=500)
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0] * len(index), "High": [102.0] * len(index),
+            "Low": [99.0] * len(index), "Close": [101.0] * len(index),
+            "Adj Close": [101.0] * len(index), "Volume": [1000.0] * len(index),
+        },
+        index=index,
+    )
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            ho._upsert_frames(conn, {"AAPL": frame}, source="fixture")
+
+    monkeypatch.setenv("NMM_USE_HISTORICAL_OHLCV", "1")
+    monkeypatch.setenv("NMM_HISTORICAL_OHLCV_DB", str(db))
+    monkeypatch.setitem(
+        sys.modules, "yfinance",
+        types.SimpleNamespace(Ticker=lambda _ticker: types.SimpleNamespace(
+            history=lambda **kwargs: (_ for _ in ()).throw(AssertionError("Yahoo darf bei persistentem Treffer nicht aufgerufen werden"))
+        )),
+    )
+    captured = {"quality_calls": 0}
+
+    def fake_quality(ticker, raw, **kwargs):
+        captured["quality_calls"] += 1
+        captured["ticker"] = ticker
+        captured["rows"] = len(raw)
+        captured["raw_attrs"] = dict(raw.attrs)
+        captured.update(kwargs)
+        raw.attrs["ohlcv_quality"] = {"quality_status": "PASS", "reason_codes": []}
+        return raw
+
+    monkeypatch.setattr(mc, "_quality_checked_frame", fake_quality)
+    result = mc.get_yf_history("AAPL", require_structure=True, window_sessions=60)
+
+    assert not result.empty
+    assert captured["quality_calls"] == 1
+    assert captured["ticker"] == "AAPL"
+    assert captured["require_structure"] is True
+    assert captured["window_sessions"] == 60
+    assert 60 <= captured["rows"] < 150
+    assert captured["raw_attrs"]["history_load_mode"] == "RECENT_RAW_FOR_CENTRAL_QUALITY_GATE"
+    assert captured["raw_attrs"]["history_lookback_calendar_days"] == 180
+
+
 def test_exsa_direct_fallback_preserves_strict_structure_policy(monkeypatch):
     import market_cache as mc
     mc = importlib.reload(mc)
@@ -479,7 +533,7 @@ def test_exsa_direct_fallback_preserves_strict_structure_policy(monkeypatch):
     primary.attrs["ohlcv_quality"] = {
         "quality_status": "INCOMPLETE", "reason_codes": ["LATEST_SESSION_MISSING"],
     }
-    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker: primary.copy())
+    monkeypatch.setattr(mc, "_get_yf_history_raw", lambda ticker, **kwargs: primary.copy())
     calls = {}
     accepted = pd.DataFrame(
         {"Open": [10.0], "High": [11.0], "Low": [9.0], "Close": [10.5], "Volume": [100]},

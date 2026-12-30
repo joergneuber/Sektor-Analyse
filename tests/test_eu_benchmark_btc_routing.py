@@ -73,7 +73,7 @@ def test_exsa_uses_direct_yahoo_fallback_only_after_primary_quality_rejection():
     }
     fallback = _quality_frame(123.45)
 
-    def raw_fetch(ticker):
+    def raw_fetch(ticker, **kwargs):
         calls.append(("raw", ticker))
         return pd.DataFrame({"Close": [100.0]})
 
@@ -118,7 +118,7 @@ def test_exsa_uses_direct_yahoo_fallback_when_primary_fetch_raises():
     calls = []
     fallback = _quality_frame(124.56, status="PASS_WITH_EXCLUSIONS")
 
-    def raw_fetch(ticker):
+    def raw_fetch(ticker, **kwargs):
         calls.append(("raw", ticker))
         raise TimeoutError("primary Yahoo request timed out")
 
@@ -158,7 +158,7 @@ def test_exsa_primary_exception_and_failed_direct_fallback_remain_fail_closed():
         "reason_codes": ["YAHOO_PROVIDER_ERROR:TimeoutError"],
     }
 
-    def raw_fetch(ticker):
+    def raw_fetch(ticker, **kwargs):
         raise TimeoutError("primary timeout")
 
     namespace = {
@@ -175,7 +175,7 @@ def test_exsa_primary_exception_and_failed_direct_fallback_remain_fail_closed():
     assert result.attrs["ohlcv_quality"]["quality_status"] == "INCOMPLETE"
 
 def test_non_benchmark_primary_fetch_exception_keeps_legacy_propagation():
-    def raw_fetch(ticker):
+    def raw_fetch(ticker, **kwargs):
         raise TimeoutError("primary request timed out")
 
     namespace = {
@@ -203,7 +203,7 @@ def test_exsa_accepts_pass_with_exclusions_from_quality_gate():
     fallback = _quality_frame(123.45, status="PASS_WITH_EXCLUSIONS")
     namespace = {
         "pd": pd,
-        "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
+        "_get_yf_history_raw": lambda ticker, **kwargs: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
             _quality_check_returning(primary)
         ),
@@ -229,7 +229,7 @@ def test_exsa_does_not_retry_when_primary_quality_gate_passes():
 
     namespace = {
         "pd": pd,
-        "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [120.0]}),
+        "_get_yf_history_raw": lambda ticker, **kwargs: pd.DataFrame({"Close": [120.0]}),
         "_quality_checked_frame": quality_check,
         "get_yf_history_from_yahoo": _unexpected_direct_fetch,
         "print": lambda *args, **kwargs: None,
@@ -253,7 +253,7 @@ def test_exsa_remains_fail_closed_when_direct_yahoo_also_fails_quality_gate():
     }
     namespace = {
         "pd": pd,
-        "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
+        "_get_yf_history_raw": lambda ticker, **kwargs: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
             _quality_check_returning(primary)
         ),
@@ -273,7 +273,7 @@ def test_exsa_rejects_nonempty_direct_fallback_without_pass_quality_status():
     fallback = _quality_frame(123.45, status="INCOMPLETE")
     namespace = {
         "pd": pd,
-        "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
+        "_get_yf_history_raw": lambda ticker, **kwargs: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": (
             _quality_check_returning(primary)
         ),
@@ -300,7 +300,7 @@ def test_non_benchmark_ticker_does_not_receive_new_direct_retry():
 
     namespace = {
         "pd": pd,
-        "_get_yf_history_raw": lambda ticker: pd.DataFrame({"Close": [100.0]}),
+        "_get_yf_history_raw": lambda ticker, **kwargs: pd.DataFrame({"Close": [100.0]}),
         "_quality_checked_frame": _quality_check_returning(primary),
         "get_yf_history_from_yahoo": direct_fetch,
         "print": lambda *args, **kwargs: None,

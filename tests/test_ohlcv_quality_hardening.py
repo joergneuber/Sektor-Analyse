@@ -136,6 +136,20 @@ def test_exchange_cutoff_excludes_open_session_until_actual_close():
     assert after_close == "2026-11-06"
 
 
+def test_exchange_cutoff_uses_actual_early_close_instead_of_regular_close():
+    # 2026-11-27 is the XNYS post-Thanksgiving early-close session (13:00 ET).
+    # Before that close, 25 Nov is still the last completed session; at the
+    # actual early close, the 27 Nov daily bar becomes eligible.
+    before_early_close = gate._last_completed_session_date(
+        "AAPL", as_of="2026-11-27T17:59:00Z"
+    )
+    at_early_close = gate._last_completed_session_date(
+        "AAPL", as_of="2026-11-27T18:00:00Z"
+    )
+    assert before_early_close == "2026-11-25"
+    assert at_early_close == "2026-11-27"
+
+
 def test_negative_wti_price_requires_instrument_date_and_registry_approval(tmp_path):
     import csv
 
