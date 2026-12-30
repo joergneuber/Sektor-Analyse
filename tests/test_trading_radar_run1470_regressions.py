@@ -141,6 +141,7 @@ Stärkste Belege:
 
 def test_market_first_package_is_captured_before_gemini_and_reused_without_second_pull(tmp_path, monkeypatch):
     import json
+    import pytest
     import pandas as pd
     import Trading_Radar_Alleinauswertung as production
     from trading_radar_data_registry import TradingRadarDataRegistry
@@ -219,6 +220,12 @@ def test_market_first_package_is_captured_before_gemini_and_reused_without_secon
     frozen = production._TRADING_RADAR_FROZEN_MARKET_FETCHER
     second = frozen(symbols)
     assert not second.empty
+    # A subset of the captured universe reuses the same immutable provider
+    # result; a symbol outside the captured universe must still fail closed.
+    subset = frozen(symbols[:5])
+    assert not subset.empty
+    with pytest.raises(RuntimeError, match="nicht eingefrorene Symbole"):
+        frozen([*symbols, "UNREQUESTED-TEST-SYMBOL"])
     assert len(fetch_calls) == 1
     registry = TradingRadarDataRegistry(tmp_path / "registry.sqlite")
     assert registry.get("trading_radar:canonical_market_snapshot") is not None
