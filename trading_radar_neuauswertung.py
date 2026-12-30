@@ -70,6 +70,12 @@ A. GESAMTMARKT UND MARKTREGIME: zuerst Indizes, Marktbreite, Volatilitaet,
    zusammenfuehren. Formuliere ein gemeinsames Regime und benenne widerspruechliche Signale.
 B. RELATIVE STAERKE UND KAPITALROTATION: Maerkte, Regionen, Sektoren und Assetklassen
    vergleichbar bewerten; Gewinner, Verlierer, Divergenzen und moegliche Trendwechsel nennen.
+   AKTUELLE EDELMETALL-KURSE: In Abschnitt 2 und Abschnitt 4 dürfen aktuelle
+   Gold-/Silber-Futureskurse (GC=F/SI=F) ausschließlich aus dem kanonischen
+   TRADING_RADAR_LIVE_MARKET_SNAPSHOT übernommen werden. Werte aus Edelmetalle-
+   Briefing, Markt-Briefing, Vorbericht, Gemini-Kontext oder separaten Yahoo-Pulls
+   dürfen dort niemals als aktuelle Notierung erscheinen. Historische Preise nur
+   bei ausdrücklicher Kennzeichnung als historisch und mit eigenem Datenstichtag.
    EVIDENZPOLARITAET: Jede Beobachtung muss anhand ihrer Richtung gegen die konkrete
    These eingeordnet werden. Positive 3M-Relative-Stärke eines ausdrücklich als
    unterstützend genannten Sektors (z. B. XLE bei einer These zu robuster Energie,

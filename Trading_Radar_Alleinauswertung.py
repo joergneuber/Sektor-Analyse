@@ -338,6 +338,7 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
     # per contract, tied to the COMEX session. This prevents a report from
     # falling back to an independently fetched Edelmetalle-Briefing quote.
     snapshot_dates: dict[str, str] = {}
+    snapshot_quotes: dict[str, float] = {}
     snapshot_blocks = list(re.finditer(
         r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->"
         r"(.*?)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
@@ -384,6 +385,8 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
                 try:
                     snapshot_date = datetime.date.fromisoformat(rows[0].group(2)).isoformat()
                     snapshot_dates[ticker] = snapshot_date
+                    if value is not None and value > 0:
+                        snapshot_quotes[ticker] = value
                 except ValueError:
                     value = None
                 if value is None or value <= 0:
@@ -391,43 +394,56 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
                         f"Kanonischer Edelmetall-Snapshot für {ticker} enthält keinen gültigen positiven Kurs."
                     )
 
-    # A different, individually sourced date is not automatically a current
-    # quote. In sections 2 and 4 it must be explicitly identified as historical;
-    # otherwise it could silently reintroduce a stale value as a current fact.
-    if snapshot_dates:
+    # Public report numbering is 2=Relative Strength and 4=Technical Trading.
+    # The internal section map intentionally uses logical keys 4 and 5 for these
+    # chapters; do not confuse them with legacy eight-section chapter numbers.
+    public_number_by_key = {4: 2, 5: 4}
+    if snapshot_quotes:
         historical_marker = re.compile(
             r"(?i)\b(?:historisch(?:e[rmns]?)?|historical|vorbericht|"
             r"vorherige(?:r|n|s)?\s+(?:fassung|bericht|stand|stichtag)|"
             r"frühere(?:r|n|s)?\s+(?:notierung|stand)|"
             r"fruehere(?:r|n|s)?\s+(?:notierung|stand))\b"
         )
-        for section_number in (2, 4):
-            body = sections.get(section_number, "")
+        for section_key in (4, 5):
+            body = sections.get(section_key, "")
             for ticker, label_pattern in _METAL_FUTURES.items():
-                if ticker not in snapshot_dates:
+                if ticker not in snapshot_quotes:
                     continue
                 quote_pattern = re.compile(
                     rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
-                    rf"[^\r\n]{{0,100}}?\bbei\s+[0-9]+(?:[.,][0-9]+)?"
+                    rf"[^\r\n]{{0,100}}?\bbei\s+([0-9]+(?:[.,][0-9]+)?)"
                 )
                 for line in body.splitlines():
-                    if not quote_pattern.search(line):
+                    match = quote_pattern.search(line)
+                    if not match or historical_marker.search(line):
+                        continue
+                    value = _trading_radar_parse_report_number(match.group(1))
+                    if value is None:
                         continue
                     date_match = re.search(
                         r"(?i)\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*"
-                        r"(20\d{2}-\d{2}-\d{2})\b",
-                        line,
+                        r"(20\d{2}-\d{2}-\d{2})\b", line,
                     )
-                    if not date_match:
-                        continue
-                    try:
-                        observation_date = datetime.date.fromisoformat(date_match.group(1)).isoformat()
-                    except ValueError:
-                        continue
-                    if observation_date != snapshot_dates[ticker] and not historical_marker.search(line):
+                    observed_date = date_match.group(1) if date_match else "nicht ausgewiesen"
+                    source_match = re.search(
+                        rf"(?i)\bQuelle\s*:\s*Yahoo Finance\s*"
+                        rf"(?:\(\s*{re.escape(ticker)}\s*\))?", line,
+                    )
+                    if abs(value - snapshot_quotes[ticker]) > 0.000001:
                         errors.append(
-                            f"Berichtskonsistenz: abweichende {ticker}-Notierung aus Abschnitt "
-                            f"{section_number} ({observation_date}) ist nicht ausdrücklich als historisch gekennzeichnet."
+                            f"Berichtskonsistenz: aktuelle {ticker}-Notierung in öffentlichem "
+                            f"Abschnitt {public_number_by_key[section_key]} ({value:g}; "
+                            f"Datenstand {observed_date}) weicht vom kanonischen Live-Snapshot "
+                            f"ab ({snapshot_quotes[ticker]:g}; Datenstichtag "
+                            f"{snapshot_dates[ticker]})."
+                        )
+                    elif not source_match or not date_match or observed_date != snapshot_dates[ticker]:
+                        errors.append(
+                            f"Berichtskonsistenz: aktuelle {ticker}-Notierung in öffentlichem "
+                            f"Abschnitt {public_number_by_key[section_key]} ist nicht vollständig "
+                            f"an den kanonischen Snapshot gebunden (erforderlich: Yahoo Finance "
+                            f"und Datenstichtag {snapshot_dates[ticker]})."
                         )
 
     for ticker, label_pattern in _METAL_FUTURES.items():
@@ -436,8 +452,14 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
             rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
             rf"[^\r\n]{{0,100}}?\bbei\s+([0-9]+(?:[.,][0-9]+)?)"
         )
-        for section_number in (1, 2, 4):
+        for section_number in (1, 4, 5):
             body = sections.get(section_number, "")
+            if section_number == 1:
+                body = re.sub(
+                    r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->.*?"
+                    r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+                    "", body,
+                )
             for line in body.splitlines():
                 # A price may be followed by semicolon-separated provenance
                 # fields. Attach only immediately adjacent metadata-only clauses.
@@ -534,7 +556,7 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         if not missing_provenance and not same_date_conflicts:
             continue
         details = ", ".join(
-            f"Abschnitt {section}: {value:g}"
+            f"Abschnitt {public_number_by_key.get(section, section)}: {value:g}"
             for section, value, _date, _provenanced in observations
         )
         reason = (
@@ -1371,8 +1393,14 @@ def _trading_radar_position_exception_note(report_text: str, manifest: dict) -> 
 
 
 
-def _ohlcv_pre_scan_findings(environ=None):
-    """Return mandatory pre-scanner OHLCV failures from GitHub step outcomes."""
+def _ohlcv_pre_scan_findings(environ=None, *, validated_position_exceptions=False):
+    """Return pre-scan failures, superseding only a proven position-history exception.
+
+    The pre-scan position-history check may fail for an isolated bad position.
+    That failure is superseded only after the later final-sync exception manifest
+    has passed its hash, universe, classification, and active-candidate checks.
+    All global update/coverage/universe checks remain hard blockers.
+    """
     environ = os.environ if environ is None else environ
     checks = {
         "OHLCV-Pre-Scan-Datenbankupdate": environ.get("OHLCV_PRE_SCAN_UPDATE", "").strip().casefold(),
@@ -1381,6 +1409,8 @@ def _ohlcv_pre_scan_findings(environ=None):
         "OHLCV-Pre-Scan-Positionshistorien": environ.get("OHLCV_PRE_SCAN_POSITION_VERIFY", "").strip().casefold(),
         "Technische Positionsanalyse nach finaler OHLCV-Synchronisierung": environ.get("OHLCV_FINAL_POSITION_ANALYSIS", "").strip().casefold(),
     }
+    if validated_position_exceptions:
+        checks.pop("OHLCV-Pre-Scan-Positionshistorien", None)
     return [f"{name} nicht erfolgreich: {outcome}" for name, outcome in checks.items()
             if outcome and outcome != "success"]
 
@@ -1595,6 +1625,7 @@ _GEMINI_EINGABEDATEIEN_AUSWERTUNG = None
 # intentionally missing/invalid predecessor from a snapshot not yet loaded.
 _TRADING_RADAR_VORBERICHT_SNAPSHOT = None
 _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = False
+_TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256 = None
 # One immutable Market-First package per production run. The same memoized
 # fetcher and cutoff are reused by every Gemini retry and final report render.
 _TRADING_RADAR_FROZEN_MARKET_FETCHER = None
@@ -3109,17 +3140,35 @@ _TRADING_RADAR_VORBERICHT_KEY = "Letzter_Trading_Radar(...).txt"
 
 
 def _trading_radar_vorbericht_snapshot_setzen(text):
-    """Freeze the exact predecessor text used by this report generation run."""
+    """Freeze one exact predecessor payload for every comparison stage in a run."""
     global _TRADING_RADAR_VORBERICHT_SNAPSHOT
     global _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED
+    global _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256
+    raw = str(text).encode("utf-8") if text is not None else b"\x00NO_PREDECESSOR\x00"
+    digest = hashlib.sha256(raw).hexdigest()
+    if _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED:
+        if digest != _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256:
+            raise RuntimeError(
+                "Vorbericht-Evidence darf innerhalb eines Laufs nicht ausgetauscht werden."
+            )
+        return _TRADING_RADAR_VORBERICHT_SNAPSHOT
     _TRADING_RADAR_VORBERICHT_SNAPSHOT = text
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256 = digest
     _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = True
     return text
 
 
 def _trading_radar_vorbericht_snapshot_abrufen(eingabedateien=None):
-    """Return the immutable run snapshot; read from disk only before capture."""
+    """Return the hash-verified immutable run snapshot; never reload mid-run."""
     if _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED:
+        raw = (
+            str(_TRADING_RADAR_VORBERICHT_SNAPSHOT).encode("utf-8")
+            if _TRADING_RADAR_VORBERICHT_SNAPSHOT is not None
+            else b"\x00NO_PREDECESSOR\x00"
+        )
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256:
+            raise RuntimeError("Vorbericht-Evidence-Snapshot ist nach Capture verändert worden.")
         return _TRADING_RADAR_VORBERICHT_SNAPSHOT
     path = (eingabedateien or {}).get(_TRADING_RADAR_VORBERICHT_KEY)
     if path and os.path.isfile(path):
@@ -11163,8 +11212,10 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
 def gemini_auswertung_starten():
     global _GEMINI_TRADING_RADAR_TEXT, _GEMINI_TRADING_RADAR_STATUS, _GEMINI_TRADING_RADAR_ONLY_MODE
     global _TRADING_RADAR_VORBERICHT_SNAPSHOT, _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED
+    global _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256
     _TRADING_RADAR_VORBERICHT_SNAPSHOT = None
     _TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = False
+    _TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256 = None
     _GEMINI_TRADING_RADAR_TEXT = None
     _GEMINI_TRADING_RADAR_STATUS = "NICHT_ERZEUGT"
     _GEMINI_TRADING_RADAR_ONLY_MODE = True
@@ -32108,12 +32159,13 @@ if __name__ == "__main__":
             ).strip().casefold(),
         }
         queue_import_status = os.environ.get("OHLCV_QUEUE_IMPORT", "").strip().upper()
-        persistence_findings = _ohlcv_pre_scan_findings()
+        persistence_findings = []
         queue_findings = []
         persistence_gate_status = "PASS"
         queue_gate_status = "NOT_RUN"
         market_first_gate_status = "PASS"
         final_sync_status = persistence_checks["Finale OHLCV-Synchronisierung"]
+        validated_position_exceptions = False
         if final_sync_status == "complete_with_position_exceptions":
             exception_manifest, exception_findings = _trading_radar_validate_position_exception_manifest(
                 "ohlcv_open_position_exceptions.json", report_text=report_text
@@ -32124,6 +32176,7 @@ if __name__ == "__main__":
                     for item in exception_findings
                 )
             elif exception_manifest:
+                validated_position_exceptions = bool(exception_manifest.get("exceptions"))
                 report_text = _trading_radar_position_exception_note(report_text, exception_manifest)
                 with open(ausgabe_pfad, "w", encoding="utf-8") as report_handle:
                     report_handle.write(report_text)
@@ -32150,6 +32203,11 @@ if __name__ == "__main__":
             persistence_findings.append(
                 "Finale OHLCV-Synchronisierung nicht vollständig: " + final_sync_status
             )
+        persistence_findings.extend(
+            _ohlcv_pre_scan_findings(
+                validated_position_exceptions=validated_position_exceptions
+            )
+        )
         for check_name in (
             "OHLCV-Release-Persistenz",
             "OHLCV-Cache-Persistenz",

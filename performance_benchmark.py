@@ -42,6 +42,9 @@ GOOGLE_SHEETS_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
 OPEN_TAB = "Offene Positionen+Check"
 CLOSED_TAB = "Geschlossene Positionen"
 OUTPUT_FILE = Path("Benchmark_Live.txt")
+# Filled once per calculation by the process-wide shared Yahoo max-history cache.
+# A missing key falls back to the existing independently quality-gated fetch.
+_BENCHMARK_SHARED_HISTORY_PREFETCH: dict[str, pd.DataFrame] = {}
 
 OPEN_REQUIRED_COLUMNS = {
     "Ticker", "Name", "Status", "Einstiegsdatum", "Einstieg",
@@ -98,8 +101,9 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     """Lädt Schlusskurse robust für einen Zeitraum.
 
     Ein vorhandener, quality-gated SQLite-Verlauf ist die primäre Datenbasis.
-    Nur wenn kein verwendbarer Cache existiert, wird Yahoo direkt abgefragt.
-    Beide Pfade bleiben am unveränderten OHLCV-Quality-Gate gebunden.
+    Danach wird der einmalige Shared-Market-Cache-Batch genutzt; nur für dort
+    fehlende Ticker bleibt der direkte Yahoo-Einzelabruf als Fallback. Alle
+    Pfade bleiben am unveränderten OHLCV-Quality-Gate gebunden.
     """
     db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
     if db_path.is_file():
@@ -130,15 +134,33 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
             )
 
     end_exclusive = end + dt.timedelta(days=3)
-    data = yf.download(
-        ticker,
-        start=start.isoformat(),
-        end=end_exclusive.isoformat(),
-        progress=False,
-        auto_adjust=False,
-        actions=False,
-        threads=False,
-    )
+    shared_history = _BENCHMARK_SHARED_HISTORY_PREFETCH.get(ticker)
+    if shared_history is not None:
+        data = shared_history.copy()
+        history_source = "Yahoo Finance shared market_cache"
+        if data.empty:
+            quality = getattr(data, "attrs", {}).get("ohlcv_quality", {})
+            reasons = quality.get("reason_codes", []) if isinstance(quality, dict) else []
+            reason = str(reasons[0]) if reasons else "SHARED_MARKET_CACHE_UNAVAILABLE"
+            blocked = _unavailable_close_series(ticker, reason)
+            if isinstance(quality, dict):
+                blocked.attrs["ohlcv_quality"] = quality
+            blocked.attrs["benchmark_history_source"] = history_source
+            return blocked
+    else:
+        # Only tickers absent from the shared batch reach this single-ticker
+        # fallback. It remains quality-gated below and is explicitly logged.
+        print(f"BENCHMARK-SHARED-CACHE-MISS={ticker} | direct Yahoo fallback")
+        data = yf.download(
+            ticker,
+            start=start.isoformat(),
+            end=end_exclusive.isoformat(),
+            progress=False,
+            auto_adjust=False,
+            actions=False,
+            threads=False,
+        )
+        history_source = "Yahoo Finance (yfinance direct fallback)"
     if data is None or data.empty:
         return _unavailable_close_series(ticker, "MARKET_DATA_EMPTY")
 
@@ -183,7 +205,7 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
             "reason_codes": ["HISTORICAL_BENCHMARK_CALENDAR_UNAVAILABLE"],
             "rule_version": "1.4",
         }
-        blocked.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
+        blocked.attrs["benchmark_history_source"] = history_source
         return blocked
     window_sessions = min(252, len(expected))
     gated, quality = apply_ohlcv_quality_gate(
@@ -194,13 +216,13 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     if quality.quality_status == "INCOMPLETE" or "Close" not in gated.columns:
         blocked = pd.Series(dtype=float)
         blocked.attrs["ohlcv_quality"] = quality.to_dict()
-        blocked.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
+        blocked.attrs["benchmark_history_source"] = history_source
         return blocked
 
     series = pd.to_numeric(gated["Close"], errors="coerce")
     series.index = pd.to_datetime(series.index).tz_localize(None)
     series.attrs["ohlcv_quality"] = quality.to_dict()
-    series.attrs["benchmark_history_source"] = "Yahoo Finance (yfinance)"
+    series.attrs["benchmark_history_source"] = history_source
     return series
 
 
@@ -499,10 +521,32 @@ def calculate_benchmark():
 
     eligible_tickers = sorted({x["ticker"] for x in expected if not x["reasons"] and x["ticker"]})
     histories = {}
+    requested_history_tickers = sorted(set(eligible_tickers) | {BENCHMARK_TICKER})
+    global _BENCHMARK_SHARED_HISTORY_PREFETCH
+    _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
+    try:
+        from market_cache import get_yf_histories
+        shared_prefetch = get_yf_histories(requested_history_tickers)
+        if isinstance(shared_prefetch, dict):
+            _BENCHMARK_SHARED_HISTORY_PREFETCH = shared_prefetch
+        print(
+            "BENCHMARK-SHARED-CACHE-BATCH | "
+            f"requested={len(requested_history_tickers)} | "
+            f"available={len(_BENCHMARK_SHARED_HISTORY_PREFETCH)} | "
+            f"missing={len(set(requested_history_tickers) - set(_BENCHMARK_SHARED_HISTORY_PREFETCH))}"
+        )
+    except Exception as cache_exc:
+        # A failed shared-cache prefetch must not turn a missing value into a
+        # synthetic one. Existing per-ticker Yahoo fallback remains available.
+        print(
+            "BENCHMARK-SHARED-CACHE-BATCH=UNAVAILABLE | "
+            f"{type(cache_exc).__name__}: {cache_exc}"
+        )
+        _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
     # EUNL.DE wird immer geladen, damit der tatsächlich letzte verfügbare
     # Benchmark-Schlusskurs auch dann ausgewiesen werden kann, wenn keine
     # Systemposition für den Tradevergleich qualifiziert ist.
-    for ticker in sorted(set(eligible_tickers) | {BENCHMARK_TICKER}):
+    for ticker in requested_history_tickers:
         try:
             histories[ticker] = _download_close(
                 ticker, STICHTAG - dt.timedelta(days=5), valuation_date
