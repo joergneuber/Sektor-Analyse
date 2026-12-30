@@ -10832,9 +10832,11 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
             except Exception as exc:
                 frozen["error"] = f"{type(exc).__name__}: {exc}"
                 raise
-        elif key != frozen["key"]:
+        elif not set(key).issubset(set(frozen["key"])):
+            unexpected = sorted(set(key).difference(frozen["key"]))
             raise RuntimeError(
-                "Market-First-Freeze: nach dem ersten Abruf wurde ein abweichendes Symboluniversum angefordert."
+                "Market-First-Freeze: nach dem einmaligen Abruf wurden nicht eingefrorene "
+                "Symbole angefordert: " + ", ".join(unexpected)
             )
         return frozen["frame"].copy(deep=True) if hasattr(frozen["frame"], "copy") else frozen["frame"]
 
