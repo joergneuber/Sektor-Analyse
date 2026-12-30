@@ -2169,6 +2169,52 @@ def audit_snapshot(
         }
 
 
+def load_recent_history(
+    ticker: str, db_path: Path = DEFAULT_DB, *, window_sessions: int = 252,
+) -> pd.DataFrame:
+    """Lädt den für das aktuelle Quality-Gate benötigten OHLCV-Ausschnitt roh.
+
+    Der Ausschnitt umfasst dieselbe kalenderbasierte Obergrenze wie das
+    zentrale Gate (maximal ``window_sessions * 3`` Kalendertage vor dem
+    letzten gespeicherten Bar). Anders als ``load_history`` wird hier weder
+    die vollständige Historie gelesen noch ein vorgelagertes Quality-Gate
+    ausgeführt. ``market_cache.get_yf_history`` wendet anschließend genau
+    einmal das zentrale Gate mit der vom Aufrufer angeforderten Fenster- und
+    Struktur-Policy an. Die vollständige Research-/Backtest-Ladefunktion
+    ``load_history`` bleibt unverändert.
+    """
+    if not db_path.exists():
+        return pd.DataFrame()
+    symbol = str(ticker or "").strip().upper()
+    if not symbol:
+        return pd.DataFrame()
+    lookback_days = max(30, int(window_sessions) * 3)
+    query = """SELECT date, open AS Open, high AS High, low AS Low, close AS Close,
+                      adj_close AS "Adj Close", volume AS Volume, source
+               FROM bars
+               WHERE ticker=? AND date >= date(
+                   (SELECT MAX(date) FROM bars WHERE ticker=?), ?
+               )
+               ORDER BY date"""
+    with _connect(db_path) as conn:
+        df = pd.read_sql_query(
+            query, conn,
+            params=(symbol, symbol, f"-{lookback_days} days"),
+            parse_dates=["date"],
+        )
+    if df.empty:
+        return df
+    source_by_date = {
+        pd.Timestamp(row.date).strftime("%Y-%m-%d"): str(row.source or "")
+        for row in df[["date", "source"]].itertuples(index=False)
+    }
+    frame = df.drop(columns=["source"]).set_index("date")
+    frame.attrs["history_sources"] = source_by_date
+    frame.attrs["history_load_mode"] = "RECENT_RAW_FOR_CENTRAL_QUALITY_GATE"
+    frame.attrs["history_lookback_calendar_days"] = lookback_days
+    return frame
+
+
 def load_history(ticker: str, db_path: Path = DEFAULT_DB) -> pd.DataFrame:
     if not db_path.exists():
         return pd.DataFrame()

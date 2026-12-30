@@ -720,14 +720,16 @@ def _write_yf_dataframe_cache(
         print(f"WARNUNG-MARKET-CACHE: Schreiben von yf:{ticker} fehlgeschlagen: {exc}")
 
 
-def _load_persistent_historical(ticker: str) -> pd.DataFrame:
-    """Optional persistent OHLCV source; failures never break the legacy cache."""
+def _load_persistent_historical(
+    ticker: str, *, window_sessions: int = 252,
+) -> pd.DataFrame:
+    """Lädt nur den benötigten Rohdaten-Ausschnitt aus der persistenten OHLCV-DB."""
     if os.environ.get("NMM_USE_HISTORICAL_OHLCV", "0") != "1":
         return pd.DataFrame()
     try:
-        from historical_ohlcv import load_history
+        from historical_ohlcv import load_recent_history
         db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
-        return load_history(ticker, db_path)
+        return load_recent_history(ticker, db_path, window_sessions=window_sessions)
     except Exception as exc:
         print(f"WARNUNG-MARKET-CACHE: Persistente OHLCV-DB fuer {ticker} nicht lesbar ({type(exc).__name__}: {exc})")
         return pd.DataFrame()
@@ -793,14 +795,18 @@ def _clear_yf_cache_conflict(ticker: str) -> bool:
 
 
 def _get_yf_history_raw(
-    ticker: str, *, include_persistent_ohlcv: bool = True
+    ticker: str, *, include_persistent_ohlcv: bool = True,
+    window_sessions: int = 252,
 ) -> pd.DataFrame:
     """Return one canonical daily history without Yahoo max/5d reconciliation.
 
     The optional persistent OHLCV store remains the first local source for
-    scanner callers that explicitly allow it. Otherwise Yahoo ``period=max``
-    is fetched once and cached. A second Yahoo 5d endpoint is never compared,
-    merged, or used to overwrite the canonical observation.
+    scanner callers that explicitly allow it. It returns only the bounded
+    ``window_sessions * 3`` calendar-day slice needed by the central quality
+    gate; full research history remains available through ``load_history``.
+    Otherwise Yahoo ``period=max`` is fetched once and cached. A second Yahoo
+    5d endpoint is never compared, merged, or used to overwrite the canonical
+    observation.
     """
     symbol = str(ticker or "").strip().upper()
     if symbol == "^GSPC":
@@ -808,7 +814,7 @@ def _get_yf_history_raw(
         return _blocked_yf_source_conflict(symbol, _cached_yf_conflicts(symbol))
     import yfinance as yf
     persistent = (
-        _load_persistent_historical(symbol)
+        _load_persistent_historical(symbol, window_sessions=window_sessions)
         if include_persistent_ohlcv and symbol != "^GSPC" else pd.DataFrame()
     )
     if persistent is not None and not persistent.empty:
@@ -856,7 +862,7 @@ def get_yf_history(
     try:
         checked = _quality_checked_frame(
             ticker_key,
-            _get_yf_history_raw(ticker_key),
+            _get_yf_history_raw(ticker_key, window_sessions=window_sessions),
             require_structure=require_structure,
             window_sessions=window_sessions,
             instrument_type=instrument_type,
