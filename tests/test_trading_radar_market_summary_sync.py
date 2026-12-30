@@ -129,6 +129,26 @@ Widersprüche: US10Y Treasury 5.01% (Quelle: NICHT VERFÜGBAR) via FRED vs. 5.00
 """
 
 
+def test_legacy_snapshot_without_contract_v2_does_not_require_new_metal_rows():
+    # Historical snapshots predate the four-contract canonical metal panel.
+    # They remain valid historical evidence and are not upgraded by inference.
+    findings = _NS["_trading_radar_validate_precious_metal_futures_consistency"](_report())
+    assert findings == []
+
+
+def test_contract_v2_snapshot_requires_all_four_exchange_bound_metal_rows():
+    report = _report().replace(
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n",
+        "<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->\n"
+        "- Snapshot-Vertrag: 2; Edelmetall-Futures: GC=F, SI=F, PL=F, PA=F.\n",
+        1,
+    )
+    findings = _NS["_trading_radar_validate_precious_metal_futures_consistency"](report)
+    assert len([item for item in findings if "Kanonischer Edelmetall-Snapshot für" in item]) == 4
+    assert {ticker for ticker in ("GC=F", "SI=F", "PL=F", "PA=F")
+            if any(ticker in item for item in findings)} == {"GC=F", "SI=F", "PL=F", "PA=F"}
+
+
 def test_market_summary_is_synchronized_to_snapshot_and_matrix():
     original = _report()
     assert validate_market(original)

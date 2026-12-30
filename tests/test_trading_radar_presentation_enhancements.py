@@ -48,6 +48,7 @@ def test_sector_etf_matrix_uses_readable_german_labels():
         as_of_time=f"{data.index[-1].date()}T23:30:00+00:00",
     )
     assert not findings
+    assert "Snapshot-Vertrag: 2; Edelmetall-Futures: GC=F, SI=F, PL=F, PA=F." in result
     for ticker, label in SECTOR_ETF_LABELS.items():
         assert f"{label} ({ticker})" in result
     assert "XLE (XLE)" not in result
