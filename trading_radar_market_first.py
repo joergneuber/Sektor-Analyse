@@ -21,6 +21,16 @@ MISSING_TOKENS = {"", "-", "—", "n/a", "na", "nicht verfügbar", "nicht verfue
                   "unbekannt", "fehlt", "unklar", "none", "null"}
 OHLCV_STATUSES = {"VALID", "MISSING", "STALE", "INVALID"}
 
+# One symbol contract is shared by the pre-Gemini freeze and final snapshot
+# rendering. Commodity futures remain Yahoo instruments; ETFs keep their
+# existing provider/adjustment rules in trading_radar_shared_market.py.
+TRADING_RADAR_MARKET_SNAPSHOT_SYMBOLS = (
+    "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
+    "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+    "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
+    "GC=F", "SI=F", "PL=F", "PA=F",
+)
+
 
 @dataclass(frozen=True, eq=False)
 class _EventVerificationEvidence:
@@ -1363,8 +1373,8 @@ def summarize_ohlcv_status(statuses: Iterable[str]) -> dict[str, int]:
 
 
 
-def _completed_nyse_session_cutoff(clock_utc):
-    """Return the latest completed XNYS session, including the 15-minute buffer.
+def _completed_exchange_session_cutoff(clock_utc, calendar_name: str, label: str):
+    """Return the latest completed exchange session after a 15-minute buffer.
 
     Calendar uncertainty is an error, never a reason to substitute a weekday or
     calendar date. The caller must fail closed rather than publish a false cutoff.
@@ -1378,18 +1388,33 @@ def _completed_nyse_session_cutoff(clock_utc):
     try:
         import exchange_calendars as xc
 
-        calendar = xc.get_calendar("XNYS")
+        calendar = xc.get_calendar(calendar_name)
         start = (clock - pd.Timedelta(days=14)).date().isoformat()
         end = clock.date().isoformat()
         schedule = calendar.schedule.loc[start:end]
         eligible = schedule[schedule["close"] + pd.Timedelta(minutes=15) <= clock]
     except Exception as exc:
         raise RuntimeError(
-            f"zuverlässiger XNYS-Kalender nicht verfügbar ({type(exc).__name__}: {exc})"
+            f"zuverlässiger {label}-Kalender nicht verfügbar ({type(exc).__name__}: {exc})"
         ) from exc
     if eligible.empty:
-        raise RuntimeError("keine abgeschlossene XNYS-Sitzung im geprüften Kalenderfenster")
+        raise RuntimeError(f"keine abgeschlossene {label}-Sitzung im geprüften Kalenderfenster")
     return eligible.index[-1].date()
+
+
+def _completed_nyse_session_cutoff(clock_utc):
+    """Return the latest completed XNYS session, including the 15-minute buffer."""
+    return _completed_exchange_session_cutoff(clock_utc, "XNYS", "XNYS")
+
+
+def _completed_comex_session_cutoff(clock_utc):
+    """Return the latest completed COMEX session for gold and silver futures."""
+    return _completed_exchange_session_cutoff(clock_utc, "COMEX", "COMEX")
+
+
+def _completed_nymex_session_cutoff(clock_utc):
+    """Return the latest completed NYMEX session for platinum/palladium futures."""
+    return _completed_exchange_session_cutoff(clock_utc, "NYMEX", "NYMEX")
 
 
 def _xnys_reference_session_dates(current_session, lookbacks=(5, 10)):
@@ -1493,9 +1518,10 @@ def append_live_market_snapshot(
 ) -> tuple[str, list[str]]:
     """Append source-stamped live market data and a common-cutoff 1M/3M matrix.
 
-    Yahoo supplies index/risk instruments. One Alpaca Adjustment.ALL panel
-    supplies SPY and all eleven sector ETFs. Missing adjusted observations
-    remain unavailable and are never replaced with Yahoo/raw Close values.
+    Yahoo supplies index/risk instruments and all four precious-metal futures.
+    One Alpaca Adjustment.ALL panel supplies SPY and all eleven sector ETFs.
+    Futures use their own completed COMEX/NYMEX session; missing adjusted ETF
+    observations remain unavailable and are never replaced with Yahoo/raw Close.
     """
     import pandas as pd
     import hashlib
@@ -1511,6 +1537,18 @@ def append_live_market_snapshot(
         session_cutoff = _completed_nyse_session_cutoff(snapshot_clock)
     except RuntimeError as exc:
         return report_text, [f"Markt-Snapshot nicht erstellt: NYSE-Kalenderfehler: {exc}"]
+    try:
+        comex_session_cutoff = _completed_comex_session_cutoff(snapshot_clock)
+    except RuntimeError as exc:
+        return report_text, [f"Markt-Snapshot nicht erstellt: COMEX-Kalenderfehler: {exc}"]
+    try:
+        nymex_session_cutoff = _completed_nymex_session_cutoff(snapshot_clock)
+    except RuntimeError as exc:
+        return report_text, [f"Markt-Snapshot nicht erstellt: NYMEX-Kalenderfehler: {exc}"]
+    precious_metals_session_cutoffs = {
+        "GC=F": comex_session_cutoff, "SI=F": comex_session_cutoff,
+        "PL=F": nymex_session_cutoff, "PA=F": nymex_session_cutoff,
+    }
 
     # The market-regime report requires one completed close shared by VIX and
     # Yahoo's DX-Y.NYB daily bar. An XNYS early close is not sufficient for the
@@ -1550,11 +1588,7 @@ def append_live_market_snapshot(
                 "Markt-Snapshot nicht erstellt: gemeinsamer Markt-Snapshot-Adapter "
                 f"nicht verfügbar ({type(exc).__name__}: {exc})"
             ]
-    symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
+    symbols = list(TRADING_RADAR_MARKET_SNAPSHOT_SYMBOLS)
     try:
         data = fetcher(symbols)
     except Exception as exc:
@@ -1601,6 +1635,10 @@ def append_live_market_snapshot(
         "as_of_date": session_cutoff.isoformat(),
         "xnys_session": session_cutoff.isoformat(),
         "risk_session": risk_session_cutoff.isoformat(),
+        "precious_metals_sessions": {
+            symbol: cutoff.isoformat()
+            for symbol, cutoff in precious_metals_session_cutoffs.items()
+        },
         "data": data.sort_index().sort_index(axis=1).to_json(
             orient="split", date_format="iso", double_precision=15
         ),
@@ -1627,7 +1665,11 @@ def append_live_market_snapshot(
                           "source_metadata_by_symbol": snapshot_payload["source_metadata_by_symbol"],
                           "feed_retrieved_at_utc": snapshot_payload["feed_retrieved_at_utc"],
                           "xnys_session": session_cutoff.isoformat(),
-                          "risk_session": risk_session_cutoff.isoformat()},
+                          "risk_session": risk_session_cutoff.isoformat(),
+                          "precious_metals_sessions": {
+                              symbol: cutoff.isoformat()
+                              for symbol, cutoff in precious_metals_session_cutoffs.items()
+                          }},
             )
             if stored.get("status") == "CONFLICT":
                 raise RuntimeError(f"Canonical market snapshot conflict: {stored}")
@@ -1679,7 +1721,8 @@ def append_live_market_snapshot(
             values.index = pd.DatetimeIndex(parsed_index).normalize()
             values = values[~values.index.isna()].sort_index()
             values = values[~values.index.duplicated(keep="last")]
-            values = values[values.index.date <= session_cutoff]
+            symbol_cutoff = precious_metals_session_cutoffs.get(symbol, session_cutoff)
+            values = values[values.index.date <= symbol_cutoff]
             return values
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
@@ -1693,7 +1736,10 @@ def append_live_market_snapshot(
     }
 
     _UNADJUSTED_CLOSE_SYMBOLS = {
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP"
+        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "UUP",
+        # Futures are not corporate-action adjusted. Their canonical market
+        # observation is the provider's actual Close, never an ETF proxy.
+        "GC=F", "SI=F", "PL=F", "PA=F",
     }
 
     def series_for(symbol):
@@ -1749,7 +1795,8 @@ def append_live_market_snapshot(
     def latest(symbol, *, require_session=False, cutoff=None):
         values = series_for(symbol)
         expected_date = cutoff if cutoff is not None else (
-            session_cutoff if require_session else None
+            precious_metals_session_cutoffs.get(symbol, session_cutoff)
+            if require_session else None
         )
         try:
             if values is None or values.empty:
@@ -1797,6 +1844,8 @@ def append_live_market_snapshot(
             f"Abruf-UTC={snapshot_clock.isoformat()}; "
             f"XNYS-Stichtag={session_cutoff.isoformat()}; "
             f"VIX/DXY-Stichtag={risk_session_cutoff.isoformat()}; "
+            f"COMEX-Stichtag={comex_session_cutoff.isoformat()}; "
+            f"NYMEX-Stichtag={nymex_session_cutoff.isoformat()}; "
             f"SHA256={snapshot_sha256}"
         ),
     ]
@@ -1846,6 +1895,39 @@ def append_live_market_snapshot(
         risk_session_cutoff.isoformat() if tnx_raw is not None
         else "NICHT VERFÜGBAR"
     )
+    # Precious-metal futures are part of the same frozen Yahoo market panel
+    # as every other live market instrument. Publish only the exact completed
+    # contract-specific exchange cutoff observation; never carry a prior session forward.
+    for symbol, label in (
+        ("GC=F", "Gold Future"), ("SI=F", "Silber Future"),
+        ("PL=F", "Platin Future"), ("PA=F", "Palladium Future"),
+    ):
+        close = latest(symbol, require_session=True)
+        rejected_reason = market_rejections.get(symbol)
+        valid_close = bool(
+            close is not None and math.isfinite(float(close)) and float(close) > 0
+            and rejected_reason not in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"}
+        )
+        exchange_calendar = "COMEX" if symbol in {"GC=F", "SI=F"} else "NYMEX"
+        metal_session_cutoff = precious_metals_session_cutoffs[symbol]
+        if valid_close:
+            lines.append(
+                f"- {label} ({symbol}) bei {close:.2f} USD | Quelle: Yahoo Finance ({symbol}); "
+                f"Abrufzeit: {now}; Datenstichtag: {metal_session_cutoff.isoformat()}; "
+                f"Einheit: USD je Feinunze; Status: AVAILABLE; Instrument: Futures-Kontrakt; Börsenkalender: {exchange_calendar}."
+            )
+        else:
+            reason = (
+                "SOURCE_CONFLICT" if rejected_reason in {"SOURCE_CONFLICT", "YF_SOURCE_CLOSE_CONFLICT"}
+                else "INVALID_PRICE" if close is not None
+                else "NO_EXACT_SESSION_OR_NO_DATA"
+            )
+            lines.append(
+                f"- {label} ({symbol}): NICHT VERFÜGBAR | Quelle: Yahoo Finance ({symbol}); "
+                f"Abrufzeit: {now}; erwarteter Datenstichtag: {metal_session_cutoff.isoformat()}; "
+                f"Status: {reason}; Börsenkalender: {exchange_calendar}; keine Ersatznotierung."
+            )
+
     lines.extend([
         (
             f"- Volatilität VIX: {vix:.2f} | Quelle: Yahoo Finance (^VIX); Abrufzeit: {now}; "

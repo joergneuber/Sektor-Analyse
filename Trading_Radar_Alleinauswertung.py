@@ -332,6 +332,96 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         r"(?i)^(?:NICHT VERFÜGBAR|NICHT VERFUEGBAR|FEHLT|UNBEKANNT|"
         r"UNKLAR|TBD|TBA|N/?A|NA|[-–—])(?:\s*\([^)]*\))?[.!]?$"
     )
+
+    # When the canonical live snapshot is present, it is the only permitted
+    # source for current futures prices. Require one positive, dated Yahoo row
+    # per contract, tied to the COMEX session. This prevents a report from
+    # falling back to an independently fetched Edelmetalle-Briefing quote.
+    snapshot_dates: dict[str, str] = {}
+    snapshot_blocks = list(re.finditer(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->"
+        r"(.*?)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        report_text,
+    ))
+    snapshot_marker_present = bool(re.search(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_(?:START|END)\s*-->",
+        report_text,
+    ))
+    if snapshot_marker_present:
+        if len(snapshot_blocks) != 1:
+            errors.append(
+                "Kanonischer Edelmetall-Snapshot ist nicht eindeutig "
+                f"(Anzahl={len(snapshot_blocks)})."
+            )
+        else:
+            snapshot_body = snapshot_blocks[0].group(1)
+            for ticker, label_pattern in _METAL_FUTURES.items():
+                exchange_calendar = "COMEX" if ticker in {"GC=F", "SI=F"} else "NYMEX"
+                row_pattern = re.compile(
+                    rf"(?im)^\s*[-*•]?\s*{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
+                    rf"\s+bei\s+([0-9]+(?:[.,][0-9]+)?)\s+USD\s+\|\s*"
+                    rf"Quelle\s*:\s*Yahoo Finance\s*\(\s*{re.escape(ticker)}\s*\)\s*;"
+                    rf"[^\r\n]*?Datenstichtag\s*:\s*(20\d{{2}}-\d{{2}}-\d{{2}})\s*;"
+                    rf"[^\r\n]*?Status\s*:\s*AVAILABLE\b"
+                    rf"[^\r\n]*?Börsenkalender\s*:\s*{exchange_calendar}\b"
+                )
+                rows = list(row_pattern.finditer(snapshot_body))
+                if len(rows) != 1:
+                    errors.append(
+                        f"Kanonischer Edelmetall-Snapshot für {ticker} fehlt, ist nicht eindeutig "
+                        "oder enthält keine vollständige Yahoo-/COMEX-Provenienz."
+                    )
+                    continue
+                value = _trading_radar_parse_report_number(rows[0].group(1))
+                try:
+                    snapshot_date = datetime.date.fromisoformat(rows[0].group(2)).isoformat()
+                    snapshot_dates[ticker] = snapshot_date
+                except ValueError:
+                    value = None
+                if value is None or value <= 0:
+                    errors.append(
+                        f"Kanonischer Edelmetall-Snapshot für {ticker} enthält keinen gültigen positiven Kurs."
+                    )
+
+    # A different, individually sourced date is not automatically a current
+    # quote. In sections 2 and 4 it must be explicitly identified as historical;
+    # otherwise it could silently reintroduce a stale value as a current fact.
+    if snapshot_dates:
+        historical_marker = re.compile(
+            r"(?i)\b(?:historisch(?:e[rmns]?)?|historical|vorbericht|"
+            r"vorherige(?:r|n|s)?\s+(?:fassung|bericht|stand|stichtag)|"
+            r"frühere(?:r|n|s)?\s+(?:notierung|stand)|"
+            r"fruehere(?:r|n|s)?\s+(?:notierung|stand))\b"
+        )
+        for section_number in (2, 4):
+            body = sections.get(section_number, "")
+            for ticker, label_pattern in _METAL_FUTURES.items():
+                if ticker not in snapshot_dates:
+                    continue
+                quote_pattern = re.compile(
+                    rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
+                    rf"[^\r\n]{{0,100}}?\bbei\s+[0-9]+(?:[.,][0-9]+)?"
+                )
+                for line in body.splitlines():
+                    if not quote_pattern.search(line):
+                        continue
+                    date_match = re.search(
+                        r"(?i)\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*"
+                        r"(20\d{2}-\d{2}-\d{2})\b",
+                        line,
+                    )
+                    if not date_match:
+                        continue
+                    try:
+                        observation_date = datetime.date.fromisoformat(date_match.group(1)).isoformat()
+                    except ValueError:
+                        continue
+                    if observation_date != snapshot_dates[ticker] and not historical_marker.search(line):
+                        errors.append(
+                            f"Berichtskonsistenz: abweichende {ticker}-Notierung aus Abschnitt "
+                            f"{section_number} ({observation_date}) ist nicht ausdrücklich als historisch gekennzeichnet."
+                        )
+
     for ticker, label_pattern in _METAL_FUTURES.items():
         observations: list[tuple[int, float, str | None, bool]] = []
         pattern = re.compile(
@@ -342,12 +432,23 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
             body = sections.get(section_number, "")
             for line in body.splitlines():
                 # A price may be followed by semicolon-separated provenance
-                # fields. Attach only immediately adjacent metadata-only clauses;
-                # never skip prose and borrow a later unrelated metric's source.
+                # fields. Attach only immediately adjacent metadata-only clauses.
+                # One narrowly defined sentence form is also accepted: a paired
+                # gold/silver quote followed immediately by a technical clause
+                # ("Notierung unter/über EMA200/WMA200") whose parenthetical
+                # source and date explicitly describe that same paired quote.
+                # Do not borrow provenance from general counterarguments or a
+                # later unrelated metric.
                 clauses = line.split(";")
                 metadata_clause = re.compile(
                     r"(?i)^\s*(?:Quelle|Datenstand|Datenstichtag|Stichtag|"
                     r"Abrufzeit|Einheit|Verzögerung)\s*:\s*[^;|]+\s*$"
+                )
+                shared_technical_provenance = re.compile(
+                    r"(?i)^\s*Notierung\s+(?:unter|über|ueber)\b"
+                    r"[^;|]*(?:EMA|WMA)\s*\d+[^;|]*"
+                    r"\bQuelle\s*:\s*[^;|]+"
+                    r"\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*20\d{2}-\d{2}-\d{2}"
                 )
                 for clause_index, clause in enumerate(clauses):
                     matches = list(pattern.finditer(clause))
@@ -358,6 +459,16 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
                     while cursor < len(clauses) and metadata_clause.fullmatch(clauses[cursor]):
                         provenance_parts.append(clauses[cursor])
                         cursor += 1
+                    if (
+                        cursor == clause_index + 1
+                        and cursor < len(clauses)
+                        and all(
+                            re.search(rf"(?i)\b{re.escape(metal_ticker)}\b", clause)
+                            for metal_ticker in ("GC=F", "SI=F")
+                        )
+                        and shared_technical_provenance.search(clauses[cursor])
+                    ):
+                        provenance_parts.append(clauses[cursor])
                     provenance_text = ";".join(provenance_parts)
                     date_match = re.search(
                         r"(?i)\b(?:Datenstand|Datenstichtag|Stichtag)\s*[:=]?\s*"
@@ -8693,8 +8804,11 @@ def _gemini_mehrstufige_gesamtanalyse(client, modell, hochgeladene_teile, anweis
         "8. 🪙 EDELMETALLE: 8.1 Gold, 8.2 Silber, 8.3 Platin, 8.4 Palladium jeweils separat mit aktuellem Kurs, kurzfristiger Entwicklung, 4-Wochen-Entwicklung, "
         "52-Wochen-Situation, EMA200/WMA200 soweit vorhanden, technischem Zustand, Trendfolge-, Trendwende- und Short-Status, CRV/relevanten Filtern soweit vorhanden, "
         "Beinahe-Kandidaten, Saisonalität soweit vorhanden, Makrotreibern, Rohstoff-/Branchenzusammenhängen, möglichen Gewinnern/Verlierern, konkreten Aktienbezügen, frühen Aktienreaktionen und Triggern. "
-        "VERBINDLICHE EDELMETALL-QUELLENREGEL: Sämtliche numerischen und sonstigen Fakten zu Gold, Silber, Platin und Palladium stammen ausschließlich aus Edelmetalle_Briefing(...).txt bzw. aus den von Python daraus erzeugten Faktenblöcken. "
-        "Das Markt-Briefing und das Makro-Briefing dürfen keine Edelmetall-Kurse, Performancewerte, Zeiträume, technischen Kennzahlen oder Statuswerte liefern oder ersetzen. "
+        "VERBINDLICHE EDELMETALL-QUELLENREGEL: Der aktuelle Schlusskurs von Gold GC=F, Silber SI=F, Platin PL=F und Palladium PA=F stammt ausschließlich aus der jeweiligen Futures-Zeile im eingefrorenen Trading-Radar-Market-First-Datenpaket (kanonischer Snapshot), einschließlich exakt ausgewiesenem Datenstichtag und Quellenprovenienz. "
+        "Diese aktuellen Futures-Kurse dürfen in Abschnitt 2 und Abschnitt 4 ausschließlich unverändert aus dem Snapshot wiedergegeben werden; sie dürfen nicht aus Edelmetalle_Briefing(...).txt, einem separaten Abruf oder einem ETF-Proxy übernommen werden. "
+        "Abweichende Stichtage in Abschnitt 2 oder 4 sind nur zulässig, wenn die betreffende Notierung ausdrücklich als historisch gekennzeichnet ist. "
+        "Alle weiteren Edelmetall-Fakten (Historie, Performance, technische Kennzahlen, Scannerstatus und Setups) stammen ausschließlich aus Edelmetalle_Briefing(...).txt bzw. aus den von Python daraus erzeugten Faktenblöcken. "
+        "Wenn ein Futures-Kurs im Snapshot NICHT VERFÜGBAR oder nicht exakt am Snapshot-Stichtag vorhanden ist, bleibt der aktuelle Kurs NICHT VERFÜGBAR; keine Ersatznotierung und kein Forward-Fill. "
         "Python stellt die überprüfbaren Fakten bereit; Gemini interpretiert sie, ohne neue Zahlen, Zeiträume, Indikatorstände oder Statusangaben zu erfinden. "
         "5T/kurzfristige Entwicklung, EMA20/EMA50 oder andere Kennzahlen dürfen nur genannt werden, wenn diese konkret im Edelmetalle-Briefing als aktuelle Fakten enthalten sind; andernfalls NICHT VERFUEGBAR oder nicht behaupten. "
         "Fehlende einzelne Daten explizit als NICHT VERFUEGBAR kennzeichnen; 'Kein Setup' ersetzt diese Analyse nicht.\n"
@@ -10670,7 +10784,9 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
     import hashlib
     import json
     import pandas as pd
-    from trading_radar_market_first import append_live_market_snapshot
+    from trading_radar_market_first import (
+        append_live_market_snapshot, TRADING_RADAR_MARKET_SNAPSHOT_SYMBOLS,
+    )
     from trading_radar_data_registry import get_registry
 
     # Reset all run-local handles before beginning a new production run.
@@ -10715,11 +10831,7 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
         return frozen["frame"].copy(deep=True) if hasattr(frozen["frame"], "copy") else frozen["frame"]
 
     _TRADING_RADAR_FROZEN_MARKET_FETCHER = frozen_fetcher
-    market_symbols = [
-        "^GSPC", "^IXIC", "^RUT", "^VIX", "DX-Y.NYB", "^TNX", "TLT",
-        "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
-        "SPY", "VGK", "EEM", "EWJ", "GLD", "SLV", "USO", "UUP", "BTC-USD",
-    ]
+    market_symbols = list(TRADING_RADAR_MARKET_SNAPSHOT_SYMBOLS)
     # Force the one and only pull before any report/Gemini processing. Even a
     # calendar/derivation failure below cannot cause a later retry to fetch again.
     try:
@@ -10841,6 +10953,11 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
         missing = sorted(set(expected) - accepted)
         source_meta = package["source_metadata_by_symbol"] or {}
         risk_symbols = {"^VIX", "DX-Y.NYB", "^TNX"}
+        # COMEX/NYMEX precious-metal futures have their own exchange sessions. Their
+        # exact daily observation date is compared with the frozen cutoff, but
+        # XNYS holiday-gap accounting must not be applied to those contracts.
+        precious_metal_symbols = {"GC=F", "SI=F", "PL=F", "PA=F"}
+        non_xnys_symbols = precious_metal_symbols | {"BTC-USD"}
         freshness = {}
         for symbol in expected:
             item = source_meta.get(symbol) or {}
@@ -10848,6 +10965,8 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
             target = (
                 (payload.get("risk_session") or metadata.get("risk_session"))
                 if symbol in risk_symbols else
+                ((payload.get("precious_metals_sessions") or metadata.get("precious_metals_sessions") or {}).get(symbol))
+                if symbol in precious_metal_symbols else
                 (payload.get("xnys_session") or metadata.get("xnys_session"))
             )
             observed_date = str(observed or "")[:10] or None
@@ -10865,7 +10984,7 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
             observation_count = None
             missing_session_dates = []
             gap_status = "UNAVAILABLE"
-            if captured_frame is not None and target and symbol != "BTC-USD":
+            if captured_frame is not None and target and symbol not in non_xnys_symbols:
                 try:
                     import exchange_calendars as xc
                     calendar = xc.get_calendar("XNYS")
@@ -10905,7 +11024,7 @@ def _trading_radar_prepare_market_first_package(*, as_of_time=None):
                         gap_status = "NO_VALID_OBSERVATIONS"
                 except Exception as gap_exc:
                     gap_status = f"GAP_CHECK_UNAVAILABLE:{type(gap_exc).__name__}"
-            elif symbol == "BTC-USD":
+            elif symbol in non_xnys_symbols:
                 gap_status = "NOT_CHECKED_NON_XNYS_ASSET"
 
             freshness[symbol] = {
