@@ -33,6 +33,8 @@ def _history(values=(100.0, 110.0), dates=("2026-08-10", "2026-11-30")):
 
 
 def _run(monkeypatch, tmp_path, rows, histories):
+    import market_cache
+    monkeypatch.setattr(market_cache, "get_yf_histories", lambda tickers: {})
     monkeypatch.setattr(benchmark, "_load_positions", lambda: pd.DataFrame(rows))
     calls = []
     def download(ticker, start, end):
@@ -706,3 +708,91 @@ def test_benchmark_reference_close_is_loaded_even_without_eligible_system_positi
     assert "EUNL.DE" in calls
     assert result["benchmark_last_close_date"] == "2026-12-04"
     assert "Letzter verfügbarer Börsenschluss (EUNL.DE): 2026-12-04" in result["text"]
+
+
+def test_calculate_benchmark_prefetches_unique_tickers_once_through_shared_cache(monkeypatch, tmp_path):
+    import market_cache
+    monkeypatch.setattr(benchmark, "_load_positions", lambda: pd.DataFrame([
+        _base_row(Ticker="AAA"),
+        _base_row(Ticker="AAA", Einstiegsdatum="11.08.2026", Einstieg="101"),
+        _base_row(Ticker="BBB", Einstiegsdatum="12.08.2026", Einstieg="102"),
+    ]))
+    prefetch_calls = []
+    prefetched = {ticker: pd.DataFrame({"Close": [100.0, 110.0]})
+                  for ticker in ("AAA", "BBB", "EUNL.DE")}
+    def fake_prefetch(tickers):
+        prefetch_calls.append(list(tickers))
+        return prefetched
+    monkeypatch.setattr(market_cache, "get_yf_histories", fake_prefetch)
+    def download_from_prefetch(ticker, start, end):
+        assert ticker in benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH
+        assert benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH[ticker] is prefetched[ticker]
+        return _history((100.0, 110.0))
+    monkeypatch.setattr(benchmark, "_download_close", download_from_prefetch)
+    monkeypatch.setattr(benchmark, "OUTPUT_FILE", tmp_path / "Benchmark_Live.txt")
+
+    benchmark.calculate_benchmark()
+
+    assert prefetch_calls == [["AAA", "BBB", "EUNL.DE"]]
+
+
+def test_download_close_consumes_shared_prefetch_without_second_yahoo_pull(monkeypatch, tmp_path):
+    import ohlcv_quality_gate
+
+    start = dt.date(2026, 8, 7)
+    end = dt.date(2026, 12, 1)
+    idx = pd.date_range(start, end, freq="B")
+    frame = pd.DataFrame({
+        "Open": [100.0] * len(idx),
+        "High": [102.0] * len(idx),
+        "Low": [99.0] * len(idx),
+        "Close": [101.0] * len(idx),
+        "Volume": [1000] * len(idx),
+    }, index=idx)
+
+    class Quality:
+        quality_status = "PASS"
+        def to_dict(self):
+            return {"quality_status": "PASS", "reason_codes": []}
+
+    monkeypatch.setenv("NMM_HISTORICAL_OHLCV_DB", str(tmp_path / "missing.sqlite"))
+    monkeypatch.setattr(benchmark.yf, "download", lambda *a, **k: (_ for _ in ()).throw(AssertionError("direct Yahoo called")))
+    monkeypatch.setattr(ohlcv_quality_gate, "_last_completed_session_date", lambda *a, **k: end.isoformat())
+    monkeypatch.setattr(ohlcv_quality_gate, "_calendar_sessions", lambda *a, **k: [end.isoformat()])
+    monkeypatch.setattr(
+        ohlcv_quality_gate, "apply_ohlcv_quality_gate",
+        lambda source, ticker, **kwargs: (source.copy(), Quality()),
+    )
+    previous = benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH
+    try:
+        benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH = {"AAA": frame}
+        series = benchmark._download_close("AAA", start, end)
+    finally:
+        benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH = previous
+
+    assert not series.empty
+    assert series.attrs["benchmark_history_source"] == "Yahoo Finance shared market_cache"
+
+
+def test_download_close_does_not_bypass_a_blocked_shared_cache_record(monkeypatch, tmp_path):
+    monkeypatch.setenv("NMM_HISTORICAL_OHLCV_DB", str(tmp_path / "missing.sqlite"))
+    monkeypatch.setattr(
+        benchmark.yf, "download",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("blocked cache must not fall back")),
+    )
+    blocked = pd.DataFrame()
+    blocked.attrs["ohlcv_quality"] = {
+        "quality_status": "INCOMPLETE",
+        "reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"],
+    }
+    previous = benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH
+    try:
+        benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH = {"AAA": blocked}
+        series = benchmark._download_close(
+            "AAA", dt.date(2026, 8, 7), dt.date(2026, 12, 1)
+        )
+    finally:
+        benchmark._BENCHMARK_SHARED_HISTORY_PREFETCH = previous
+
+    assert series.empty
+    assert series.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]

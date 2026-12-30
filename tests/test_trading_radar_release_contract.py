@@ -151,7 +151,9 @@ class TradingRadarReleaseContractTests(unittest.TestCase):
             patch.object(benchmark.dt, "datetime", FrozenDateTime),
             patch.object(benchmark, "OUTPUT_FILE", Path(tempfile.gettempdir()) / "benchmark_release_golden.txt"),
         ):
-            result = benchmark.calculate_benchmark()
+            import market_cache
+            with patch.object(market_cache, "get_yf_histories", return_value={}):
+                result = benchmark.calculate_benchmark()
         self.assertAlmostEqual(result["open_avg"], 5.0, places=8)
         self.assertEqual(result["trade_count"], 2)
         self.assertAlmostEqual(result["system_avg"], 7.5, places=8)

@@ -256,6 +256,8 @@ def test_calculation_uses_short_direction_for_closed_archive_trade(monkeypatch, 
     )
     monkeypatch.setattr(benchmark, "OUTPUT_FILE", tmp_path / "Benchmark_Live.txt")
 
+    import market_cache
+    monkeypatch.setattr(market_cache, "get_yf_histories", lambda tickers: {})
     result = benchmark.calculate_benchmark()
 
     assert result["trade_count"] == 1

@@ -1854,11 +1854,11 @@ def test_generic_real_yield_outside_zinsen_dollar_slot_is_not_silently_bound():
 
 def test_metal_quote_validator_does_not_borrow_unrelated_later_source_or_date():
     report_text = _five_part_metals_report(
+        "Keine Snapshotdaten.",
         "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
-        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
-        "Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).",
-        "Gegenbelege: Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) "
+        "Thesen ohne Metallkurse.",
+        "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) "
         "bei 45.68, Quelle: Yahoo Finance, Datenstichtag: 2026-12-11.",
     )
     assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []
@@ -1866,11 +1866,11 @@ def test_metal_quote_validator_does_not_borrow_unrelated_later_source_or_date():
 
 def test_metal_quote_validator_still_rejects_unprovenanced_conflicting_value():
     report_text = _five_part_metals_report(
+        "Keine Snapshotdaten.",
         "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
-        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
-        "Realzins 10Y TIPS bei 2.81 % (Quelle: FRED DFII10, Datenstand: 2026-12-16).",
-        "Gegenbelege: Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68.",
+        "Thesen ohne Metallkurse.",
+        "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68.",
     )
     errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
     assert len(errors) == 2
@@ -1880,8 +1880,10 @@ def test_metal_quote_validator_still_rejects_unprovenanced_conflicting_value():
 
 def test_metal_quote_validator_rejects_two_prices_with_same_data_date():
     report_text = _five_part_metals_report(
+        "Keine Snapshotdaten.",
         "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Keine Metallkurse in Thesen.",
         "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
     )
@@ -1892,8 +1894,10 @@ def test_metal_quote_validator_rejects_two_prices_with_same_data_date():
 
 def test_metal_quote_validator_accepts_distinct_fully_dated_quotes():
     report_text = _five_part_metals_report(
+        "Keine Snapshotdaten.",
         "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-23.",
+        "Keine Metallkurse in Thesen.",
         "Gold Future (GC=F) bei 3784.80, Silber Future (SI=F) bei 45.68, "
         "Quelle: Yahoo Finance, Datenstichtag: 2026-12-11.",
     )
@@ -2073,3 +2077,101 @@ def test_exception_bearing_final_ohlcv_sync_still_requires_exception_manifest(tm
     )
     assert manifest is None
     assert any("fehlt" in item.lower() for item in findings)
+
+
+def _canonical_metal_snapshot_v2():
+    return """<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Snapshot-Vertrag: 2
+- Gold (GC=F) bei 3564.20 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber (SI=F) bei 41.13 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin (PL=F) bei 2100.00 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium (PA=F) bei 1600.00 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->"""
+
+
+def test_public_metal_consistency_uses_actual_section_2_and_4_boundaries():
+    report_text = _five_part_metals_report(
+        _canonical_metal_snapshot_v2(),
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
+        "Quelle: Yahoo Finance; Datenstichtag: 2026-12-23.",
+        "Thesen ohne Metallkurse.",
+        "Gold Future (GC=F) bei 3564.20, Silber Future (SI=F) bei 41.13; "
+        "Quelle: Yahoo Finance; Datenstichtag: 2026-12-29.",
+    )
+    errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
+    assert len(errors) == 2, errors
+    assert all("öffentlichem Abschnitt 2" in item for item in errors)
+    assert all("öffentlichem Abschnitt 4" not in item for item in errors)
+
+
+def test_public_metal_consistency_rejects_stale_value_in_actual_section_4():
+    report_text = _five_part_metals_report(
+        _canonical_metal_snapshot_v2(),
+        "Aktuelle Snapshotkurse Gold Future (GC=F) bei 3564.20 und "
+        "Silber Future (SI=F) bei 41.13; Quelle: Yahoo Finance; Datenstichtag: 2026-12-29.",
+        "Thesen.",
+        "Gold Future (GC=F) bei 3607.30, Silber Future (SI=F) bei 40.98; "
+        "Quelle: Yahoo Finance; Datenstichtag: 2026-12-23.",
+    )
+    errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
+    assert len(errors) == 2, errors
+    assert all("öffentlichem Abschnitt 4" in item for item in errors)
+
+
+def test_public_metal_consistency_accepts_snapshot_values_in_sections_2_and_4():
+    current = (
+        "Gold Future (GC=F) bei 3564.20, Silber Future (SI=F) bei 41.13; "
+        "Quelle: Yahoo Finance; Datenstichtag: 2026-12-29."
+    )
+    report_text = _five_part_metals_report(
+        _canonical_metal_snapshot_v2(), current, "Thesen.", current
+    )
+    assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []
+
+
+def test_predecessor_evidence_is_frozen_and_hash_bound_for_all_delta_stages():
+    previous = report(["1. VIX bei 23.81."])
+    original = (
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT,
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED,
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256,
+    )
+    try:
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT = None
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED = False
+        radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256 = None
+        assert radar._trading_radar_vorbericht_snapshot_setzen(previous) == previous
+        assert radar._trading_radar_vorbericht_snapshot_abrufen() == previous
+        assert radar._trading_radar_vorbericht_snapshot_setzen(previous) == previous
+        with pytest.raises(RuntimeError, match="nicht ausgetauscht"):
+            radar._trading_radar_vorbericht_snapshot_setzen(previous + "\nchanged")
+        assert radar._trading_radar_vorbericht_snapshot_abrufen() == previous
+    finally:
+        (
+            radar._TRADING_RADAR_VORBERICHT_SNAPSHOT,
+            radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_CAPTURED,
+            radar._TRADING_RADAR_VORBERICHT_SNAPSHOT_SHA256,
+        ) = original
+
+
+def test_public_current_metal_quote_requires_explicit_snapshot_source_and_date():
+    report_text = _five_part_metals_report(
+        _canonical_metal_snapshot_v2(),
+        "Gold Future (GC=F) bei 3564.20 und Silber Future (SI=F) bei 41.13.",
+        "Thesen.",
+        "Keine weiteren Metallkurse.",
+    )
+    errors = radar._trading_radar_validate_precious_metal_futures_consistency(report_text)
+    assert len(errors) == 2, errors
+    assert all("nicht vollständig an den kanonischen Snapshot gebunden" in item for item in errors)
+
+
+def test_explicitly_historical_metal_prices_are_separate_from_current_snapshot_quotes():
+    report_text = _five_part_metals_report(
+        _canonical_metal_snapshot_v2(),
+        "Historische Gold Future (GC=F) Notierung bei 3607.30 und "
+        "Silber Future (SI=F) bei 40.98; Quelle: Yahoo Finance; Datenstichtag: 2026-12-23.",
+        "Thesen.",
+        "Keine aktuellen Metallnotierungen.",
+    )
+    assert radar._trading_radar_validate_precious_metal_futures_consistency(report_text) == []

@@ -578,3 +578,20 @@ def test_direct_yahoo_fallback_applies_requested_structure_policy(monkeypatch):
     assert not result.empty
     assert captured["require_structure"] is True
     assert captured["window_sessions"] == 252
+
+
+def test_analyse_process_cache_uses_shared_persistent_history_and_returns_copies():
+    source = (ROOT / "analyse.py").read_text(encoding="utf-8")
+    start = source.index("def _hole_kursdaten_gecached(")
+    end = source.index("def _index_performance(", start)
+    block = source[start:end]
+    assert "get_yf_history(ticker)" in block
+    assert "_YF_HISTORY_CACHE[ticker] = get_yf_history(ticker)" in block
+    assert "return _YF_HISTORY_CACHE[ticker].copy()" in block
+
+
+def test_benchmark_snapshot_uses_the_same_analyse_market_cache_path():
+    source = (ROOT / "benchmark_snapshot.py").read_text(encoding="utf-8")
+    assert "from analyse import get_index_benchmark_yf" in source
+    assert "_hole_kursdaten_gecached(\"BTC-USD\")" in source
+    assert "yf.download(" not in source

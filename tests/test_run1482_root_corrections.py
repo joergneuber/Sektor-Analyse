@@ -125,3 +125,34 @@ def test_workflow_rebuilds_technical_positions_after_final_sync_before_report():
     assert sync < refresh < report
     assert "python offene_positionen_check.py --technical-refresh-only" in text
     assert "OHLCV_FINAL_POSITION_ANALYSIS:" in text
+
+
+def test_pre_scan_position_history_failure_is_superseded_only_by_validated_exception_proof():
+    from Trading_Radar_Alleinauswertung import _ohlcv_pre_scan_findings
+
+    env = {
+        "OHLCV_PRE_SCAN_UPDATE": "success",
+        "OHLCV_PRE_SCAN_COVERAGE": "success",
+        "OHLCV_PRE_SCAN_POSITION_SYNC": "success",
+        "OHLCV_PRE_SCAN_POSITION_VERIFY": "failure",
+        "OHLCV_FINAL_POSITION_ANALYSIS": "success",
+    }
+    findings = _ohlcv_pre_scan_findings(env)
+    assert findings == ["OHLCV-Pre-Scan-Positionshistorien nicht erfolgreich: failure"]
+
+    findings = _ohlcv_pre_scan_findings(env, validated_position_exceptions=True)
+    assert findings == []
+
+
+def test_validated_position_exception_never_supersedes_global_ohlcv_failures():
+    from Trading_Radar_Alleinauswertung import _ohlcv_pre_scan_findings
+
+    env = {
+        "OHLCV_PRE_SCAN_UPDATE": "failure",
+        "OHLCV_PRE_SCAN_COVERAGE": "success",
+        "OHLCV_PRE_SCAN_POSITION_SYNC": "success",
+        "OHLCV_PRE_SCAN_POSITION_VERIFY": "failure",
+        "OHLCV_FINAL_POSITION_ANALYSIS": "success",
+    }
+    findings = _ohlcv_pre_scan_findings(env, validated_position_exceptions=True)
+    assert findings == ["OHLCV-Pre-Scan-Datenbankupdate nicht erfolgreich: failure"]
