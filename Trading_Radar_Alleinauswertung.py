@@ -394,10 +394,22 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
                         f"Kanonischer Edelmetall-Snapshot für {ticker} enthält keinen gültigen positiven Kurs."
                     )
 
-    # Public report numbering is 2=Relative Strength and 4=Technical Trading.
-    # The internal section map intentionally uses logical keys 4 and 5 for these
-    # chapters; do not confuse them with legacy eight-section chapter numbers.
-    public_number_by_key = {4: 2, 5: 4}
+    # Five-part reports use logical section keys 4/5 for public chapters 2/4.
+    # Legacy eight-part reports keep their public section keys 1/2/4.  The
+    # validator must select the matching map; mixing these numbering schemes
+    # silently skipped legacy section 2 and allowed conflicting SI=F prices.
+    is_five_part_report = bool(_trading_radar_public_section_matches(report_text))
+    if is_five_part_report:
+        current_quote_section_keys = (4, 5)
+        # Cross-section price/provenance consistency also covers section 3
+        # (logical key 2): scenario/thesis evidence can repeat metal prices.
+        consistency_section_keys = (1, 2, 4, 5)
+        public_number_by_key = {1: 1, 2: 3, 4: 2, 5: 4}
+    else:
+        current_quote_section_keys = (2, 4)
+        consistency_section_keys = (1, 2, 4)
+        public_number_by_key = {1: 1, 2: 2, 4: 4}
+
     if snapshot_quotes:
         historical_marker = re.compile(
             r"(?i)\b(?:historisch(?:e[rmns]?)?|historical|vorbericht|"
@@ -405,7 +417,7 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
             r"frühere(?:r|n|s)?\s+(?:notierung|stand)|"
             r"fruehere(?:r|n|s)?\s+(?:notierung|stand))\b"
         )
-        for section_key in (4, 5):
+        for section_key in current_quote_section_keys:
             body = sections.get(section_key, "")
             for ticker, label_pattern in _METAL_FUTURES.items():
                 if ticker not in snapshot_quotes:
@@ -452,7 +464,7 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
             rf"(?i)\b{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
             rf"[^\r\n]{{0,100}}?\bbei\s+([0-9]+(?:[.,][0-9]+)?)"
         )
-        for section_number in (1, 4, 5):
+        for section_number in consistency_section_keys:
             body = sections.get(section_number, "")
             if section_number == 1:
                 body = re.sub(
