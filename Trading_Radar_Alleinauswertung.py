@@ -400,9 +400,10 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
     # silently skipped legacy section 2 and allowed conflicting SI=F prices.
     is_five_part_report = bool(_trading_radar_public_section_matches(report_text))
     if is_five_part_report:
-        current_quote_section_keys = (4, 5)
-        # Cross-section price/provenance consistency also covers section 3
-        # (logical key 2): scenario/thesis evidence can repeat metal prices.
+        # Current market prices may be repeated in both the relative-strength
+        # chapter and the thesis/scenario chapter. Both must match the one frozen
+        # snapshot; only explicitly historical statements are exempt.
+        current_quote_section_keys = (2, 4, 5)
         consistency_section_keys = (1, 2, 4, 5)
         public_number_by_key = {1: 1, 2: 3, 4: 2, 5: 4}
     else:
@@ -22587,6 +22588,105 @@ def _trading_radar_historical_excluded_tickers():
     }))
 
 
+def _trading_radar_synchronize_public_current_metal_futures_quotes(report_text):
+    """Synchronize current GC=F/SI=F (and other metal) claims to the frozen snapshot.
+
+    Only public current-market sections are touched. Explicitly historical
+    statements remain unchanged. No value is created: a quote is rewritten only
+    when one unique, dated, Yahoo/Exchange-bound snapshot row exists.
+    """
+    if not isinstance(report_text, str) or not report_text.strip():
+        return report_text
+    snapshot_blocks = list(re.finditer(
+        r"(?is)<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START\s*-->(.*?)"
+        r"<!--\s*TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END\s*-->",
+        report_text,
+    ))
+    if len(snapshot_blocks) != 1:
+        return report_text
+
+    snapshot_body = snapshot_blocks[0].group(1)
+    snapshot_quotes = {}
+    for ticker, label_pattern in _METAL_FUTURES.items():
+        calendar = "COMEX" if ticker in {"GC=F", "SI=F"} else "NYMEX"
+        row_pattern = re.compile(
+            rf"(?im)^\s*[-*•]?\s*{label_pattern}\s*\(\s*{re.escape(ticker)}\s*\)"
+            rf"\s+bei\s+([0-9]+(?:[.,][0-9]+)?)\s+USD\s+\|\s*"
+            rf"Quelle\s*:\s*Yahoo Finance\s*\(\s*{re.escape(ticker)}\s*\)\s*;"
+            rf"[^\r\n]*?Datenstichtag\s*:\s*(20\d{{2}}-\d{{2}}-\d{{2}})\s*;"
+            rf"[^\r\n]*?Status\s*:\s*AVAILABLE\b"
+            rf"[^\r\n]*?Börsenkalender\s*:\s*{calendar}\b"
+        )
+        rows = list(row_pattern.finditer(snapshot_body))
+        if len(rows) == 1:
+            snapshot_quotes[ticker] = (rows[0].group(1), rows[0].group(2))
+
+    if not snapshot_quotes:
+        return report_text
+
+    section_matches = list(_trading_radar_public_section_matches(report_text))
+    if not section_matches:
+        return report_text
+    current_titles = {
+        "relative stärke und kapitalrotation",
+        "thesen, szenarien und vorschau",
+        "technische kandidaten und trading",
+    }
+    historical_marker = re.compile(
+        r"(?i)\b(?:historisch(?:e[rmns]?)?|historical|vorbericht|"
+        r"vorherige(?:r|n|s)?\s+(?:fassung|bericht|stand|stichtag)|"
+        r"frühere(?:r|n|s)?\s+(?:notierung|stand)|"
+        r"fruehere(?:r|n|s)?\s+(?:notierung|stand))\b"
+    )
+    changed_count = 0
+    replacements = []
+    for index, match in enumerate(section_matches):
+        title = match.group("title").strip().casefold()
+        if title not in current_titles:
+            continue
+        body_end = section_matches[index + 1].start() if index + 1 < len(section_matches) else len(report_text)
+        body = report_text[match.end():body_end]
+        updated_lines = []
+        for line in body.splitlines(keepends=True):
+            if historical_marker.search(line):
+                updated_lines.append(line)
+                continue
+            original_line = line
+            for ticker, (snapshot_value, snapshot_date) in snapshot_quotes.items():
+                label_pattern = _METAL_FUTURES[ticker]
+                quote_pattern = re.compile(
+                    rf"(?i)(?P<prefix>{label_pattern}[^\r\n;]*?\(\s*{re.escape(ticker)}\s*\)"
+                    rf"[^\r\n;]*?\bbei\s+)(?P<value>[0-9]+(?:[.,][0-9]+)?)"
+                )
+                line, count = quote_pattern.subn(
+                    lambda item, value=snapshot_value: item.group("prefix") + value,
+                    line,
+                )
+                if count:
+                    # Only Datenstichtag belongs to the quoted market observation;
+                    # unrelated macro Datenstand fields on the same line are retained.
+                    line = re.sub(
+                        r"(?i)(\bDatenstichtag\s*[:=]\s*)20\d{2}-\d{2}-\d{2}",
+                        lambda item, value=snapshot_date: item.group(1) + value,
+                        line,
+                    )
+                    if not re.search(r"(?i)\bQuelle\s*:\s*Yahoo Finance\b", line):
+                        line = line.rstrip("\r\n") + f"; Quelle: Yahoo Finance ({ticker})" + ("\n" if line.endswith("\n") else "")
+                    if not re.search(r"(?i)\bDatenstichtag\s*[:=]\s*" + re.escape(snapshot_date) + r"\b", line):
+                        line = line.rstrip("\r\n") + f"; Datenstichtag: {snapshot_date}" + ("\n" if line.endswith("\n") else "")
+                    changed_count += count
+            updated_lines.append(line)
+        new_body = "".join(updated_lines)
+        if new_body != body:
+            replacements.append((match.end(), body_end, new_body))
+
+    for start, end, new_body in reversed(replacements):
+        report_text = report_text[:start] + new_body + report_text[end:]
+    if changed_count:
+        print(f"TRADING_RADAR_METAL_QUOTES_SYNCHRONIZED | replacements={changed_count}")
+    return report_text
+
+
 def _trading_radar_berichtsfelder_normalisieren(text):
     """Ergaenzt fehlende M-06/M-08-Pflichtfelder explizit, ohne Werte zu erfinden."""
     if not isinstance(text, str) or not text.strip():
@@ -22751,8 +22851,11 @@ def _trading_radar_berichtsfelder_normalisieren(text):
                     match and not has_named_event_records and not has_event_clock_headers
                     and re.match(r"(?i)^Datum\s*[:=]", match.group(1).strip())
                 )
+                # This legacy label is an event identity header, not a time
+                # value. It remains a record boundary even when later records
+                # already use the canonical "Ereignis:" label.
                 event_clock_header = bool(
-                    match and not has_named_event_records
+                    match
                     and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", match.group(1).strip())
                 )
                 starts_record = (
@@ -22857,7 +22960,12 @@ def _trading_radar_berichtsfelder_normalisieren(text):
             if records:
                 first_event_index = next(
                     (i for i, line in enumerate(lines)
-                     if (bullet.match(line) and not field_only.match(line)) or named_event.match(line)),
+                     if (bullet.match(line) and not field_only.match(line))
+                     or named_event.match(line)
+                     or (
+                         (match := bullet.match(line))
+                         and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", match.group(1).strip())
+                     )),
                     None,
                 )
                 if first_event_index is not None:
@@ -22870,6 +22978,34 @@ def _trading_radar_berichtsfelder_normalisieren(text):
         if body_trailing_newline and body and not body.endswith("\n"):
             body += "\n"
         text = text[:body_start] + body + text[body_end:]
+
+    # Public five-part reports carry the event radar inside section 1 between
+    # explicit markers. Normalize that exact block through the same M-08 logic
+    # used by the legacy section 3 contract; otherwise the first
+    # "Ereignis-Uhrzeit" header is left without its own Uhrzeit field.
+    event_begin = re.search(r"(?im)^\s*\[\[TRADING_RADAR_EVENTS_BEGIN\]\]\s*$", text)
+    event_end = re.search(r"(?im)^\s*\[\[TRADING_RADAR_EVENTS_END\]\]\s*$", text)
+    if event_begin and event_end and event_end.start() > event_begin.end():
+        event_body = text[event_begin.end():event_end.start()]
+        # In the public contract this legacy compound label is an event name,
+        # not a timestamp. Canonicalize it before field validation.
+        event_body = re.sub(
+            r"(?im)^([ \t]*(?:[-*•]\s+)?)Ereignis[- ]Uhrzeit\s*[:=]\s*",
+            r"\1Ereignis: ",
+            event_body,
+        )
+        synthetic = (
+            "3. Ereignisradar\n" + event_body
+            + "\n4. Assetklassenvergleich\n"
+        )
+        normalized_synthetic = _trading_radar_berichtsfelder_normalisieren(synthetic)
+        normalized_start = normalized_synthetic.find("3. Ereignisradar\n")
+        normalized_end = normalized_synthetic.find("4. Assetklassenvergleich", normalized_start)
+        if normalized_start >= 0 and normalized_end > normalized_start:
+            normalized_body = normalized_synthetic[
+                normalized_start + len("3. Ereignisradar\n"):normalized_end
+            ]
+            text = text[:event_begin.end()] + normalized_body + text[event_end.start():]
 
     # Presentation contract: keep primary section headings visually separated
     # even when Gemini emits adjacent sections without a blank line.
@@ -31781,6 +31917,12 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Drei bekannte, nicht belegte Edelmetall-Aussagen vor dem finalen
         # globalen Release-Gate deterministisch entfernen/neu formulieren.
         final_text = _repariere_unbelegte_edelmetall_aussagen(final_text)
+        # Public five-part output moves event records into the section-1 marker
+        # block. Normalize that final representation as well as the legacy draft.
+        final_text = _trading_radar_berichtsfelder_normalisieren(final_text)
+        # Current precious-metal claims in sections 2/3/4 must reuse the exact
+        # frozen live snapshot, not Gemini's stale briefing values.
+        final_text = _trading_radar_synchronize_public_current_metal_futures_quotes(final_text)
 
         # Letztes hartes Gate: Quellperioden, Zeitstände, Edelmetall-Priorität
         # und eindeutige offene Positionslisten müssen im gespeicherten Text stehen.

@@ -44,6 +44,13 @@ HEADER_RE = re.compile(
 
 def _section_body(text: str, number: int, title: str) -> str:
     """Return a logical report section from either legacy or public five-part layout."""
+    if number == 3 and title.strip().casefold() == "ereignisradar":
+        public_event_blocks = list(re.finditer(
+            r"(?is)\[\[TRADING_RADAR_EVENTS_BEGIN\]\](.*?)\[\[TRADING_RADAR_EVENTS_END\]\]",
+            text,
+        ))
+        if len(public_event_blocks) == 1:
+            return public_event_blocks[0].group(1)
     expected = {index: name.casefold() for index, name in enumerate(SECTION_NAMES, start=1)}
     all_headings = list(HEADER_RE.finditer(text))
     headings = [
@@ -2590,6 +2597,10 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
             named_event.match(line)
             or compact_event_header.match(line)
             or (bullet.match(line) and not field_only.match(line))
+            or (
+                (match := bullet.match(line))
+                and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", match.group(1).strip())
+            )
             for line in section_lines
         )
         for line in section_lines:
@@ -2611,9 +2622,13 @@ def _validate_m05_m10(text: str, errors: list[str]) -> None:
                 match and not has_named_event_records
                 and re.match(r"(?i)^Datum\s*[:=]", match.group(1).strip())
             )
+            event_clock_header = bool(
+                match and re.match(r"(?i)^Ereignis[- ]Uhrzeit\s*[:=]", match.group(1).strip())
+            )
             starts_record = (
                 ((bool(match) and (not field_only.match(line) or date_led_record)) and not same_fomc_event)
                 or (bool(named_event.match(line)) and not field_only.match(line))
+                or event_clock_header
             )
             if not current and not starts_record:
                 if not line.strip() or preamble_heading.fullmatch(line.strip()):

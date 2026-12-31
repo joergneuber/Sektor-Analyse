@@ -27,6 +27,7 @@ import json
 import math
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -97,6 +98,40 @@ def _unavailable_close_series(ticker: str, reason_code: str) -> pd.Series:
     return series
 
 
+def _load_sqlite_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series | None:
+    """Return a validated SQLite close series, or None when no usable cache exists."""
+    db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
+    if not db_path.is_file():
+        return None
+    try:
+        from historical_ohlcv import load_history
+        cached = load_history(ticker, db_path=db_path)
+        cached_quality = cached.attrs.get("ohlcv_quality", {}) if hasattr(cached, "attrs") else {}
+        cached_status = str(cached_quality.get("quality_status", "UNVERIFIABLE")).upper()
+        if cached.empty or cached_status not in {"PASS", "PASS_WITH_EXCLUSIONS"}:
+            return None
+        cached.index = pd.to_datetime(cached.index, errors="coerce")
+        cached = cached.loc[~cached.index.isna()].sort_index()
+        cached = cached.loc[
+            (cached.index.date >= start) & (cached.index.date <= end)
+        ]
+        if "Close" not in cached.columns or cached.empty:
+            return None
+        series = pd.to_numeric(cached["Close"], errors="coerce").dropna().copy()
+        if series.empty:
+            return None
+        series.attrs["ohlcv_quality"] = cached_quality
+        series.attrs["benchmark_history_source"] = f"SQLite:{db_path.name}"
+        series.attrs["history_sources"] = cached.attrs.get("history_sources", {})
+        return series
+    except Exception as exc:
+        print(
+            f"BENCHMARK-SQLITE-CACHE={ticker} | UNAVAILABLE | "
+            f"{type(exc).__name__}: {exc}"
+        )
+        return None
+
+
 def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     """Lädt Schlusskurse robust für einen Zeitraum.
 
@@ -105,33 +140,9 @@ def _download_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series:
     fehlende Ticker bleibt der direkte Yahoo-Einzelabruf als Fallback. Alle
     Pfade bleiben am unveränderten OHLCV-Quality-Gate gebunden.
     """
-    db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
-    if db_path.is_file():
-        try:
-            from historical_ohlcv import load_history
-            cached = load_history(ticker, db_path=db_path)
-            cached_quality = cached.attrs.get("ohlcv_quality", {}) if hasattr(cached, "attrs") else {}
-            cached_status = str(cached_quality.get("quality_status", "UNVERIFIABLE")).upper()
-            if not cached.empty and cached_status in {"PASS", "PASS_WITH_EXCLUSIONS"}:
-                cached.index = pd.to_datetime(cached.index, errors="coerce")
-                cached = cached.loc[~cached.index.isna()].sort_index()
-                cached = cached.loc[
-                    (cached.index.date >= start) & (cached.index.date <= end)
-                ]
-                if "Close" in cached.columns and not cached.empty:
-                    series = pd.to_numeric(cached["Close"], errors="coerce").dropna().copy()
-                    series.attrs["ohlcv_quality"] = cached_quality
-                    series.attrs["benchmark_history_source"] = f"SQLite:{db_path.name}"
-                    series.attrs["history_sources"] = cached.attrs.get("history_sources", {})
-                    if not series.empty:
-                        return series
-        except Exception as exc:
-            # A cache read/quality failure is not hidden; Yahoo remains the
-            # separately quality-gated acquisition fallback below.
-            print(
-                f"BENCHMARK-SQLITE-CACHE={ticker} | UNAVAILABLE | "
-                f"{type(exc).__name__}: {exc}"
-            )
+    cached_series = _load_sqlite_close(ticker, start, end)
+    if cached_series is not None:
+        return cached_series
 
     end_exclusive = end + dt.timedelta(days=3)
     shared_history = _BENCHMARK_SHARED_HISTORY_PREFETCH.get(ticker)
@@ -522,34 +533,64 @@ def calculate_benchmark():
     eligible_tickers = sorted({x["ticker"] for x in expected if not x["reasons"] and x["ticker"]})
     histories = {}
     requested_history_tickers = sorted(set(eligible_tickers) | {BENCHMARK_TICKER})
+    history_start = STICHTAG - dt.timedelta(days=5)
     global _BENCHMARK_SHARED_HISTORY_PREFETCH
     _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
-    try:
-        from market_cache import get_yf_histories
-        shared_prefetch = get_yf_histories(requested_history_tickers)
-        if isinstance(shared_prefetch, dict):
-            _BENCHMARK_SHARED_HISTORY_PREFETCH = shared_prefetch
-        print(
-            "BENCHMARK-SHARED-CACHE-BATCH | "
-            f"requested={len(requested_history_tickers)} | "
-            f"available={len(_BENCHMARK_SHARED_HISTORY_PREFETCH)} | "
-            f"missing={len(set(requested_history_tickers) - set(_BENCHMARK_SHARED_HISTORY_PREFETCH))}"
-        )
-    except Exception as cache_exc:
-        # A failed shared-cache prefetch must not turn a missing value into a
-        # synthetic one. Existing per-ticker Yahoo fallback remains available.
-        print(
-            "BENCHMARK-SHARED-CACHE-BATCH=UNAVAILABLE | "
-            f"{type(cache_exc).__name__}: {cache_exc}"
-        )
-        _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
-    # EUNL.DE wird immer geladen, damit der tatsächlich letzte verfügbare
-    # Benchmark-Schlusskurs auch dann ausgewiesen werden kann, wenn keine
-    # Systemposition für den Tradevergleich qualifiziert ist.
+
+    # SQLite is the preferred local source. Inspect it before invoking the
+    # shared Yahoo batch: the previous order fetched period=max for every
+    # position even when a validated SQLite series already covered the window.
+    sqlite_started = time.perf_counter()
+    sqlite_histories = {}
+    unresolved_tickers = []
+    for ticker in requested_history_tickers:
+        cached_series = _load_sqlite_close(ticker, history_start, valuation_date)
+        if cached_series is not None:
+            sqlite_histories[ticker] = cached_series
+        else:
+            unresolved_tickers.append(ticker)
+    sqlite_seconds = time.perf_counter() - sqlite_started
+    print(
+        "BENCHMARK-SQLITE-PREFLIGHT | "
+        f"requested={len(requested_history_tickers)} | hits={len(sqlite_histories)} | "
+        f"unresolved={len(unresolved_tickers)} | seconds={sqlite_seconds:.3f}"
+    )
+
+    # Only symbols without a validated SQLite history reach the shared Yahoo
+    # cache. The existing per-symbol quality gate and direct fallback remain
+    # unchanged; no missing price is estimated or filled.
+    if unresolved_tickers:
+        batch_started = time.perf_counter()
+        try:
+            from market_cache import get_yf_histories
+            shared_prefetch = get_yf_histories(unresolved_tickers)
+            if isinstance(shared_prefetch, dict):
+                _BENCHMARK_SHARED_HISTORY_PREFETCH = shared_prefetch
+            print(
+                "BENCHMARK-SHARED-CACHE-BATCH | "
+                f"requested={len(unresolved_tickers)} | "
+                f"available={len(_BENCHMARK_SHARED_HISTORY_PREFETCH)} | "
+                f"missing={len(set(unresolved_tickers) - set(_BENCHMARK_SHARED_HISTORY_PREFETCH))} | "
+                f"seconds={time.perf_counter() - batch_started:.3f}"
+            )
+        except Exception as cache_exc:
+            print(
+                "BENCHMARK-SHARED-CACHE-BATCH=UNAVAILABLE | "
+                f"{type(cache_exc).__name__}: {cache_exc} | "
+                f"seconds={time.perf_counter() - batch_started:.3f}"
+            )
+            _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
+    else:
+        print("BENCHMARK-SHARED-CACHE-BATCH | skipped=all histories supplied by validated SQLite")
+
+    # EUNL.DE is always included above so the actual latest benchmark close is
+    # available even when no system position qualifies for the trade comparison.
     for ticker in requested_history_tickers:
         try:
-            histories[ticker] = _download_close(
-                ticker, STICHTAG - dt.timedelta(days=5), valuation_date
+            histories[ticker] = (
+                sqlite_histories[ticker]
+                if ticker in sqlite_histories
+                else _download_close(ticker, history_start, valuation_date)
             )
         except Exception as exc:
             print(f"WARNUNG: Benchmark-Kursdaten für {ticker} nicht ladbar: {exc}")
