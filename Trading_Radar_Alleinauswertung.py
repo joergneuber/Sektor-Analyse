@@ -24560,12 +24560,28 @@ def _trading_radar_vorbericht_delta_nicht_verifizierbar(report_text, *, hinweis=
     replacement = "\n".join(replacement_lines) + "\n"
     updated = text[:absolute_start] + replacement + text[absolute_end:]
 
+    # Older public reports can place an "ENTFALLEN AUS DER DELTA-LISTE"
+    # block after the first evidence heading. It is still predecessor-derived
+    # delta content and must be removed even though it lies beyond the first
+    # live-evidence boundary. Preserve all surrounding current evidence.
+    updated_headings = _trading_radar_public_section_matches(updated)
+    executive_start, executive_end = (
+        updated_headings[0].end(), updated_headings[1].start()
+    )
+    executive = updated[executive_start:executive_end]
+    entfallen_block = re.compile(
+        r"(?im)^[ \t]*ENTFALLEN AUS DER DELTA-LISTE\s*:\s*\n"
+        r"(?:^[ \t]*[-*]\s*(?:\[ENTFALLEN\]\s*)?.+\n?)*"
+    )
+    executive = entfallen_block.sub("", executive)
+    updated = updated[:executive_start] + executive + updated[executive_end:]
+
     updated_headings = _trading_radar_public_section_matches(updated)
     updated_body = updated[
         updated_headings[0].end():updated_headings[1].start()
     ]
     forbidden = re.search(
-        r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT)\]|"
+        r"(?i)\[(?:NEU|GEÄNDERT|UNVERÄNDERT|ENTFALLEN)\]|"
         r"ENTFALLEN AUS DER DELTA-LISTE\s*:",
         updated_body,
     )
@@ -31726,7 +31742,7 @@ def speichere_ergebnis(text, eingabedateien=None):
         post_render_delta_findings = []
         post_render_status_findings = []
         delta_clear_findings = []
-        if len(public_sections_after_render) == 5:
+        if len(_trading_radar_public_section_matches(text)) == 5:
             if vorbericht_text:
                 predecessor_markers = re.findall(
                     r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$",

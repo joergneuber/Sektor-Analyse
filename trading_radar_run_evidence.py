@@ -210,6 +210,7 @@ WORKFLOW_ACTION_REFS = {
     "Trading-Radar-Laufbericht als Historien-Artifact sichern": "actions/upload-artifact@v6",
     "Bitcoin Trading DE State speichern": "actions/cache/save@v5",
     "Gold/Silber YouTube State speichern": "actions/cache/save@v5",
+    "Trading-Radar Vorberichtvergleich-Diagnostik als Artifact sichern": "actions/upload-artifact@v6",
 }
 
 DIRECT_ENTRYPOINT_STEPS = {
