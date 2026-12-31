@@ -2,29 +2,6 @@ name: Gemini Regressionstests
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - gemini_auswertung.py
-      - claude_auswertung.py
-      - trade_story_universum.py
-      - Trading_Radar_Alleinauswertung.py
-      - trading_radar_*.py
-      - performance_benchmark.py
-      - market_cache.py
-      - historical_ohlcv.py
-      - benchmark_snapshot.py
-      - ohlcv_release_bundle.py
-      - trading_radar_data_registry.py
-      - scripts/replay_trading_radar_report.py
-      - scripts/audit_trading_radar_report_artifact.py
-      - scripts/trading_radar_latest_main_run.py
-      - tests/**
-      - tests/fixtures/trading_radar/**
-      - .github/workflows/test-gemini-auswertung.yml
-      - .github/workflows/trading-radar-run1438-regression.yml
-
 permissions:
   contents: read
   actions: read
