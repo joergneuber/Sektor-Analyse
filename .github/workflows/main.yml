@@ -1441,6 +1441,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      # Vergleichsdiagnostik separat und auch bei NICHT_FINAL dauerhaft als
+      # Run-Artefakt sichern. Die Sidecar-Datei ist rein beobachtend und
+      # verändert weder Reporttext noch fachliche Gates.
+      - name: Trading-Radar Vorberichtvergleich-Diagnostik als Artifact sichern
+        if: ${{ always() && hashFiles('*.vorbericht-diagnostic.json') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-vorbericht-diagnostik-${{ github.run_id }}
+          path: '*.vorbericht-diagnostic.json'
+          if-no-files-found: warn
+          retention-days: 90
+
       # YouTube-States erst nach bestandenem Trading-Radar-Report-Gate sichern.
       # Ein Exit 0 allein genügt nicht: bei fehlendem/ungültigem Bericht bleiben
       # neue Videos pending und werden im nächsten Lauf erneut verarbeitet.
