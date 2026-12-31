@@ -121,6 +121,53 @@ def test_update_database_bootstrap_and_incremental_without_network(tmp_path, mon
     assert stats2["missing"] == 0
 
 
+
+
+def test_detect_recent_gaps_ignores_unavailable_calendar_end_when_aggregating(
+    tmp_path, monkeypatch
+):
+    import historical_ohlcv as ho
+    import sqlite3
+
+    db = tmp_path / "calendar-mixed.sqlite"
+    ho.init_db(db)
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            for ticker in ("AAA", "BBB"):
+                conn.execute(
+                    "INSERT INTO instruments(ticker, first_date, last_date, row_count, last_update_utc, source) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (ticker, "2026-12-30", "2026-12-30", 1, "2026-12-31T00:00:00+00:00", "test"),
+                )
+                conn.execute(
+                    "INSERT INTO bars(ticker,date,open,high,low,close,volume,source) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (ticker, "2026-12-30", 10.0, 11.0, 9.0, 10.5, 100.0, "test"),
+                )
+    monkeypatch.setattr(
+        ho, "_calendar_name_for_ticker",
+        lambda ticker: "NO_END" if ticker == "AAA" else "HAS_END",
+    )
+    monkeypatch.setattr(
+        ho, "_previous_completed_session_date",
+        lambda calendar_name, as_of_date: None if calendar_name == "NO_END" else "2026-12-30",
+    )
+    monkeypatch.setattr(
+        ho, "_calendar_session_dates",
+        lambda calendar_name, start, end: ["2026-12-30"],
+    )
+
+    result = ho._detect_recent_trading_day_gaps(
+        db, ["AAA", "BBB"], lookback_days=90, as_of_date="2026-12-31"
+    )
+
+    assert result["calendar_unverified_tickers"] == ["AAA"]
+    assert result["lookback_end"] == "2026-12-30"
+    assert result["lookback_bounds_by_ticker"] == {
+        "BBB": {"start": "2026-12-30", "end": "2026-12-30"}
+    }
+
+
 def test_dynamic_universe_registration_and_discovery(tmp_path):
     import historical_ohlcv as ho
     dynamic = tmp_path / "historical_ohlcv_universe.json"

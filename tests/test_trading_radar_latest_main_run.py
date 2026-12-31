@@ -151,3 +151,88 @@ def test_non_cancelled_latest_main_run_without_artifact_still_fails_closed():
         assert "kein verfügbares" in str(exc) or "fehlen Artefakt-Metadaten" in str(exc)
     else:
         raise AssertionError("A failed latest run without report must not silently fall back")
+
+
+def test_main_skips_cancelled_run_without_artifact_and_marks_previous_report_stale(
+    monkeypatch, tmp_path
+):
+    latest_cancelled = _run(
+        52900499151, "2026-12-31T04:20:27Z", conclusion="cancelled"
+    )
+    previous = _run(
+        52899990000, "2026-12-31T03:00:00Z", conclusion="success"
+    )
+    payload = {"workflow_runs": [latest_cancelled, previous]}
+    calls = []
+
+    def fake_api(endpoint):
+        calls.append(endpoint)
+        if endpoint.endswith("/runs?branch=main&per_page=100"):
+            return payload
+        if endpoint.endswith("/runs/52900499151/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/runs/52899990000/artifacts?per_page=100"):
+            return {"artifacts": [{
+                "id": 9001,
+                "name": "trading-radar-FINAL-52899990000",
+                "expired": False,
+                "digest": "sha256:abc",
+            }]}
+        raise AssertionError(f"Unexpected API endpoint: {endpoint}")
+
+    output = tmp_path / "github-output.txt"
+    monkeypatch.setattr(_MODULE, "_gh_api", fake_api)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "joergneuber/Sektor-Analyse")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_SHA", "sha-current")
+
+    assert _MODULE.main() == 0
+    values = dict(
+        line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
+    )
+    assert values["run_id"] == "52899990000"
+    assert values["report_is_current"] == "false"
+    assert values["run_commit"] == "sha-52899990000"
+    assert calls == [
+        "repos/joergneuber/Sektor-Analyse/actions/workflows/main.yml/runs?branch=main&per_page=100",
+        "repos/joergneuber/Sektor-Analyse/actions/runs/52900499151/artifacts?per_page=100",
+        "repos/joergneuber/Sektor-Analyse/actions/runs/52899990000/artifacts?per_page=100",
+    ]
+
+
+def test_main_does_not_search_past_first_non_cancelled_run_without_artifact(
+    monkeypatch, tmp_path
+):
+    latest_cancelled = _run(
+        52900499151, "2026-12-31T04:20:27Z", conclusion="cancelled"
+    )
+    latest_non_cancelled = _run(
+        52899990000, "2026-12-31T03:00:00Z", conclusion="failure"
+    )
+    older_with_report = _run(
+        52890000000, "2026-12-30T20:00:00Z", conclusion="success"
+    )
+    payload = {"workflow_runs": [
+        latest_cancelled, latest_non_cancelled, older_with_report
+    ]}
+    calls = []
+
+    def fake_api(endpoint):
+        calls.append(endpoint)
+        if endpoint.endswith("/runs?branch=main&per_page=100"):
+            return payload
+        if endpoint.endswith("/runs/52900499151/artifacts?per_page=100"):
+            return {"artifacts": []}
+        if endpoint.endswith("/runs/52899990000/artifacts?per_page=100"):
+            return {"artifacts": []}
+        raise AssertionError("Older artifact must not be queried")
+
+    output = tmp_path / "github-output.txt"
+    monkeypatch.setattr(_MODULE, "_gh_api", fake_api)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "joergneuber/Sektor-Analyse")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_SHA", "sha-current")
+
+    assert _MODULE.main() == 1
+    assert not output.exists()
+    assert len(calls) == 3
