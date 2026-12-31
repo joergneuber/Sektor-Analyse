@@ -1728,7 +1728,10 @@ def _detect_recent_trading_day_gaps(
             key: value for key, value in reasons.items() if not key.startswith("__calendar__:")
         },
         "lookback_start": cutoff,
-        "lookback_end": max(completed_by_calendar.values(), default=None),
+        "lookback_end": max(
+            (value for value in completed_by_calendar.values() if value is not None),
+            default=None,
+        ),
         "lookback_bounds_by_ticker": lookback_bounds_by_ticker,
     }
 
