@@ -9,6 +9,7 @@ _PRODUCTION_SOURCE = Path(__file__).resolve().parents[1] / "Trading_Radar_Allein
 _PRODUCTION_TREE = ast.parse(_PRODUCTION_SOURCE.read_text(encoding="utf-8"))
 _HELPER_NAMES = {
     "_trading_radar_report_sections",
+    "_trading_radar_synchronize_public_current_metal_futures_quotes",
     "_trading_radar_parse_report_number",
     "_trading_radar_validate_precious_metal_futures_consistency",
     "_trading_radar_validate_current_breadth_consistency",
@@ -702,6 +703,43 @@ Thesen geprüft.
 # 5. Portfolio-Auswirkung
 Portfolio geprüft.
 """
+
+
+def test_current_gold_silver_quotes_in_sections_two_and_three_are_synchronized_to_snapshot():
+    report = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Snapshot-Vertrag: 2
+- Gold Future (GC=F) bei 2650.00 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber Future (SI=F) bei 31.25 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin Future (PL=F) bei 950.00 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium Future (PA=F) bei 900.00 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+[[TRADING_RADAR_EVENTS_BEGIN]]
+Keine relevanten Ereignisse.
+[[TRADING_RADAR_EVENTS_END]]
+2. Relative Stärke und Kapitalrotation
+- Edelmetalle: Korrektur. Gold Future (GC=F) bei 2649.00, Silber Future (SI=F) bei 31.10; Quelle: Yahoo Finance, Datenstichtag: 2026-12-29.
+3. Thesen, Szenarien und Vorschau
+Gegenbelege: Edelmetall-Futures (Gold Future (GC=F) bei 2649.00, Silber Future (SI=F) bei 31.10, Quelle: Yahoo Finance, Datenstichtag: 2026-12-29).
+Historischer Vorbericht: Gold Future (GC=F) bei 2500.00, Quelle: Yahoo Finance (GC=F), Datenstichtag: 2026-12-01.
+```TRADING_RADAR_THESEN_JSON
+{"counter_evidence":["Gold Future (GC=F) bei 2649.00, Silber Future (SI=F) bei 31.10, Quelle: Yahoo Finance, Datenstichtag: 2026-12-29"]}
+```
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+    sync = _HELPER_NAMESPACE[
+        "_trading_radar_synchronize_public_current_metal_futures_quotes"
+    ]
+    before = validate_precious_metal_futures_consistency(report)
+    assert any("weicht vom kanonischen Live-Snapshot ab" in item for item in before), before
+    synchronized = sync(report)
+    assert "Gold Future (GC=F) bei 2650.00" in synchronized
+    assert "Silber Future (SI=F) bei 31.25" in synchronized
+    assert "Historischer Vorbericht: Gold Future (GC=F) bei 2500.00, Quelle: Yahoo Finance (GC=F), Datenstichtag: 2026-12-01." in synchronized
+    assert validate_precious_metal_futures_consistency(synchronized) == []
 
 
 def test_five_part_current_metal_quote_in_section2_must_match_canonical_snapshot():

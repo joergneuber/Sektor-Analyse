@@ -298,6 +298,52 @@ def _load_production_event_normalizer():
     return namespace["_trading_radar_berichtsfelder_normalisieren"]
 
 
+def test_public_event_marker_normalization_adds_missing_time_to_each_event_record():
+    report = """1. Gesamtmarkt und Marktregime
+Marktregime: neutral.
+[[TRADING_RADAR_EVENTS_BEGIN]]
+- Ereignis-Uhrzeit: FOMC Zinsentscheid
+- Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+- Kennzahl: FOMC-Zinsentscheid / Zielkorridor Fed Funds Rate
+- Zeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)
+- Letzter Wert: NICHT VERFÜGBAR (Fed-Kalender bestätigt keinen vorherigen Zielkorridor)
+- Konsens: NICHT VERFÜGBAR (keine separat live verifizierte Futures-Quelle)
+
+- Ereignis: FOMC Pressekonferenz
+Event-ID: FOMC_PRESS_CONFERENCE
+Datum: 2027-01-27
+Uhrzeit: NICHT VERFÜGBAR (nicht live verifiziert)
+Zeitzone: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Kennzahl: FOMC Pressekonferenz / Erläuterung des Zinsentscheids
+Quelle: Federal Reserve, Projektkalender (nicht live verifiziert)
+Zeitraum: NICHT VERFÜGBAR (Sitzungstermin; kein statistischer Berichtszeitraum)
+Letzter Wert: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+Konsens: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)
+[[TRADING_RADAR_EVENTS_END]]
+
+2. Relative Stärke und Kapitalrotation
+Relative-Stärke-Matrix: geprüft.
+3. Thesen, Szenarien und Vorschau
+Thesenregister geprüft.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Positionen geprüft.
+"""
+    normalizer = _load_production_event_normalizer()
+    normalized = normalizer(report)
+    event_body = normalized.split("[[TRADING_RADAR_EVENTS_BEGIN]]", 1)[1].split(
+        "[[TRADING_RADAR_EVENTS_END]]", 1
+    )[0]
+    first_record = event_body.split("- Ereignis: FOMC Pressekonferenz", 1)[0]
+    assert "Uhrzeit: NICHT VERFÜGBAR" in first_record
+    assert "- Ereignis: FOMC Zinsentscheid" in first_record
+    assert "Ereignis-Uhrzeit:" not in first_record
+    assert "Datum: NICHT VERFÜGBAR" in first_record
+    errors = validate_report(normalized)
+    assert not any(error.startswith("M-08:") for error in errors), errors
+
+
 def test_full_production_event_normalization_order_keeps_wirkung_and_fomc_identity():
     report = """1. Trading-Radar
 Marktregime: restriktiv.
