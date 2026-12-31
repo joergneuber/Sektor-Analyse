@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import Trading_Radar_Alleinauswertung as radar
+
 from trading_radar_neuauswertung import (
     audit_market_first_content,
     ensure_structured_thesis_block,
@@ -211,3 +213,77 @@ def test_missing_macro_phase_remains_a_hard_failure():
     assert "MAKROPHASE: kanonischer Block fehlt" in validate_macro_phase_block(
         "Marktregime: neutral."
     )
+
+
+def test_run1498_final_metal_sync_updates_public_sections_and_persisted_thesis_register(tmp_path):
+    record = _thesis_record()
+    register_path = tmp_path / ".trading_radar_thesen.json"
+    register_path.write_text(
+        json.dumps(
+            {"schema_version": 1, "updated_at": record["updated_at"], "theses": [record]},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    thesis_payload = {
+        "schema_version": 1,
+        "data_cutoff": "2026-12-24T00:00:00+00:00",
+        "theses": [record],
+    }
+    stale = (
+        "Gold Future (GC=F) bei 3564.20, Silber Future (SI=F) bei 41.13, "
+        "Quelle: Yahoo Finance, Datenstichtag: 2026-12-29"
+    )
+    report = f"""1. Gesamtmarkt und Marktregime
+Wichtigste Gegenbelege: {stale}.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Snapshot-Vertrag: 2
+- Gold Future (GC=F) bei 3533.60 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber Future (SI=F) bei 40.27 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin Future (PL=F) bei 1379.20 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium Future (PA=F) bei 885.30 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+2. Relative Stärke und Kapitalrotation
+- Edelmetalle: Gegenbelege {stale}.
+
+3. Thesen, Szenarien und Vorschau
+Thesis ID: {record['thesis_id']} (Version {record['version']})
+Gegenbelege: {stale}
+```TRADING_RADAR_THESEN_JSON
+{json.dumps(thesis_payload, ensure_ascii=False, indent=2)}
+```
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+    repaired, result = radar._trading_radar_post_render_metal_snapshot_repair(
+        report, str(register_path), "2026-12-30T00:00:00+00:00"
+    )
+
+    assert "3564.20" not in repaired
+    assert "41.13" not in repaired
+    assert repaired.count("3533.60") >= 3
+    assert repaired.count("40.27") >= 3
+    assert result["updated"] is True
+    assert result["comparison_status"] == "PASS"
+
+    persisted = json.loads(register_path.read_text(encoding="utf-8"))
+    active = next(item for item in persisted["theses"] if item["active"])
+    assert active["version"] == record["version"] + 1
+    assert "3533.60" in active["counter_evidence"][0]
+    assert "40.27" in active["counter_evidence"][0]
+    assert "2026-12-30" in active["counter_evidence"][0]
+
+    # Re-running the repair is idempotent and must not create another version.
+    repaired_again, second_result = radar._trading_radar_post_render_metal_snapshot_repair(
+        repaired, str(register_path), "2026-12-30T00:00:00+00:00"
+    )
+    assert repaired_again == repaired
+    assert second_result is None
+    persisted_again = json.loads(register_path.read_text(encoding="utf-8"))
+    active_again = next(item for item in persisted_again["theses"] if item["active"])
+    assert active_again["version"] == active["version"]

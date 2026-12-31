@@ -878,3 +878,70 @@ def test_final_metal_snapshot_sync_runs_after_last_text_repair():
     assert final_sync_lines, "Futures-Snapshot-Synchronisierung muss nach der letzten Textreparatur laufen"
     assert final_validation_lines, "Futures-Konsistenz muss nach der letzten Synchronisierung geprüft werden"
     assert min(final_validation_lines) > max(final_sync_lines)
+
+
+def test_five_part_section1_current_metal_quote_is_synchronized_and_validated():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Gegenbelege: Gold Future (GC=F) bei 3564.20, Silber Future (SI=F) bei 41.13, Quelle: Yahoo Finance, Datenstichtag: 2026-12-29.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Snapshot-Vertrag: 2
+- Gold Future (GC=F) bei 3533.60 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber Future (SI=F) bei 40.27 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin Future (PL=F) bei 1379.20 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium Future (PA=F) bei 885.30 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-30; Status: AVAILABLE; Börsenkalender: NYMEX
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Rotation geprüft.
+3. Thesen, Szenarien und Vorschau
+Thesen geprüft.
+4. Technische Kandidaten und Trading
+Keine Kandidaten.
+5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+    findings_before = _HELPER_NAMESPACE[
+        "_trading_radar_validate_precious_metal_futures_consistency"
+    ](report)
+    assert any("GC=F" in item and "Abschnitt 1" in item for item in findings_before)
+    assert any("SI=F" in item and "Abschnitt 1" in item for item in findings_before)
+
+    repaired = _HELPER_NAMESPACE[
+        "_trading_radar_synchronize_public_current_metal_futures_quotes"
+    ](report)
+    assert "3564.20" not in repaired
+    assert "41.13" not in repaired
+    assert not _HELPER_NAMESPACE[
+        "_trading_radar_validate_precious_metal_futures_consistency"
+    ](repaired)
+
+
+def test_final_metal_snapshot_repair_is_reachable_in_five_part_branch_before_final_write():
+    function = next(
+        node for node in _PRODUCTION_TREE.body
+        if isinstance(node, ast.FunctionDef) and node.name == "speichere_ergebnis"
+    )
+    call_lines = {
+        node.func.id: node.lineno
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    assert "_trading_radar_post_render_metal_snapshot_repair" in call_lines
+    assert "_trading_radar_post_render_sector_rs_polarity_repair" in call_lines
+    assert (
+        call_lines["_trading_radar_post_render_metal_snapshot_repair"]
+        > call_lines["_trading_radar_post_render_sector_rs_polarity_repair"]
+    )
+
+    final_writes = []
+    for node in ast.walk(function):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            context = item.context_expr
+            if not isinstance(context, ast.Call) or not isinstance(context.func, ast.Name):
+                continue
+            if context.func.id == "open" and context.args:
+                if isinstance(context.args[0], ast.Name) and context.args[0].id == "radar_output":
+                    final_writes.append(node.lineno)
+    assert final_writes
+    assert call_lines["_trading_radar_post_render_metal_snapshot_repair"] < max(final_writes)
