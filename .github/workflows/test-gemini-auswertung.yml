@@ -2,6 +2,28 @@ name: Gemini Regressionstests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - gemini_auswertung.py
+      - claude_auswertung.py
+      - trade_story_universum.py
+      - Trading_Radar_Alleinauswertung.py
+      - trading_radar_*.py
+      - performance_benchmark.py
+      - market_cache.py
+      - historical_ohlcv.py
+      - benchmark_snapshot.py
+      - ohlcv_release_bundle.py
+      - trading_radar_data_registry.py
+      - scripts/replay_trading_radar_report.py
+      - scripts/audit_trading_radar_report_artifact.py
+      - scripts/trading_radar_latest_main_run.py
+      - tests/**
+      - tests/fixtures/trading_radar/**
+      - .github/workflows/test-gemini-auswertung.yml
+      - .github/workflows/trading-radar-run1438-regression.yml
 
 permissions:
   contents: read
@@ -13,7 +35,7 @@ jobs:
   historical-replay-regression:
     name: Historischer Replay und Code-Regression
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
 
     steps:
       - name: Repository auschecken
@@ -24,23 +46,27 @@ jobs:
       - name: Python einrichten
         uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.13'
 
       - name: Testabhängigkeiten installieren
+        id: dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pandas==3.0.6 numpy==2.4.6 requests scipy alpaca-py==0.45.0 exchange-calendars==4.13.2 lxml pyyaml openpyxl
-          python -m pip install google-genai google-auth google-api-python-client
+          python -m pip install alpaca-py==0.45.0 "pandas<3.1" exchange-calendars==4.13.2 google-auth-oauthlib google-api-python-client google-auth-httplib2 groq yfinance scipy scikit-learn google-genai requests lxml xlrd cme-fedwatch openpyxl pyyaml pytest
 
       - name: Installierte Kernversionen dokumentieren
         run: python -c "import sys, numpy, pandas, exchange_calendars; print('Python:', sys.version); print('NumPy:', numpy.__version__); print('Pandas:', pandas.__version__); print('exchange_calendars:', exchange_calendars.__version__)"
 
       - name: Syntax aller Python-Dateien prüfen
+        id: compileall
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m compileall -q .
 
       # Fest gepinnter historischer Fehlbericht. Kein Fallback auf den neuesten
       # Hauptlauf: genau der damalige Fehlerfall wird gegen aktuellen Code geprüft.
       - name: "Historischen Originalbericht #506095 herunterladen"
+        id: historical_source
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: trading-radar-NICHT_FINAL-50609516198
@@ -49,7 +75,8 @@ jobs:
           path: historical-replay/source
 
       - name: Historischen Bericht unverändert verifizieren und mit aktuellem Code replayen
-        id: historical-replay
+        id: historical_replay
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.historical_source.outcome == 'success' }}
         run: |
           set -euo pipefail
           mapfile -t reports < <(find historical-replay/source -type f -name '*.txt' -print)
@@ -75,11 +102,13 @@ jobs:
             --expected-macro-sha256 43365eac32fe40d09c580e616bad1d09fc34daed23cd05b4352ee1d87e4f5d81
 
       - name: Bitcoin-/Edelmetall-Test separat ausführen
-        id: bitcoin-metals
+        id: bitcoin_metals
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python tests/test_bitcoin_edelmetall_sections.py gemini_auswertung.py
 
       - name: Übrige Tests im tests-Ordner ausführen (Warnungen als Fehler)
-        id: pytest
+        id: pytest_all
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m pytest -v -W error tests/ --ignore=tests/test_bitcoin_edelmetall_sections.py
 
       - name: Replay-Ergebnis als Prüfartefakt sichern
@@ -94,12 +123,18 @@ jobs:
       - name: Code-Regression verbindlich bewerten
         if: ${{ always() }}
         env:
-          REPLAY_OUTCOME: ${{ steps.historical-replay.outcome }}
-          BITCOIN_OUTCOME: ${{ steps.bitcoin-metals.outcome }}
-          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+          DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          COMPILE_OUTCOME: ${{ steps.compileall.outcome }}
+          SOURCE_OUTCOME: ${{ steps.historical_source.outcome }}
+          REPLAY_OUTCOME: ${{ steps.historical_replay.outcome }}
+          BITCOIN_OUTCOME: ${{ steps.bitcoin_metals.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest_all.outcome }}
         run: |
           set -euo pipefail
-          echo "CODE_REGRESSION | historical_replay=$REPLAY_OUTCOME | bitcoin_metals=$BITCOIN_OUTCOME | pytest=$PYTEST_OUTCOME"
+          echo "CODE_REGRESSION | dependencies=$DEPENDENCIES_OUTCOME | compileall=$COMPILE_OUTCOME | historical_source=$SOURCE_OUTCOME | historical_replay=$REPLAY_OUTCOME | bitcoin_metals=$BITCOIN_OUTCOME | pytest=$PYTEST_OUTCOME"
+          [ "$DEPENDENCIES_OUTCOME" = "success" ] || { echo "::error::Testabhängigkeiten konnten nicht installiert werden."; exit 1; }
+          [ "$COMPILE_OUTCOME" = "success" ] || { echo "::error::Syntaxprüfung fehlgeschlagen."; exit 1; }
+          [ "$SOURCE_OUTCOME" = "success" ] || { echo "::error::Historischer Originalbericht konnte nicht geladen werden."; exit 1; }
           [ "$REPLAY_OUTCOME" = "success" ] || { echo "::error::Historischer Bericht erreicht mit aktuellem Code keinen FINAL_CANDIDATE-Status."; exit 1; }
           [ "$BITCOIN_OUTCOME" = "success" ] || { echo "::error::Bitcoin-/Edelmetall-Test fehlgeschlagen."; exit 1; }
           [ "$PYTEST_OUTCOME" = "success" ] || { echo "::error::Pytest-Regression fehlgeschlagen."; exit 1; }
@@ -122,12 +157,12 @@ jobs:
       - name: Python einrichten
         uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.13'
 
       - name: Audit-Abhängigkeiten installieren
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pandas==3.0.6 numpy==2.4.6 requests scipy alpaca-py==0.45.0 exchange-calendars==4.13.2 lxml pyyaml openpyxl
+          python -m pip install alpaca-py==0.45.0 "pandas<3.1" exchange-calendars==4.13.2 google-auth-oauthlib google-api-python-client google-auth-httplib2 groq yfinance scipy scikit-learn google-genai requests lxml xlrd cme-fedwatch openpyxl pyyaml pytest
 
       - name: Letzten Hauptlauf statusunabhängig ermitteln
         id: latest-main-run
