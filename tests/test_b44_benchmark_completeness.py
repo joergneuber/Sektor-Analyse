@@ -166,7 +166,22 @@ def test_benchmark_prefers_validated_sqlite_history_before_direct_yahoo(monkeypa
         "2026-11-30": "Yahoo:yfinance:EUNL.DE",
     }
     monkeypatch.setattr(
-        "historical_ohlcv.load_history", lambda ticker, db_path: cached.copy()
+        "historical_ohlcv.load_recent_history",
+        lambda ticker, db_path, window_sessions: cached.copy(),
+    )
+    monkeypatch.setattr(
+        "ohlcv_quality_gate.apply_ohlcv_quality_gate",
+        lambda frame, ticker, **kwargs: (
+            frame.copy(),
+            type("Quality", (), {
+                "quality_status": "PASS",
+                "to_dict": lambda self: {"quality_status": "PASS", "reason_codes": []},
+            })(),
+        ),
+    )
+    monkeypatch.setattr(
+        "ohlcv_quality_gate.historical_frame_as_of",
+        lambda frame, ticker: pd.Timestamp("2026-12-01T00:00:00Z"),
     )
     monkeypatch.setattr(
         benchmark.yf, "download",
@@ -264,9 +279,10 @@ def test_incomplete_ohlcv_quality_gate_is_reported_as_exclusion_reason(monkeypat
     assert "benchmark_quality_incomplete" in reasons
     assert "benchmark_quality_latest_expected_bar_invalid" in reasons
     assert "benchmark_quality_valid_ratio_below_95_percent" in reasons
+    assert "Benchmark-Berechnung wegen fehlender aktueller, zeitlich kompatibler Kursdaten nicht möglich." in result["text"]
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert any("nicht vollständig berechnet" in error for error in errors)
+    assert errors == []
 
 
 def test_existing_etf_etc_freshness_grace_is_visible_not_replaced_by_new_threshold(monkeypatch, tmp_path):
@@ -554,7 +570,7 @@ def _valid_evidence(status="fully", expected=1, calculated=1, excluded=0, positi
     ])
 
 
-def test_report_gate_rejects_ok_true_for_partial_data_basis():
+def test_report_gate_accepts_unavailable_partial_benchmark_but_rejects_tampered_ok_flag():
     full = _valid_evidence()
     identity = "1111111111111111"
     excluded = (
@@ -571,14 +587,32 @@ def test_report_gate_rejects_ok_true_for_partial_data_basis():
     partial = partial.replace(
         "Benchmark-Positionen: expected=1; calculated=1; excluded=0; out_of_scope=0",
         "Benchmark-Positionen: expected=2; calculated=1; excluded=1; out_of_scope=0",
-    ).replace("Benchmark-Außerhalb-Bewertungszeitraum: 0", "Benchmark-Außerhalb-Bewertungszeitraum: 0")
+    )
+    partial = partial.replace(
+        "Ø System-Performance: +10,00 %", "Ø System-Performance: NICHT VERFÜGBAR"
+    ).replace(
+        "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: +10,00 %",
+        "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: NICHT VERFÜGBAR",
+    ).replace("Out-/Underperformance: +0,00 %", "Out-/Underperformance: NICHT VERFÜGBAR")
     partial = partial.replace(
         "Benchmark-Fehlende-Startpreise: KEINE",
         f"Benchmark-Fehlende-Startpreise: {identity}",
+    )
+    partial = partial.replace("LIVE-BENCHMARK vs. MSCI WORLD\n",
+        "LIVE-BENCHMARK vs. MSCI WORLD\n"
+        "Benchmark-Hinweis: Benchmark-Berechnung wegen fehlender aktueller, zeitlich kompatibler Kursdaten nicht möglich.\n")
+    partial = partial.replace(
+        "; system_start_price=100.0000000000; system_end_price=110.0000000000; "
+        "system_quality_status=PASS; system_quality_reasons=none; "
+        "benchmark_quality_status=PASS; benchmark_quality_reasons=none; "
+        "benchmark_start_price=200.0000000000; benchmark_end_price=220.0000000000; "
+        "system_return=10.0000000000; benchmark_return=10.0000000000; delta=0.0000000000",
+        "; system_quality_status=PASS; system_quality_reasons=none; "
+        "benchmark_quality_status=PASS; benchmark_quality_reasons=none",
     ) + "\n" + excluded
-    valid_errors = []
-    report_gate._validate_live_benchmark_completeness(partial, valid_errors)
-    assert any("nicht vollständig berechnet" in error for error in valid_errors)
+    errors = []
+    report_gate._validate_live_benchmark_completeness(partial, errors)
+    assert errors == [], errors
 
     tampered = partial.replace("Benchmark-ok: false", "Benchmark-ok: true")
     errors = []
@@ -592,7 +626,7 @@ def test_report_gate_accepts_complete_b44_evidence():
     assert errors == []
 
 
-def test_partial_calculation_is_explicit_and_gate_accepts_auditable_subset(monkeypatch, tmp_path):
+def test_partial_calculation_is_explicit_unavailable_and_does_not_block_report_finality(monkeypatch, tmp_path):
     option = _base_row(
         Ticker="FCX", Produkt_Typ="Optionsschein", OS_WKN="PK9UHB",
         OS_Einstiegskurs="1.19", OS_Aktueller_Kurs="1.29",
@@ -604,18 +638,50 @@ def test_partial_calculation_is_explicit_and_gate_accepts_auditable_subset(monke
     assert result["status"] == "partial"
     assert result["ok"] is False
     assert (result["expected_count"], result["calculated_count"], result["excluded_count"]) == (2, 1, 1)
+    assert "Benchmark-Berechnung wegen fehlender aktueller, zeitlich kompatibler Kursdaten nicht möglich." in result["text"]
+    assert "Ø System-Performance: NICHT VERFÜGBAR" in result["text"]
+    assert "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: NICHT VERFÜGBAR" in result["text"]
+    assert "TRADE-DETAILS" not in result["text"]
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert any("nicht vollständig berechnet" in error for error in errors)
+    assert errors == []
+
+
+def test_partial_benchmark_does_not_block_overall_report_gate_when_other_sections_pass(
+    monkeypatch, tmp_path,
+):
+    option = _base_row(
+        Ticker="FCX", Produkt_Typ="Optionsschein", OS_WKN="PK9UHB",
+        OS_Einstiegskurs="1.19", OS_Aktueller_Kurs="1.29",
+    )
+    result, _ = _run(
+        monkeypatch, tmp_path, [_base_row(), option],
+        {"AAA": _history(), "FCX": _history(), "EUNL.DE": _history((200, 220))},
+    )
+    fixture_path = Path(__file__).with_name("test_trading_radar_report_gate.py")
+    spec = importlib.util.spec_from_file_location("b44_partial_finality_fixture", fixture_path)
+    fixture_module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(fixture_module)
+    report = fixture_module.report_fixture(ohlcv_warning=True)
+    marker = (
+        "Portfolio-Gesamtperformance: NICHT VERFÜGBAR; "
+        "Ø Positionsperformance: NICHT VERFÜGBAR."
+    )
+    assert marker in report
+    report = report.replace(marker, marker + "\n" + result["text"])
+    errors = report_gate.validate_report(report)
+    assert not any(error.startswith("B44:") for error in errors), errors
 
 
 def test_failed_empty_calculation_is_validly_reported_but_never_ok(monkeypatch, tmp_path):
     result, _ = _run(monkeypatch, tmp_path, [], {})
     assert result["status"] == "failed"
     assert result["ok"] is False
+    assert "Benchmark-Berechnung wegen fehlender aktueller, zeitlich kompatibler Kursdaten nicht möglich." in result["text"]
     errors = []
     report_gate._validate_live_benchmark_completeness(result["text"], errors)
-    assert any("nicht vollständig berechnet" in error for error in errors)
+    assert errors == []
 
 
 def test_report_gate_rejects_count_mismatch_and_missing_exclusion_reason():

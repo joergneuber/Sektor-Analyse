@@ -742,6 +742,39 @@ Portfolio geprüft.
     assert validate_precious_metal_futures_consistency(synchronized) == []
 
 
+def test_current_metal_quote_with_legacy_datenstand_is_rebound_to_snapshot():
+    report = _five_part_report_with_metal_quotes(
+        "Gold Future (GC=F) bei 2649.00 USD; Datenstand: 2026-12-29; "
+        "Makrokommentar: Datenstand 2026-12-29.",
+        "Silber Future (SI=F) bei 31.10 USD; Datenstand: 2026-12-29.",
+    ).replace("Datenstichtag: 2026-12-29", "Datenstichtag: 2026-12-30")
+    sync = _HELPER_NAMESPACE[
+        "_trading_radar_synchronize_public_current_metal_futures_quotes"
+    ]
+    synchronized = sync(report)
+    assert "Gold Future (GC=F) bei 2650.00 USD; Datenstand: 2026-12-29" not in synchronized
+    assert "Gold Future (GC=F) bei 2650.00 USD; Datenstand: 2026-12-30" in synchronized
+    assert "Silber Future (SI=F) bei 31.25 USD; Datenstand: 2026-12-30" in synchronized
+    assert "Makrokommentar: Datenstand 2026-12-29" in synchronized
+    assert validate_precious_metal_futures_consistency(synchronized) == []
+
+
+def test_current_metal_quotes_in_portfolio_section_are_synchronized_to_snapshot():
+    report = _five_part_report_with_metal_quotes(
+        "Keine aktuellen Metallnotierungen.", "Keine aktuellen Metallnotierungen."
+    ).replace(
+        "Portfolio geprüft.",
+        "Portfolio: Gold Future (GC=F) bei 2649.00 USD; Datenstand: 2026-12-29.",
+    )
+    sync = _HELPER_NAMESPACE[
+        "_trading_radar_synchronize_public_current_metal_futures_quotes"
+    ]
+    synchronized = sync(report)
+    assert "Gold Future (GC=F) bei 2650.00 USD" in synchronized
+    assert "Datenstichtag: 2026-12-29" in synchronized
+    assert validate_precious_metal_futures_consistency(synchronized) == []
+
+
 def test_five_part_current_metal_quote_in_section2_must_match_canonical_snapshot():
     report = _five_part_report_with_metal_quotes(
         "Silber Future (SI=F) bei 32.10 USD; Quelle: Yahoo Finance (SI=F); "
@@ -817,3 +850,31 @@ def test_legacy_current_metal_quote_in_section4_must_match_canonical_snapshot():
     )
     findings = validate_precious_metal_futures_consistency(report)
     assert any("GC=F" in item and "Abschnitt 4" in item for item in findings), findings
+
+
+def test_final_metal_snapshot_sync_runs_after_last_text_repair():
+    function = next(
+        node for node in _PRODUCTION_TREE.body
+        if isinstance(node, ast.FunctionDef) and node.name == "speichere_ergebnis"
+    )
+    calls = []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            calls.append((node.func.id, node.lineno))
+    duplicate_repair_line = max(
+        line for name, line in calls
+        if name == "_repariere_doppelte_pflichtunterabschnitte"
+    )
+    final_sync_lines = [
+        line for name, line in calls
+        if name == "_trading_radar_synchronize_public_current_metal_futures_quotes"
+        and line > duplicate_repair_line
+    ]
+    final_validation_lines = [
+        line for name, line in calls
+        if name == "_trading_radar_validate_precious_metal_futures_consistency"
+        and line > duplicate_repair_line
+    ]
+    assert final_sync_lines, "Futures-Snapshot-Synchronisierung muss nach der letzten Textreparatur laufen"
+    assert final_validation_lines, "Futures-Konsistenz muss nach der letzten Synchronisierung geprüft werden"
+    assert min(final_validation_lines) > max(final_sync_lines)

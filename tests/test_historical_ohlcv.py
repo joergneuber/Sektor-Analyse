@@ -2304,3 +2304,54 @@ def test_position_exception_mode_rejects_unclassified_global_or_unknown_failure(
         "--allow-position-exceptions", "--exception-report", str(output),
     ])
     assert ho.main() == 1
+
+
+def test_recent_history_quality_gate_matches_full_history_current_252_session_result(
+    tmp_path, monkeypatch,
+):
+    import historical_ohlcv as ho
+    import ohlcv_quality_gate as quality_gate
+
+    db = tmp_path / "benchmark-window.sqlite"
+    ho.init_db(db)
+    sessions = ho._calendar_session_dates("XNYS", "2024-01-02", "2026-12-30")
+    dates = pd.to_datetime(sessions[-600:])
+    values = range(100, 100 + len(dates))
+    frame = pd.DataFrame(
+        {
+            "Open": [float(v) for v in values],
+            "High": [float(v) + 2.0 for v in values],
+            "Low": [float(v) - 1.0 for v in values],
+            "Close": [float(v) + 1.0 for v in values],
+            "Adj Close": [float(v) + 1.0 for v in values],
+            "Volume": [100000] * len(dates),
+        },
+        index=dates,
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        with conn:
+            assert ho._upsert_frames(conn, {"AAPL": frame}, source="fixture") == len(frame)
+
+    registry = tmp_path / "quality_registry.csv"
+    registry.write_text("ticker,date,classification,reason_codes\n", encoding="utf-8")
+    gap_registry = tmp_path / "quality_gap_registry.csv"
+    gap_registry.write_text("ticker,missing_date,timeframe,quality_class\n", encoding="utf-8")
+    monkeypatch.setattr(quality_gate, "DEFAULT_REGISTRY", registry)
+    monkeypatch.setattr(quality_gate, "DEFAULT_GAP_REGISTRY", gap_registry)
+
+    full = ho.load_history("AAPL", db)
+    recent_raw = ho.load_recent_history("AAPL", db, window_sessions=252)
+    recent, recent_quality = quality_gate.apply_ohlcv_quality_gate(
+        recent_raw, "AAPL", window_sessions=252, require_structure=False,
+        preserve_expected_sessions=True, full_history=False,
+        as_of=quality_gate.historical_frame_as_of(recent_raw, "AAPL"),
+    )
+
+    assert full.attrs["ohlcv_quality"] == recent_quality.to_dict()
+    assert 252 <= len(recent) < len(full)
+    pd.testing.assert_index_equal(full.loc[recent.index].index, recent.index)
+    pd.testing.assert_frame_equal(
+        full.loc[recent.index, list(recent.columns)].reset_index(drop=True),
+        recent.reset_index(drop=True),
+        check_dtype=False,
+    )
