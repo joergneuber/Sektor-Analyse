@@ -721,12 +721,13 @@ def test_m03_source_inventory_cannot_be_complete_when_required_scanner_family_is
 
 def test_m05_exclusive_mode_uses_one_register_update_and_never_overwrites_processed_report():
     source = (ROOT / "Trading_Radar_Alleinauswertung.py").read_text(encoding="utf-8")
-    first_update = source.index("register_result = update_register(")
-    strict_check = source.rfind("strict_thesis_findings = validate_radar_report_strict(text)", 0, first_update)
-    validation_guard = source.rfind("elif validation_errors:", 0, first_update)
+    strict_check = source.index("strict_thesis_findings = validate_radar_report_strict(text)")
+    first_update = source.index("register_result = update_register(", strict_check)
+    strict_guard = source.index("if strict_thesis_findings:", strict_check, first_update)
     second_save_guard = source.index('and not globals().get("_GEMINI_TRADING_RADAR_ONLY_MODE")')
     exclusive_skip = source.index("kein zweites Registerupdate")
-    assert strict_check >= 0 and validation_guard < strict_check
+    assert strict_guard > strict_check
+    assert strict_guard < first_update
     assert "Thesis lifecycle is independent of unrelated report blockers" in source
     assert second_save_guard > first_update
     assert exclusive_skip > second_save_guard
