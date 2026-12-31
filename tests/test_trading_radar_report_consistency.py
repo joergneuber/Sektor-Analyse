@@ -676,3 +676,106 @@ def test_five_part_section_mapping_extracts_event_subblock_and_relative_strength
     assert "Relative-Stärke-Matrix" in sections[4]
     assert "JETZT TECHNISCH PRÜFEN" in sections[5]
     assert "Portfolio wird" in sections[6]
+
+
+def _five_part_report_with_metal_quotes(section2: str, section4: str) -> str:
+    snapshot_rows = """- Snapshot-Vertrag: 2; Edelmetall-Futures: GC=F, SI=F, PL=F, PA=F.
+- Gold Future (GC=F) bei 2650.00 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber Future (SI=F) bei 31.25 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin Future (PL=F) bei 990.00 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium Future (PA=F) bei 1020.00 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX"""
+    return f"""# 1. Gesamtmarkt und Marktregime
+Marktregime geprüft.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+{snapshot_rows}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+# 2. Relative Stärke und Kapitalrotation
+{section2}
+
+# 3. Thesen, Szenarien und Vorschau
+Thesen geprüft.
+
+# 4. Technische Kandidaten und Trading
+{section4}
+
+# 5. Portfolio-Auswirkung
+Portfolio geprüft.
+"""
+
+
+def test_five_part_current_metal_quote_in_section2_must_match_canonical_snapshot():
+    report = _five_part_report_with_metal_quotes(
+        "Silber Future (SI=F) bei 32.10 USD; Quelle: Yahoo Finance (SI=F); "
+        "Datenstichtag: 2026-12-29.",
+        "Keine aktuelle Edelmetallnotierung.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert any("SI=F" in item and "Abschnitt 2" in item for item in findings), findings
+
+
+def test_five_part_current_metal_quote_in_section4_must_match_canonical_snapshot():
+    report = _five_part_report_with_metal_quotes(
+        "Keine aktuelle Edelmetallnotierung.",
+        "Gold Future (GC=F) bei 2649.00 USD; Quelle: Yahoo Finance (GC=F); "
+        "Datenstichtag: 2026-12-29.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert any("GC=F" in item and "Abschnitt 4" in item for item in findings), findings
+
+
+def test_five_part_current_metal_quotes_matching_canonical_snapshot_are_accepted():
+    report = _five_part_report_with_metal_quotes(
+        "Gold Future (GC=F) bei 2650.00 USD; Quelle: Yahoo Finance (GC=F); "
+        "Datenstichtag: 2026-12-29.\n"
+        "Silber Future (SI=F) bei 31.25 USD; Quelle: Yahoo Finance (SI=F); "
+        "Datenstichtag: 2026-12-29.",
+        "Gold Future (GC=F) bei 2650.00 USD; Quelle: Yahoo Finance (GC=F); "
+        "Datenstichtag: 2026-12-29.\n"
+        "Silber Future (SI=F) bei 31.25 USD; Quelle: Yahoo Finance (SI=F); "
+        "Datenstichtag: 2026-12-29.",
+    )
+    assert validate_precious_metal_futures_consistency(report) == []
+
+
+def _legacy_report_with_metal_quotes(section2: str, section4: str) -> str:
+    snapshot_rows = """- Snapshot-Vertrag: 2; Edelmetall-Futures: GC=F, SI=F, PL=F, PA=F.
+- Gold Future (GC=F) bei 2650.00 USD | Quelle: Yahoo Finance (GC=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Silber Future (SI=F) bei 31.25 USD | Quelle: Yahoo Finance (SI=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: COMEX
+- Platin Future (PL=F) bei 990.00 USD | Quelle: Yahoo Finance (PL=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX
+- Palladium Future (PA=F) bei 1020.00 USD | Quelle: Yahoo Finance (PA=F); Datenstichtag: 2026-12-29; Status: AVAILABLE; Börsenkalender: NYMEX"""
+    return f"""# 1. Trading-Radar
+Marktregime geprüft.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+{snapshot_rows}
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+
+# 2. Thesen-Update
+{section2}
+
+# 3. Ereignisradar
+Keine relevanten Ereignisse.
+
+# 4. Assetklassenvergleich
+{section4}
+"""
+
+
+def test_legacy_current_metal_quote_in_section2_must_match_canonical_snapshot():
+    report = _legacy_report_with_metal_quotes(
+        "Silber Future (SI=F) bei 32.10 USD; Quelle: Yahoo Finance (SI=F); "
+        "Datenstichtag: 2026-12-29.",
+        "Keine aktuelle Edelmetallnotierung.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert any("SI=F" in item and "Abschnitt 2" in item for item in findings), findings
+
+
+def test_legacy_current_metal_quote_in_section4_must_match_canonical_snapshot():
+    report = _legacy_report_with_metal_quotes(
+        "Keine aktuelle Edelmetallnotierung.",
+        "Gold Future (GC=F) bei 2649.00 USD; Quelle: Yahoo Finance (GC=F); "
+        "Datenstichtag: 2026-12-29.",
+    )
+    findings = validate_precious_metal_futures_consistency(report)
+    assert any("GC=F" in item and "Abschnitt 4" in item for item in findings), findings
