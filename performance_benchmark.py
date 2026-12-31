@@ -46,6 +46,7 @@ OUTPUT_FILE = Path("Benchmark_Live.txt")
 # Filled once per calculation by the process-wide shared Yahoo max-history cache.
 # A missing key falls back to the existing independently quality-gated fetch.
 _BENCHMARK_SHARED_HISTORY_PREFETCH: dict[str, pd.DataFrame] = {}
+_BENCHMARK_SQLITE_LOAD_TIMINGS: dict[str, dict[str, float | str]] = {}
 
 OPEN_REQUIRED_COLUMNS = {
     "Ticker", "Name", "Status", "Einstiegsdatum", "Einstieg",
@@ -100,12 +101,58 @@ def _unavailable_close_series(ticker: str, reason_code: str) -> pd.Series:
 
 def _load_sqlite_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series | None:
     """Return a validated SQLite close series, or None when no usable cache exists."""
+    global _BENCHMARK_SQLITE_LOAD_TIMINGS
     db_path = Path(os.environ.get("NMM_HISTORICAL_OHLCV_DB", "historical_ohlcv.sqlite"))
     if not db_path.is_file():
+        _BENCHMARK_SQLITE_LOAD_TIMINGS[str(ticker).strip().upper()] = {
+            "sql_seconds": 0.0, "quality_gate_seconds": 0.0, "quality_status": "NO_DB"
+        }
         return None
     try:
-        from historical_ohlcv import load_history
-        cached = load_history(ticker, db_path=db_path)
+        from historical_ohlcv import load_recent_history
+        from ohlcv_quality_gate import apply_ohlcv_quality_gate, historical_frame_as_of
+
+        # The benchmark only uses the current 252-session quality window.
+        # Reading and validating the entire multi-year history for every one
+        # of ~50 positions was the dominant 22m58s bottleneck in run #1496.
+        # Reuse the repository's existing raw recent-history loader, then run
+        # the same strict central gate once over the unchanged 252-session
+        # policy. No data is filled, estimated, or exempted.
+        sql_started = time.perf_counter()
+        recent = load_recent_history(ticker, db_path=db_path, window_sessions=252)
+        sql_seconds = time.perf_counter() - sql_started
+        if recent.empty:
+            _BENCHMARK_SQLITE_LOAD_TIMINGS[str(ticker).strip().upper()] = {
+                "sql_seconds": sql_seconds, "quality_gate_seconds": 0.0, "quality_status": "NO_DATA"
+            }
+            print(
+                "BENCHMARK-SQLITE-LOAD | "
+                f"ticker={str(ticker).strip().upper()} | rows=0 | "
+                f"sql_seconds={sql_seconds:.3f} | quality_gate_seconds=0.000 | quality_status=NO_DATA"
+            )
+            return None
+        quality_started = time.perf_counter()
+        cached, quality = apply_ohlcv_quality_gate(
+            recent, ticker, window_sessions=252,
+            require_structure=False, preserve_expected_sessions=True,
+            full_history=False, as_of=historical_frame_as_of(recent, ticker),
+        )
+        quality_seconds = time.perf_counter() - quality_started
+        _BENCHMARK_SQLITE_LOAD_TIMINGS[str(ticker).strip().upper()] = {
+            "sql_seconds": sql_seconds, "quality_gate_seconds": quality_seconds,
+            "quality_status": str(quality.quality_status),
+        }
+        cached.attrs["ohlcv_quality"] = quality.to_dict()
+        print(
+            "BENCHMARK-SQLITE-LOAD | "
+            f"ticker={str(ticker).strip().upper()} | rows={len(recent)} | "
+            f"sql_seconds={sql_seconds:.3f} | "
+            f"quality_gate_seconds={quality_seconds:.3f} | "
+            f"quality_status={quality.quality_status}"
+        )
+        cached.attrs["history_sources"] = recent.attrs.get("history_sources", {})
+        cached.attrs["benchmark_sql_seconds"] = sql_seconds
+        cached.attrs["benchmark_quality_gate_seconds"] = quality_seconds
         cached_quality = cached.attrs.get("ohlcv_quality", {}) if hasattr(cached, "attrs") else {}
         cached_status = str(cached_quality.get("quality_status", "UNVERIFIABLE")).upper()
         if cached.empty or cached_status not in {"PASS", "PASS_WITH_EXCLUSIONS"}:
@@ -123,8 +170,15 @@ def _load_sqlite_close(ticker: str, start: dt.date, end: dt.date) -> pd.Series |
         series.attrs["ohlcv_quality"] = cached_quality
         series.attrs["benchmark_history_source"] = f"SQLite:{db_path.name}"
         series.attrs["history_sources"] = cached.attrs.get("history_sources", {})
+        series.attrs["benchmark_sql_seconds"] = float(cached.attrs.get("benchmark_sql_seconds", 0.0))
+        series.attrs["benchmark_quality_gate_seconds"] = float(cached.attrs.get("benchmark_quality_gate_seconds", 0.0))
         return series
     except Exception as exc:
+        _BENCHMARK_SQLITE_LOAD_TIMINGS[str(ticker).strip().upper()] = {
+            "sql_seconds": float(locals().get("sql_seconds", 0.0)),
+            "quality_gate_seconds": float(locals().get("quality_seconds", 0.0)),
+            "quality_status": f"ERROR:{type(exc).__name__}",
+        }
         print(
             f"BENCHMARK-SQLITE-CACHE={ticker} | UNAVAILABLE | "
             f"{type(exc).__name__}: {exc}"
@@ -457,6 +511,7 @@ def _load_positions():
 
 
 def calculate_benchmark():
+    benchmark_started = time.perf_counter()
     df = _load_positions()
     report_date = dt.datetime.now().date()
     # Der Berichtstag ist der dynamische Bewertungsstichtag, sobald der
@@ -534,8 +589,9 @@ def calculate_benchmark():
     histories = {}
     requested_history_tickers = sorted(set(eligible_tickers) | {BENCHMARK_TICKER})
     history_start = STICHTAG - dt.timedelta(days=5)
-    global _BENCHMARK_SHARED_HISTORY_PREFETCH
+    global _BENCHMARK_SHARED_HISTORY_PREFETCH, _BENCHMARK_SQLITE_LOAD_TIMINGS
     _BENCHMARK_SHARED_HISTORY_PREFETCH = {}
+    _BENCHMARK_SQLITE_LOAD_TIMINGS = {}
 
     # SQLite is the preferred local source. Inspect it before invoking the
     # shared Yahoo batch: the previous order fetched period=max for every
@@ -543,8 +599,13 @@ def calculate_benchmark():
     sqlite_started = time.perf_counter()
     sqlite_histories = {}
     unresolved_tickers = []
+    sqlite_query_seconds = 0.0
+    sqlite_quality_seconds = 0.0
     for ticker in requested_history_tickers:
         cached_series = _load_sqlite_close(ticker, history_start, valuation_date)
+        timing = _BENCHMARK_SQLITE_LOAD_TIMINGS.get(ticker, {})
+        sqlite_query_seconds += float(timing.get("sql_seconds", 0.0))
+        sqlite_quality_seconds += float(timing.get("quality_gate_seconds", 0.0))
         if cached_series is not None:
             sqlite_histories[ticker] = cached_series
         else:
@@ -553,7 +614,9 @@ def calculate_benchmark():
     print(
         "BENCHMARK-SQLITE-PREFLIGHT | "
         f"requested={len(requested_history_tickers)} | hits={len(sqlite_histories)} | "
-        f"unresolved={len(unresolved_tickers)} | seconds={sqlite_seconds:.3f}"
+        f"unresolved={len(unresolved_tickers)} | seconds={sqlite_seconds:.3f} | "
+        f"sql_seconds={sqlite_query_seconds:.3f} | "
+        f"quality_gate_seconds={sqlite_quality_seconds:.3f}"
     )
 
     # Only symbols without a validated SQLite history reach the shared Yahoo
@@ -719,7 +782,7 @@ def calculate_benchmark():
             offene.append((ticker, str(row.get("Name", ticker)).strip(), perf))
     open_avg = sum(x[2] for x in offene) / len(offene) if offene else None
 
-    if trade_results:
+    if status == "fully" and trade_results:
         system_avg = sum(x["system"] for x in trade_results) / calculated_count
         benchmark_avg = sum(x["benchmark"] for x in trade_results) / calculated_count
         delta_avg = system_avg - benchmark_avg
@@ -727,8 +790,11 @@ def calculate_benchmark():
         tied = sum(abs(x["delta"]) < 1e-9 for x in trade_results)
         loss = calculated_count - beat - tied
     else:
+        # A partial subset is not a representative system-vs-MSCI result.
+        # Keep the per-position exclusion evidence, but publish no aggregate
+        # returns or better/worse counts from an incomplete population.
         system_avg = benchmark_avg = delta_avg = None
-        beat = tied = loss = 0
+        beat = tied = loss = None
 
     benchmark_history_source = str(
         benchmark_hist.attrs.get("benchmark_history_source", "UNAVAILABLE")
@@ -751,6 +817,10 @@ def calculate_benchmark():
         f"Benchmark-Vollständigkeit: status={status}; expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",
         f"Benchmark-Status: {status}",
         f"Benchmark-ok: {'true' if ok else 'false'}",
+        *([] if status == "fully" else [
+            "Benchmark-Hinweis: Benchmark-Berechnung wegen fehlender aktueller, "
+            "zeitlich kompatibler Kursdaten nicht möglich.",
+        ]),
         f"Benchmark-Bewertungsstichtag: {valuation_date.isoformat()}",
         f"Benchmark-Positionen: expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",
         f"Benchmark-Außerhalb-Bewertungszeitraum: {out_of_scope_count}",
@@ -759,12 +829,18 @@ def calculate_benchmark():
         f"Ø Performance aktuell offener Positionen (ohne EUNL.DE): {_fmt(open_avg)}",
         f"Anzahl berücksichtigter offener Positionen: {len(offene)}",
         "", f"LIVE-SYSTEM SEIT {STICHTAG.strftime('%d.%m.%Y')} BIS {valuation_date.strftime('%d.%m.%Y')}", "-" * 60,
-        f"Ø System-Performance: {_fmt(system_avg)}",
-        f"Ø MSCI-World-Performance im jeweils gleichen Zeitraum: {_fmt(benchmark_avg)}",
-        f"Out-/Underperformance: {_fmt(delta_avg)}",
-        f"Positionen besser als MSCI World: {beat}/{calculated_count}",
-        f"Positionen schlechter als MSCI World: {loss}/{calculated_count}",
-        f"Positionen gleichauf: {tied}/{calculated_count}",
+        (f"Ø System-Performance: {_fmt(system_avg)}" if status == "fully"
+         else "Ø System-Performance: NICHT VERFÜGBAR"),
+        (f"Ø MSCI-World-Performance im jeweils gleichen Zeitraum: {_fmt(benchmark_avg)}" if status == "fully"
+         else "Ø MSCI-World-Performance im jeweils gleichen Zeitraum: NICHT VERFÜGBAR"),
+        (f"Out-/Underperformance: {_fmt(delta_avg)}" if status == "fully"
+         else "Out-/Underperformance: NICHT VERFÜGBAR"),
+        (f"Positionen besser als MSCI World: {beat}/{calculated_count}" if status == "fully"
+         else "Positionen besser als MSCI World: NICHT VERFÜGBAR (Benchmark unvollständig)"),
+        (f"Positionen schlechter als MSCI World: {loss}/{calculated_count}" if status == "fully"
+         else "Positionen schlechter als MSCI World: NICHT VERFÜGBAR (Benchmark unvollständig)"),
+        (f"Positionen gleichauf: {tied}/{calculated_count}" if status == "fully"
+         else "Positionen gleichauf: NICHT VERFÜGBAR (Benchmark unvollständig)"),
         "", "FEHLENDE PREISNACHWEISE", "-" * 60,
         "Benchmark-Fehlende-Startpreise: " + (",".join(missing_start) if missing_start else "KEINE"),
         "Benchmark-Fehlende-Endpreise: " + (",".join(missing_end) if missing_end else "KEINE"),
@@ -796,10 +872,13 @@ def calculate_benchmark():
                 f"; benchmark_quality_status={item['benchmark_quality_status']}"
                 f"; benchmark_quality_reasons={','.join(item['benchmark_quality_reasons']) if item['benchmark_quality_reasons'] else 'none'}"
             )
+        direction_text = (
+            f"; direction={'SHORT' if item['short'] else 'LONG'}"
+            if row_status == "calculated" else ""
+        )
         price_text = ""
-        if row_status == "calculated":
+        if row_status == "calculated" and status == "fully":
             price_text = (
-                f"; direction={'SHORT' if item['short'] else 'LONG'}"
                 f"; system_start_price={item['system_start']:.10f}"
                 f"; system_end_price={item['system_end']:.10f}"
                 f"; benchmark_start_price={item['benchmark_start']:.10f}"
@@ -813,14 +892,14 @@ def calculate_benchmark():
             f"entry={item['entry_date'].isoformat() if item['entry_date'] else 'n/a'}; "
             f"exit={item['exit_date'].isoformat() if item['exit_date'] else 'n/a'}; "
             f"position_status={item['status']}; source_row={item['source_index']}; identity={item['identity']}; "
-            f"status={row_status}; reason={reason}{date_text}{quality_text}{price_text}"
+            f"status={row_status}; reason={reason}{date_text}{quality_text}{direction_text}{price_text}"
         )
     for item in benchmark_rows:
         lines.append(
             f"Benchmark-Referenzposition: ticker={item['ticker']}; "
             f"source_row={item['source_index']}; status=excluded; reason={item['reason']}"
         )
-    if trade_results:
+    if trade_results and status == "fully":
         lines += ["", "TRADE-DETAILS", "-" * 60]
         for item in trade_results:
             lines.append(
@@ -832,6 +911,11 @@ def calculate_benchmark():
     output_text = "\n".join(lines) + "\n"
     if OUTPUT_FILE:
         OUTPUT_FILE.write_text(output_text, encoding="utf-8")
+    print(
+        "BENCHMARK-CALCULATION-TOTAL | "
+        f"status={status} | positions={len(df)} | "
+        f"seconds={time.perf_counter() - benchmark_started:.3f}"
+    )
     return {
         "text": output_text, "ok": ok, "status": status,
         "expected_count": expected_count, "calculated_count": calculated_count,

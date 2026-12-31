@@ -1514,34 +1514,40 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
                     raise ValueError("System-OHLCV-Reason-Codes widersprechen PASS")
                 if benchmark_quality == "PASS" and benchmark_quality_reasons != "none":
                     raise ValueError("Benchmark-OHLCV-Reason-Codes widersprechen PASS")
-                prices = {
-                    key: float(fields[key]) for key in (
-                        "system_start_price", "system_end_price",
-                        "benchmark_start_price", "benchmark_end_price",
+                if status == "fully":
+                    prices = {
+                        key: float(fields[key]) for key in (
+                            "system_start_price", "system_end_price",
+                            "benchmark_start_price", "benchmark_end_price",
+                        )
+                    }
+                    returns = {
+                        key: float(fields[key]) for key in ("system_return", "benchmark_return", "delta")
+                    }
+                    if any(not math.isfinite(value) or value <= 0 for value in prices.values()):
+                        raise ValueError("Preis ist nicht endlich/positiv")
+                    if any(not math.isfinite(value) for value in returns.values()):
+                        raise ValueError("Rendite/Delta ist nicht endlich")
+                    expected_system = (
+                        (prices["system_start_price"] / prices["system_end_price"] - 1.0) * 100.0
+                        if direction == "SHORT"
+                        else (prices["system_end_price"] / prices["system_start_price"] - 1.0) * 100.0
                     )
-                }
-                returns = {
-                    key: float(fields[key]) for key in ("system_return", "benchmark_return", "delta")
-                }
-                if any(not math.isfinite(value) or value <= 0 for value in prices.values()):
-                    raise ValueError("Preis ist nicht endlich/positiv")
-                if any(not math.isfinite(value) for value in returns.values()):
-                    raise ValueError("Rendite/Delta ist nicht endlich")
-                expected_system = (
-                    (prices["system_start_price"] / prices["system_end_price"] - 1.0) * 100.0
-                    if direction == "SHORT"
-                    else (prices["system_end_price"] / prices["system_start_price"] - 1.0) * 100.0
-                )
-                expected_benchmark = (
-                    prices["benchmark_end_price"] / prices["benchmark_start_price"] - 1.0
-                ) * 100.0
-                if abs(expected_system - returns["system_return"]) > 0.0001:
-                    raise ValueError("Systemrendite stimmt nicht mit Einstieg/Ausstieg/Richtung überein")
-                if abs(expected_benchmark - returns["benchmark_return"]) > 0.0001:
-                    raise ValueError("Benchmarkrendite stimmt nicht mit EUNL.DE-Kursen überein")
-                if abs(returns["system_return"] - returns["benchmark_return"] - returns["delta"]) > 0.0001:
-                    raise ValueError("Delta stimmt nicht mit System minus Benchmark überein")
-                calculated_records.append((returns["system_return"], returns["benchmark_return"], returns["delta"]))
+                    expected_benchmark = (
+                        prices["benchmark_end_price"] / prices["benchmark_start_price"] - 1.0
+                    ) * 100.0
+                    if abs(expected_system - returns["system_return"]) > 0.0001:
+                        raise ValueError("Systemrendite stimmt nicht mit Einstieg/Ausstieg/Richtung überein")
+                    if abs(expected_benchmark - returns["benchmark_return"]) > 0.0001:
+                        raise ValueError("Benchmarkrendite stimmt nicht mit EUNL.DE-Kursen überein")
+                    if abs(returns["system_return"] - returns["benchmark_return"] - returns["delta"]) > 0.0001:
+                        raise ValueError("Delta stimmt nicht mit System minus Benchmark überein")
+                    calculated_records.append((returns["system_return"], returns["benchmark_return"], returns["delta"]))
+                elif any(key in fields for key in (
+                    "system_start_price", "system_end_price", "benchmark_start_price",
+                    "benchmark_end_price", "system_return", "benchmark_return", "delta",
+                )):
+                    raise ValueError("Teilbestand darf keine partiellen Preis-/Renditewerte veröffentlichen")
             except (KeyError, ValueError, TypeError, OverflowError) as exc:
                 errors.append(f"B44: Preis-/Renditenachweis einer berechneten Position ist ungültig: {exc}")
         if row_status == "excluded":
@@ -1579,14 +1585,27 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
     )
     if status != expected_status:
         errors.append("B44: Status fully/partial/failed ist nicht mit der Datenbasis vereinbar.")
-    # A structurally consistent but incomplete benchmark is still not a final
-    # benchmark. Keep the existing OHLCV and position gates intact; a partial
-    # or failed population must block fachliche FINAL rather than be accepted
-    # merely because its exclusions are auditable.
+    # Benchmark availability is a report-level information state, not a global
+    # report-finality gate. A partial/failed comparison must be explicitly
+    # unavailable and must not publish averages from a selected subset. All
+    # position counts, identities, exclusion reasons and quality evidence above
+    # remain strict and blocking when inconsistent.
     if status != "fully":
-        errors.append(
-            "B44: Benchmark ist nicht vollständig berechnet; fachliche FINAL-Freigabe gesperrt."
+        notice = re.findall(
+            r"(?im)^Benchmark-Hinweis:\s*Benchmark-Berechnung wegen fehlender aktueller, "
+            r"zeitlich kompatibler Kursdaten nicht möglich\.\s*$", benchmark
         )
+        if len(notice) != 1:
+            errors.append("B44: Unvollständiger Benchmark benötigt genau einen expliziten Nichtverfügbarkeits-Hinweis.")
+        for label in (
+            "Ø System-Performance",
+            "Ø MSCI-World-Performance im jeweils gleichen Zeitraum",
+            "Out-/Underperformance",
+        ):
+            if not re.search(rf"(?im)^{re.escape(label)}:\s*NICHT VERFÜGBAR\s*$", benchmark):
+                errors.append(f"B44: Unvollständiger Benchmark darf keinen Teil-Aggregatwert für '{label}' veröffentlichen.")
+        if re.search(r"(?im)^TRADE-DETAILS\s*$", benchmark):
+            errors.append("B44: Unvollständiger Benchmark darf keine Teil-Trade-Details veröffentlichen.")
 
     missing_specs = (
         ("Benchmark-Fehlende-Startpreise", "missing_system_start_price"),
@@ -1613,9 +1632,9 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
         if set(listed) != expected_missing:
             errors.append(f"B44: '{label}' stimmt nicht mit den positionsbezogenen Ausschlussgründen überein.")
 
-    if status == "failed":
+    if status != "fully":
         if calculated_records:
-            errors.append("B44: failed-Status enthält unerwartet berechnete Positionsrenditen.")
+            errors.append("B44: Unvollständiger Benchmark enthält unerwartet veröffentlichte Positionsrenditen.")
     else:
         aggregate_specs = (
             (r"(?im)^Ø System-Performance:\s*([+-]?\d+(?:[,.]\d+)?)\s*%", 0),
@@ -1666,11 +1685,7 @@ def _validate_live_benchmark_completeness(benchmark: str, errors: list[str]) -> 
             ):
                 errors.append("B44: EUNL.DE-Referenzposition besitzt keinen eindeutigen Ausschlussgrund.")
 
-    if status == "failed":
-        for label in ("Ø System-Performance", "Ø MSCI-World-Performance im jeweils gleichen Zeitraum", "Out-/Underperformance"):
-            if not re.search(rf"(?im)^{re.escape(label)}:\s*n/a\s*$", benchmark):
-                errors.append(f"B44: failed-Benchmark darf keinen Zahlenwert für '{label}' ausweisen.")
-    elif calculated <= 0:
+    if status == "fully" and calculated <= 0:
         errors.append("B44: Numerische Benchmarkausgabe ohne berechnete Positionen.")
 
 

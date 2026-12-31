@@ -403,9 +403,9 @@ def _trading_radar_validate_precious_metal_futures_consistency(report_text: str)
         # Current market prices may be repeated in both the relative-strength
         # chapter and the thesis/scenario chapter. Both must match the one frozen
         # snapshot; only explicitly historical statements are exempt.
-        current_quote_section_keys = (2, 4, 5)
-        consistency_section_keys = (1, 2, 4, 5)
-        public_number_by_key = {1: 1, 2: 3, 4: 2, 5: 4}
+        current_quote_section_keys = (2, 4, 5, 6)
+        consistency_section_keys = (1, 2, 4, 5, 6)
+        public_number_by_key = {1: 1, 2: 3, 4: 2, 5: 4, 6: 5}
     else:
         current_quote_section_keys = (2, 4)
         consistency_section_keys = (1, 2, 4)
@@ -7556,11 +7556,26 @@ def _gemini_generate_content_einzelversuch(
         f"Modellpool-Runde={pool_pass}/"
         f"{GEMINI_MAX_503_POOL_PASSES_PER_REQUEST_PER_RUN}."
     )
+    api_started = time.perf_counter()
     try:
-        return client.models.generate_content(
+        response = client.models.generate_content(
             model=modell, contents=contents, config=config,
         )
+        print(
+            "GEMINI-API-LATENCY | "
+            f"stage={str(label).replace('|', '/')} | model={modell} | "
+            f"attempt={attempts + 1} | outcome=success | "
+            f"seconds={time.perf_counter() - api_started:.3f}"
+        )
+        return response
     except Exception as exc:
+        print(
+            "GEMINI-API-LATENCY | "
+            f"stage={str(label).replace('|', '/')} | model={modell} | "
+            f"attempt={attempts + 1} | outcome=error | "
+            f"error_type={type(exc).__name__} | "
+            f"seconds={time.perf_counter() - api_started:.3f}"
+        )
         text = str(exc).lower()
         is_transient = any(marker in text for marker in (
             "503", "unavailable", "high demand", "connection reset",
@@ -22631,6 +22646,7 @@ def _trading_radar_synchronize_public_current_metal_futures_quotes(report_text):
         "relative stärke und kapitalrotation",
         "thesen, szenarien und vorschau",
         "technische kandidaten und trading",
+        "portfolio-auswirkung",
     }
     historical_marker = re.compile(
         r"(?i)\b(?:historisch(?:e[rmns]?)?|historical|vorbericht|"
@@ -22663,17 +22679,49 @@ def _trading_radar_synchronize_public_current_metal_futures_quotes(report_text):
                     line,
                 )
                 if count:
-                    # Only Datenstichtag belongs to the quoted market observation;
-                    # unrelated macro Datenstand fields on the same line are retained.
-                    line = re.sub(
-                        r"(?i)(\bDatenstichtag\s*[:=]\s*)20\d{2}-\d{2}-\d{2}",
-                        lambda item, value=snapshot_date: item.group(1) + value,
-                        line,
+                    # Bind provenance only to the quote clause and immediately
+                    # following metadata clauses. A later, unrelated macro
+                    # Datenstand on the same line must remain untouched.
+                    line_ending = "\n" if line.endswith("\n") else ""
+                    core = line.rstrip("\r\n")
+                    clauses = core.split(";")
+                    quote_clause_index = next(
+                        (clause_index for clause_index, clause in enumerate(clauses)
+                         if quote_pattern.search(clause)),
+                        None,
                     )
-                    if not re.search(r"(?i)\bQuelle\s*:\s*Yahoo Finance\b", line):
-                        line = line.rstrip("\r\n") + f"; Quelle: Yahoo Finance ({ticker})" + ("\n" if line.endswith("\n") else "")
-                    if not re.search(r"(?i)\bDatenstichtag\s*[:=]\s*" + re.escape(snapshot_date) + r"\b", line):
-                        line = line.rstrip("\r\n") + f"; Datenstichtag: {snapshot_date}" + ("\n" if line.endswith("\n") else "")
+                    if quote_clause_index is not None:
+                        metadata_clause = re.compile(
+                            r"(?i)^\s*(?:Quelle|Datenstand|Datenstichtag|Stichtag|"
+                            r"Abrufzeit|Einheit|Verzögerung)\s*:\s*[^;|]+\s*$"
+                        )
+                        last_provenance_index = quote_clause_index
+                        while (
+                            last_provenance_index + 1 < len(clauses)
+                            and metadata_clause.fullmatch(clauses[last_provenance_index + 1])
+                        ):
+                            last_provenance_index += 1
+                        provenance_text = ";".join(
+                            clauses[quote_clause_index:last_provenance_index + 1]
+                        )
+                        date_pattern = re.compile(
+                            r"(?i)(\b(?:Datenstichtag|Datenstand|Stichtag)\s*[:=]\s*)20\d{2}-\d{2}-\d{2}"
+                        )
+                        if date_pattern.search(provenance_text):
+                            for clause_index in range(quote_clause_index, last_provenance_index + 1):
+                                clauses[clause_index] = date_pattern.sub(
+                                    lambda item, value=snapshot_date: item.group(1) + value,
+                                    clauses[clause_index],
+                                )
+                        else:
+                            clauses.insert(last_provenance_index + 1, f" Datenstichtag: {snapshot_date}")
+                            last_provenance_index += 1
+                        provenance_text = ";".join(
+                            clauses[quote_clause_index:last_provenance_index + 1]
+                        )
+                        if not re.search(r"(?i)\bQuelle\s*:\s*Yahoo Finance\b", provenance_text):
+                            clauses.insert(last_provenance_index + 1, f" Quelle: Yahoo Finance ({ticker})")
+                    line = ";".join(clauses) + line_ending
                     changed_count += count
             updated_lines.append(line)
         new_body = "".join(updated_lines)
@@ -31792,6 +31840,8 @@ def speichere_ergebnis(text, eingabedateien=None):
         _pruefe_punkt7_quellenabdeckung(final_text, eingabedateien_gate)
         _pruefe_punkt8_quellenabdeckung(final_text, eingabedateien_gate)
 
+        _trading_radar_finalization_started = time.perf_counter()
+
         # Das Name/Ticker-Gate darf hier noch nicht laufen: Nach diesem Block
         # folgen weitere deterministische Inhaltsreparaturen, die neue
         # Kandidatenzeilen oder Tickerangaben erzeugen koennen. Ein Gate vor
@@ -31920,10 +31970,6 @@ def speichere_ergebnis(text, eingabedateien=None):
         # Public five-part output moves event records into the section-1 marker
         # block. Normalize that final representation as well as the legacy draft.
         final_text = _trading_radar_berichtsfelder_normalisieren(final_text)
-        # Current precious-metal claims in sections 2/3/4 must reuse the exact
-        # frozen live snapshot, not Gemini's stale briefing values.
-        final_text = _trading_radar_synchronize_public_current_metal_futures_quotes(final_text)
-
         # Letztes hartes Gate: Quellperioden, Zeitstände, Edelmetall-Priorität
         # und eindeutige offene Positionslisten müssen im gespeicherten Text stehen.
         _pruefe_quellenperioden_und_positionsduplikate(
@@ -31945,6 +31991,21 @@ def speichere_ergebnis(text, eingabedateien=None):
             final_text, (eingabedateien or {}).get("Letzter_Trading_Radar(...).txt")
         )
         final_text = _repariere_doppelte_pflichtunterabschnitte(final_text)
+
+        # Critical ordering contract: duplicate/structure cleanup is a later
+        # text mutation and used to reintroduce stale GC=F/SI=F quotes after
+        # the previous synchronization. Re-bind every public current quote to
+        # the frozen snapshot after ALL text repairs, then validate immediately.
+        final_text = _trading_radar_synchronize_public_current_metal_futures_quotes(final_text)
+        final_metal_quote_findings = _trading_radar_validate_precious_metal_futures_consistency(
+            final_text
+        )
+        if final_metal_quote_findings:
+            raise RuntimeError(
+                "TRADING_RADAR_FINAL_METAL_SNAPSHOT_CONFLICT: "
+                + " | ".join(final_metal_quote_findings)
+            )
+        print("TRADING_RADAR_FINAL_METAL_SNAPSHOT_SYNC=PASS")
         _pruefe_finale_struktur_und_konsistenz(final_text)
 
         # Die Themen-Kausalitaetspruefung ist ein hartes Final-Gate. Eine
@@ -32039,6 +32100,12 @@ def speichere_ergebnis(text, eingabedateien=None):
     for metall, status in locals().get("edelmetall_metall_status", {}).items():
         statuszeilen.append(f"EDELMETALL_ROHSTOFF_STATUS={metall}|{status}")
     final_text = "\n".join(statuszeilen) + "\n" + final_text.lstrip("\ufeff\n\r")
+
+    if "_trading_radar_finalization_started" in locals():
+        print(
+            "TRADING_RADAR_FINALIZATION_TIME | "
+            f"seconds={time.perf_counter() - _trading_radar_finalization_started:.3f}"
+        )
 
     # Erst nach Abschluss aller fachlichen Gates atomar ersetzen. Ein Abbruch
     # waehrend des Schreibens kann die bestehende Tagesauswertung dadurch nicht
