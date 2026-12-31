@@ -152,23 +152,30 @@ def main() -> int:
             and run.get("head_branch") == "main"
             and run.get("id") is not None
         ]
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda item: (
+                str(item.get("created_at", "")),
+                int(item.get("run_number", 0)),
+                int(item["id"]),
+            ),
+            reverse=True,
+        )
         artifacts_by_run: dict[int, dict[str, Any]] = {}
-        for candidate in sorted(candidates, key=lambda item: str(item.get("created_at", "")), reverse=True):
+        # A cancelled run without a report may be skipped. Fetch metadata for
+        # that cancelled prefix and the first non-cancelled run only. That run
+        # must have its own report artifact; never search farther back for one.
+        for candidate in ordered_candidates:
             candidate_id = int(candidate["id"])
             artifacts_by_run[candidate_id] = _gh_api(
                 f"repos/{repository}/actions/runs/{candidate_id}/artifacts?per_page=100"
             )
-            try:
-                latest_run, run, artifact = select_latest_report_run(
-                    runs_payload, artifacts_by_run
-                )
+            if candidate.get("conclusion") != "cancelled":
                 break
-            except SelectionError:
-                if candidate.get("conclusion") == "cancelled":
-                    continue
-                raise
-        else:
-            raise SelectionError("Kein verfügbarer Trading-Radar-Bericht in den Hauptläufen gefunden.")
+        latest_run, run, artifact = select_latest_report_run(
+            {"workflow_runs": ordered_candidates[:len(artifacts_by_run)]},
+            artifacts_by_run,
+        )
         run_id = int(run["id"])
     except (SelectionError, subprocess.CalledProcessError, ValueError, KeyError) as exc:
         print(f"LATEST_MAIN_RUN_SELECTION=FAIL | {exc}", file=sys.stderr)
