@@ -136,21 +136,20 @@ def test_cancelled_latest_main_run_without_artifact_uses_previous_report_as_stal
     assert _MODULE.report_matches_commit(selected, "sha-1484") is False
 
 
-def test_non_cancelled_latest_main_run_without_artifact_still_fails_closed():
+def test_non_cancelled_latest_main_run_without_artifact_is_returned_without_fallback():
     latest_failed = _run(1484, "2026-12-29T04:20:26Z", conclusion="failure")
     previous_report = _run(1483, "2026-12-28T20:18:31Z", conclusion="success")
     payload = {"workflow_runs": [latest_failed, previous_report]}
     artifacts = {
+        1484: {"artifacts": []},
         1483: {"artifacts": [
             {"id": 18092031745, "name": "trading-radar-NICHT_FINAL-1483", "expired": False}
-        ]}
+        ]},
     }
-    try:
-        _MODULE.select_latest_report_run(payload, artifacts)
-    except _MODULE.SelectionError as exc:
-        assert "kein verfügbares" in str(exc) or "fehlen Artefakt-Metadaten" in str(exc)
-    else:
-        raise AssertionError("A failed latest run without report must not silently fall back")
+    latest, selected, artifact = _MODULE.select_latest_report_run(payload, artifacts)
+    assert latest["id"] == 1484
+    assert selected["id"] == 1484
+    assert artifact is None
 
 
 def test_main_skips_cancelled_run_without_artifact_and_marks_previous_report_stale(
@@ -200,6 +199,44 @@ def test_main_skips_cancelled_run_without_artifact_and_marks_previous_report_sta
     ]
 
 
+def test_main_accepts_stale_latest_run_without_report_as_not_applicable(
+    monkeypatch, tmp_path
+):
+    latest_failed = _run(53100000000, "2027-01-01T04:20:27Z", conclusion="failure")
+    older_with_report = _run(53090000000, "2026-12-31T23:00:00Z", conclusion="success")
+    payload = {"workflow_runs": [latest_failed, older_with_report]}
+    calls = []
+
+    def fake_api(endpoint):
+        calls.append(endpoint)
+        if endpoint.endswith("/runs?branch=main&per_page=100"):
+            return payload
+        if endpoint.endswith("/runs/53100000000/artifacts?per_page=100"):
+            return {"artifacts": []}
+        raise AssertionError("A stale missing report must not trigger an older-run fallback")
+
+    output = tmp_path / "github-output.txt"
+    monkeypatch.setattr(_MODULE, "_gh_api", fake_api)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "joergneuber/Sektor-Analyse")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_SHA", "sha-current-code")
+
+    assert _MODULE.main() == 0
+    values = dict(
+        line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
+    )
+    assert values["run_id"] == "53100000000"
+    assert values["run_commit"] == "sha-53100000000"
+    assert values["report_is_current"] == "false"
+    assert values["artifact_id"] == ""
+    assert values["artifact_name"] == ""
+    assert values["artifact_digest"] == "unavailable"
+    assert calls == [
+        "repos/joergneuber/Sektor-Analyse/actions/workflows/main.yml/runs?branch=main&per_page=100",
+        "repos/joergneuber/Sektor-Analyse/actions/runs/53100000000/artifacts?per_page=100",
+    ]
+
+
 def test_main_does_not_search_past_first_non_cancelled_run_without_artifact(
     monkeypatch, tmp_path
 ):
@@ -231,7 +268,7 @@ def test_main_does_not_search_past_first_non_cancelled_run_without_artifact(
     monkeypatch.setattr(_MODULE, "_gh_api", fake_api)
     monkeypatch.setenv("GITHUB_REPOSITORY", "joergneuber/Sektor-Analyse")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    monkeypatch.setenv("GITHUB_SHA", "sha-current")
+    monkeypatch.setenv("GITHUB_SHA", "sha-52899990000")
 
     assert _MODULE.main() == 1
     assert not output.exists()
