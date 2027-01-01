@@ -124,6 +124,41 @@ def test_existing_generic_market_field_values_do_not_pass_audit():
     assert any("Dollar/Liquidität/Volatilität" in finding for finding in findings)
 
 
+def test_market_audit_uses_latest_canonical_field_after_legacy_populated_aliases():
+    report = normalize_market_first_report_structure(_production_shaped_report())
+    legacy_fields = (
+        "Indizes und Marktbreite: S&P 500 bei 7700 Punkten; Marktbreite 8/11.\n"
+        "Zinsen und Renditen: US-10J-Rendite 4.50%.\n"
+        "Dollar, Liquidität und Volatilität: VIX 20.00; DXY 105.00.\n"
+    )
+    report = report.replace("Indizes/Marktbreite:", legacy_fields + "Indizes/Marktbreite:", 1)
+    assert audit_market_first_content(report) == []
+
+
+def test_duplicate_canonical_market_fields_remain_an_audit_failure():
+    report = normalize_market_first_report_structure(_production_shaped_report())
+    report = report.replace(
+        "### 2. Thesen-Update",
+        "Indizes/Marktbreite: S&P 500 bei 7700 Punkten; Marktbreite 8/11.\\n"
+        "### 2. Thesen-Update",
+        1,
+    )
+    findings = audit_market_first_content(report)
+    assert any("Indizes/Marktbreite" in finding for finding in findings)
+
+
+def test_latest_placeholder_market_field_does_not_fall_back_to_older_numeric_alias():
+    report = normalize_market_first_report_structure(_production_shaped_report())
+    report = report.replace(
+        "### 2. Thesen-Update",
+        "Indizes/Marktbreite: NICHT VERFÜGBAR\n"
+        "### 2. Thesen-Update",
+        1,
+    )
+    findings = audit_market_first_content(report)
+    assert any("Indizes/Marktbreite" in finding for finding in findings)
+
+
 def test_italic_thesis_fields_are_recognized_without_weakening_value_checks():
     report = normalize_market_first_report_structure(_production_shaped_report())
     assert audit_market_first_content(report) == []

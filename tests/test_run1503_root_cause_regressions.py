@@ -104,8 +104,61 @@ def test_run1503_bare_betroffene_these_is_continuation_not_phantom_event():
     assert any(item.startswith("FOMC-Uhrzeit nicht live verifiziert") for item in findings)
     assert normalized.count("Event-ID: FOMC_DECISION") == 1
     assert "Datum: 2027-01-27" in normalized
-    assert "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" not in normalized
-    assert "DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT" in normalized
+    # The marker-based public report path is audit-only: it must preserve the
+    # source-bound bytes and must not inject transient live-verifier output.
+    assert normalized == _run1503_event_report()
+    assert "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" in normalized
+    assert "DATUM_OFFIZIELL_VORLÄUFIG_AUFGEFÜHRT" not in normalized
+
+
+def test_marked_event_parser_keeps_betroffene_these_assetklasse_field_in_same_record():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "[[TRADING_RADAR_EVENTS_BEGIN]]\n"
+        "- Ereignis-Uhrzeit: FOMC Zinsentscheid\n"
+        "Event-ID: FOMC_DECISION\n"
+        "- Quelle: Federal Reserve preliminary annual meeting calendar\n"
+        "- Datum: 2027-01-27\n"
+        "- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026\n"
+        "- Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)\n"
+        "- Quellenprüfung: NICHT VERIFIZIERT (Datum nicht belegt)\n"
+        "[[TRADING_RADAR_EVENTS_END]]\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+    )
+    normalized, findings = normalize_event_section(
+        report,
+        today=date(2027, 1, 1),
+        fomc_requester=requester_for_annual,
+    )
+    assert "makro_zins_infrastruktur_2026" in normalized
+    assert "Datum: 2027-01-27" in normalized
+    # Marker mode audits the whole source-bound record but does not rewrite it.
+    assert normalized == report
+    assert "Datum: NICHT VERFÜGBAR (keine verifizierte Ereignisquelle)" in normalized
+    assert "Ereignis mit widersprüchlichen Datumsangaben" not in findings
+    assert "Ereignis ohne Datum" not in findings
+
+
+def test_marked_event_parser_audits_date_after_betroffene_these_assetklasse_field():
+    report = (
+        "1. Gesamtmarkt und Marktregime\n"
+        "[[TRADING_RADAR_EVENTS_BEGIN]]\n"
+        "- Ereignis-Uhrzeit: FOMC Zinsentscheid\n"
+        "Event-ID: FOMC_DECISION\n"
+        "- Quelle: Federal Reserve preliminary annual meeting calendar\n"
+        "- Datum: 2027-01-27\n"
+        "- Betroffene These / Assetklasse / offene Positionen: makro_zins_infrastruktur_2026\n"
+        "- Datum: 2027-01-28\n"
+        "[[TRADING_RADAR_EVENTS_END]]\n"
+        "2. Relative Stärke und Kapitalrotation\n"
+    )
+    normalized, findings = normalize_event_section(
+        report,
+        today=date(2027, 1, 1),
+        fomc_requester=requester_for_annual,
+    )
+    assert normalized == report
+    assert "Ereignis mit widersprüchlichen Datumsangaben" in findings
 
 
 def test_report_gate_does_not_split_betroffene_these_into_second_event():
