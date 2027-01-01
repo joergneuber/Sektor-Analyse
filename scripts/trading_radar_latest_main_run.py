@@ -43,12 +43,14 @@ def select_latest_main_run(payload: dict[str, Any]) -> dict[str, Any]:
 def select_latest_report_run(
     payload: dict[str, Any],
     artifacts_by_run: dict[int, dict[str, Any]],
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Select the newest main run with a report artifact.
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+    """Resolve the newest main run before deciding whether its report is applicable.
 
-    A cancelled run without an artifact is not a report and may be skipped.
-    Any other newest run without its required artifact remains a hard failure.
-    The selected report is still marked stale when it belongs to an older commit.
+    Cancelled runs without a report may be skipped. The first non-cancelled run
+    is authoritative: its missing report is returned as ``None`` rather than
+    replaced by an older run. ``main`` then permits that metadata-only result
+    solely when the run commit differs from the commit being tested. A missing
+    report for the tested commit remains a hard failure (fail-closed).
     """
     latest = select_latest_main_run(payload)
     ordered = sorted(
@@ -65,17 +67,23 @@ def select_latest_report_run(
         run_id = int(run["id"])
         artifact_payload = artifacts_by_run.get(run_id)
         if artifact_payload is None:
-            if run is latest and run.get("conclusion") == "cancelled":
+            if run.get("conclusion") == "cancelled":
                 continue
             raise SelectionError(f"Für Hauptlauf {run_id} fehlen Artefakt-Metadaten.")
         try:
             artifact = select_report_artifact(artifact_payload, run_id)
-            return latest, run, artifact
         except SelectionError:
             if run.get("conclusion") == "cancelled":
                 continue
-            raise
-    raise SelectionError("Kein verfügbarer Trading-Radar-Bericht in den Hauptläufen gefunden.")
+            return latest, run, None
+        if run.get("conclusion") == "cancelled":
+            # Keep looking for the first non-cancelled run; a cancelled report
+            # cannot establish the latest production report status.
+            continue
+        return latest, run, artifact
+    # No non-cancelled run exists. Keep the latest cancelled run identifiable
+    # so main() can classify it as stale or reject it for a matching commit.
+    return latest, latest, None
 
 
 def report_matches_commit(run: dict[str, Any], expected_commit_sha: str) -> bool:
@@ -177,6 +185,12 @@ def main() -> int:
             artifacts_by_run,
         )
         run_id = int(run["id"])
+        report_is_current = report_matches_commit(run, os.environ.get("GITHUB_SHA", ""))
+        if artifact is None and report_is_current:
+            raise SelectionError(
+                f"Der Hauptlauf {run_id} entspricht dem geprüften Commit, besitzt aber "
+                "kein verfügbares Trading-Radar-Berichtsartefakt. Keine Freigabe."
+            )
     except (SelectionError, subprocess.CalledProcessError, ValueError, KeyError) as exc:
         print(f"LATEST_MAIN_RUN_SELECTION=FAIL | {exc}", file=sys.stderr)
         return 1
@@ -187,10 +201,10 @@ def main() -> int:
         "run_status": run.get("status", "unknown"),
         "run_conclusion": run.get("conclusion") or "none",
         "run_commit": run.get("head_sha", ""),
-        "report_is_current": str(report_matches_commit(run, os.environ.get("GITHUB_SHA", ""))).lower(),
-        "artifact_id": artifact.get("id", ""),
-        "artifact_name": artifact.get("name", ""),
-        "artifact_digest": artifact.get("digest") or "unavailable",
+        "report_is_current": str(report_is_current).lower(),
+        "artifact_id": artifact.get("id", "") if artifact else "",
+        "artifact_name": artifact.get("name", "") if artifact else "",
+        "artifact_digest": (artifact.get("digest") or "unavailable") if artifact else "unavailable",
     }
     with Path(output_path).open("a", encoding="utf-8") as handle:
         for key, value in outputs.items():
