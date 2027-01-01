@@ -27,7 +27,7 @@ STUTTGART_URL = (
 REQUEST_TIMEOUT = 20
 MAX_REQUEST_ATTEMPTS = 3
 MAX_RETRY_DELAY = 5.0
-MAX_QUOTE_AGE = timedelta(days=7)
+MAX_QUOTE_AGE = timedelta(hours=48)
 FUTURE_QUOTE_TOLERANCE = timedelta(minutes=5)
 QUELLE = "Börse Stuttgart"
 NICHT_VERFUEGBAR = "nicht_verfügbar"
@@ -269,8 +269,44 @@ def berechne_os_performance(einstieg: object, aktuell: object) -> Optional[float
     return round(((current - entry) / entry) * 100.0, 2)
 
 
+def _validiere_manuelle_kurszeit(value: object) -> Optional[str]:
+    """Validiert einen manuell gepflegten Zeitstempel gegen dieselben Altersgrenzen."""
+    if value is None or pd.isna(value):
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+
+    # Google Sheets/CSV kann den Zeitstempel in mehreren üblichen Formaten liefern.
+    formats = (
+        "%d.%m.%Y / %H:%M:%S",
+        "%d.%m.%Y / %H:%M",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+    )
+    parsed = None
+    for fmt in formats:
+        try:
+            parsed = datetime.strptime(raw, fmt)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        return None
+
+    now_local = datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None)
+    age = now_local - parsed
+    if age < -FUTURE_QUOTE_TOLERANCE or age > MAX_QUOTE_AGE:
+        return None
+    return parsed.strftime("%d.%m.%Y / %H:%M:%S")
+
+
 def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
-    """Aktualisiert echte OS-Kurse; bei Fehlern werden alte Kurse geloescht."""
+    """Aktualisiert OS-Kurse; gueltige manuelle Kurse haben Vorrang und bleiben erhalten."""
     required = [
         "Produkt_Typ", "Status", "OS_WKN", "OS_Einstiegskurs",
         "OS_Aktueller_Kurs", "OS_Performance%", "OS_Quelle", "OS_Kurszeit",
@@ -288,7 +324,45 @@ def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
         if str(row.get("Produkt_Typ", "")).strip().lower() != "optionsschein":
             continue
 
-        # Fail-closed: Ein fehlgeschlagener Abruf darf keinen alten Kurs stehen lassen.
+        quelle_raw = str(row.get("OS_Quelle", "") or "").strip()
+        if quelle_raw.casefold() == "manuell":
+            manueller_kurs = _zahl_de(row.get("OS_Aktueller_Kurs"))
+            manuelle_kurszeit = _validiere_manuelle_kurszeit(row.get("OS_Kurszeit"))
+            wkn = str(row.get("OS_WKN", "")).strip().upper()
+            if (
+                manueller_kurs is not None
+                and manuelle_kurszeit is not None
+                and re.fullmatch(r"[A-Z0-9]{6}", wkn)
+            ):
+                df.at[idx, "OS_WKN"] = wkn
+                df.at[idx, "OS_Aktueller_Kurs"] = round(float(manueller_kurs), 6)
+                df.at[idx, "OS_Kurszeit"] = manuelle_kurszeit
+                df.at[idx, "OS_Quelle"] = "Manuell"
+                performance = berechne_os_performance(
+                    row.get("OS_Einstiegskurs"), manueller_kurs
+                )
+                df.at[idx, "OS_Performance%"] = performance if performance is not None else ""
+                print(
+                    f"DEBUG: {row.get('Ticker', '')} / {wkn} ({status}) -> "
+                    f"manueller OS-Kurs {manueller_kurs} | Performance "
+                    f"{performance if performance is not None else '-'}% | "
+                    f"Kurszeit {manuelle_kurszeit}"
+                )
+                continue
+
+            # Ungültige/unvollständige manuelle Angaben werden fail-closed verworfen.
+            df.at[idx, "OS_Aktueller_Kurs"] = ""
+            df.at[idx, "OS_Performance%"] = ""
+            df.at[idx, "OS_Kurszeit"] = ""
+            df.at[idx, "OS_Quelle"] = NICHT_VERFUEGBAR
+            print(
+                f"WARNUNG: {row.get('Ticker', '')} / {wkn} -> manueller Kurs "
+                "oder Kurszeit fehlt/ist ungueltig; Kurs verworfen."
+            )
+            continue
+
+        # Fail-closed für automatische Kurse: Ein fehlgeschlagener Abruf darf
+        # keinen alten automatisch bezogenen Kurs stehen lassen.
         df.at[idx, "OS_Aktueller_Kurs"] = ""
         df.at[idx, "OS_Performance%"] = ""
         df.at[idx, "OS_Kurszeit"] = ""
