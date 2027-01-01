@@ -46,11 +46,23 @@ _stub_module("alpaca.data.requests", {
     "CryptoBarsRequest": type("CryptoBarsRequest", (), {}),
 })
 _stub_module("alpaca.data.timeframe", {"TimeFrame": type("TimeFrame", (), {})})
-_stub_module("os_kurse", {"aktualisiere_optionsscheine": lambda *a, **k: None})
+# positionen_tracker only needs a harmless updater stub during import. Do not
+# leave that stub in sys.modules: other tests (notably test_os_kurse.py) must
+# be able to import the real production module regardless of collection order.
+_previous_os_kurse = sys.modules.get("os_kurse")
+_os_kurse_stub = types.ModuleType("os_kurse")
+_os_kurse_stub.aktualisiere_optionsscheine = lambda *a, **k: None
+sys.modules["os_kurse"] = _os_kurse_stub
 
 spec = importlib.util.spec_from_file_location("positionen_tracker", ROOT / "positionen_tracker.py")
 mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+try:
+    spec.loader.exec_module(mod)
+finally:
+    if _previous_os_kurse is None:
+        sys.modules.pop("os_kurse", None)
+    else:
+        sys.modules["os_kurse"] = _previous_os_kurse
 
 
 def _hist(n=20):
