@@ -6,6 +6,7 @@ impliziter Erfolg. Der Report-Speicherpfad wird mit echten temporaeren Dateien
 und einem erzeugten Radarbericht durchlaufen.
 """
 from pathlib import Path
+import ast
 import csv
 import datetime
 import hashlib
@@ -61,6 +62,32 @@ class TradingRadarDataContractTests(unittest.TestCase):
         self.assertRegex(dependency_block, r"(?m)^\s+pip install .*\bpytest\b")
         self.assertLess(dependency_start, contract_test)
         self.assertNotIn("pip install pytest", workflow[contract_test:])
+
+    def test_event_normalizer_is_imported_at_module_scope_without_local_shadowing(self):
+        """Prevent a local import from shadowing the earlier report-writer call."""
+        tree = ast.parse(self.radar_source)
+        writer = next(
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "speichere_ergebnis"
+        )
+        local_imports = [
+            node for node in ast.walk(writer)
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "trading_radar_market_first"
+            and any(alias.name == "normalize_event_section" for alias in node.names)
+        ]
+        self.assertEqual(
+            local_imports, [],
+            "normalize_event_section darf innerhalb speichere_ergebnis nicht lokal importiert werden",
+        )
+        module_imports = [
+            node for node in tree.body
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "trading_radar_market_first"
+            and any(alias.name == "normalize_event_section" for alias in node.names)
+        ]
+        self.assertTrue(module_imports, "Der Ereignisnormalisierer muss auf Modulebene importiert sein")
 
     def test_workflow_presence_is_reported_not_assumed(self):
         if not WORKFLOW.is_file():
