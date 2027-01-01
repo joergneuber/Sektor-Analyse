@@ -3436,3 +3436,39 @@ Keine.
 """
     findings = gate._validate_five_part_live_market_delta_consistency(report)
     assert findings == [], findings
+
+
+def test_live_market_gate_ignores_numeric_rows_in_entfallen_delta_subsection():
+    report = _sp500_conflict_gap_report().replace(
+        "1. Gesamtmarkt und Marktregime\n",
+        "1. Gesamtmarkt und Marktregime\n"
+        "<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->\n"
+        "Wichtigste Veränderungen seit dem letzten Bericht:\n"
+        "Vorberichtvergleich: VERIFIZIERT\n"
+        "ENTFALLEN AUS DER DELTA-LISTE:\n"
+        "- S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte.\n"
+        "- S&P 500 Index (^GSPC) 1M-Performance -5.97%.\n"
+        "<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->\n"
+        "Indizes/Marktbreite: S&P 500 (^GSPC) NICHT VERFÜGBAR.\n",
+        1,
+    )
+    findings = gate._validate_five_part_live_market_delta_consistency(report)
+    assert findings == [], findings
+
+
+def test_additional_snapshot_gate_accepts_dxy_adjective_variant_when_value_matches():
+    report = _five_part_snapshot_report(
+        "Starker US-Dollar (DXY stark bei 106.29) belastet die Positionen.",
+        "Marktbreite 3/11 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings
+
+
+def test_additional_snapshot_gate_does_not_read_dxy_period_returns_as_spot_level():
+    report = _five_part_snapshot_report(
+        "DXY 1M +5.25%; 3M +17.60%.",
+        "Marktbreite 3/11 gültige ETFs (27.3%).",
+    )
+    findings = gate._validate_five_part_additional_snapshot_metrics(report)
+    assert findings == [], findings

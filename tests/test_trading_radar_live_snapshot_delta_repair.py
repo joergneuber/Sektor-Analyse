@@ -856,3 +856,168 @@ Stärkste Belege: aktuelle Evidenz.
     errors = ["unrelated production error", *stale]
     reconciled = [error for error in errors if error not in stale]
     assert reconciled == ["unrelated production error"]
+
+
+def test_orphan_historical_delta_marker_is_repaired_into_one_complete_pair():
+    report = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] DXY bei 107.44 (Vorher: 107.00 → Nachher: 107.44).
+Indizes/Marktbreite: Nasdaq Composite stabil.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 107.44 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-31
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    marked, findings = radar._trading_radar_historische_delta_grenzen_markieren(report)
+    assert findings == []
+    assert marked.count("TRADING_RADAR_HISTORICAL_DELTA_START") == 1
+    assert marked.count("TRADING_RADAR_HISTORICAL_DELTA_END") == 1
+    assert marked.index("TRADING_RADAR_HISTORICAL_DELTA_START") < marked.index(
+        "Wichtigste Veränderungen seit dem letzten Bericht"
+    )
+    assert marked.index("TRADING_RADAR_HISTORICAL_DELTA_END") < marked.index(
+        "Indizes/Marktbreite"
+    )
+
+
+def test_final_five_part_sync_rebinds_bare_and_adjective_dxy_claims_in_portfolio():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+Keine Delta-Aussagen.
+Stärkste Belege: Snapshotgebundene Marktbeobachtung.
+Dollar/Liquidität/Volatilität: DXY 107.00; DXY stark bei 107.00.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 107.44 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-31
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+US-Dollar-Stärke (DXY 107.00) belastet das Portfolio; DXY stark bei 107.00.
+"""
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "DXY 107.44" in updated
+    assert "DXY stark bei 107.44" in updated
+    assert "DXY 107.00" not in updated
+    assert "Datenstichtag: 2026-12-31" in updated
+
+
+def test_final_five_part_sync_accepts_bare_vix_value_and_rebinds_it_to_snapshot():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+Keine Delta-Aussagen.
+Stärkste Belege: Snapshotgebundene Marktbeobachtung.
+Dollar/Liquidität/Volatilität: VIX 18.00; DXY 107.00.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Volatilität VIX: 17.69 | Quelle: Yahoo Finance (^VIX); Datenstichtag: 2026-12-31
+- Dollar-Proxy DXY (DX-Y.NYB): 107.44 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-31
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "VIX 17.69" in updated
+    assert "DXY (DX-Y.NYB) 107.44" in updated
+    assert "VIX 18.00" not in updated
+    assert "DXY 107.00" not in updated
+
+
+def test_final_five_part_sync_does_not_treat_dxy_period_returns_as_spot_level():
+    report = """1. Gesamtmarkt und Marktregime
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+Keine Delta-Aussagen.
+Stärkste Belege: Snapshotgebundene Marktbeobachtung.
+DXY 1M +5.25%; 3M +17.60%.
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START -->
+- Dollar-Proxy DXY (DX-Y.NYB): 107.44 | Quelle: Yahoo Finance (DX-Y.NYB); Datenstichtag: 2026-12-31
+<!-- TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END -->
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    updated, findings = radar._trading_radar_five_part_live_market_summary_synchronisieren(report)
+    assert findings == [], findings
+    assert "DXY 1M +5.25%; 3M +17.60%." in updated
+
+
+def test_reversed_historical_delta_marker_pair_is_rebuilt_in_canonical_order():
+    report = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+1. [GEÄNDERT] S&P 500 Index (^GSPC) Schlusskurs 6974.08 Punkte.
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+Indizes/Marktbreite: S&P 500 (^GSPC) NICHT VERFÜGBAR.
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    repaired, findings = radar._trading_radar_historische_delta_grenzen_markieren(
+        report
+    )
+    assert findings == []
+    assert repaired.count("TRADING_RADAR_HISTORICAL_DELTA_START") == 1
+    assert repaired.count("TRADING_RADAR_HISTORICAL_DELTA_END") == 1
+    assert repaired.index("TRADING_RADAR_HISTORICAL_DELTA_START") < repaired.index(
+        "Wichtigste Veränderungen seit dem letzten Bericht"
+    )
+    assert repaired.index("Wichtigste Veränderungen seit dem letzten Bericht") < repaired.index(
+        "TRADING_RADAR_HISTORICAL_DELTA_END"
+    )
+    assert repaired.index("TRADING_RADAR_HISTORICAL_DELTA_END") < repaired.index(
+        "Indizes/Marktbreite"
+    )
+
+
+def test_duplicate_historical_delta_markers_remain_a_hard_error():
+    report = """1. Gesamtmarkt und Marktregime
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->
+Wichtigste Veränderungen seit dem letzten Bericht:
+Vorberichtvergleich: VERIFIZIERT
+Stärkste Belege: Daten.
+2. Relative Stärke und Kapitalrotation
+Matrix.
+3. Thesen, Szenarien und Vorschau
+Thesen.
+4. Technische Kandidaten und Trading
+Keine.
+5. Portfolio-Auswirkung
+Keine.
+"""
+    unchanged, findings = radar._trading_radar_historische_delta_grenzen_markieren(report)
+    assert unchanged == report
+    assert findings == ["Marker sind mehrfach vorhanden."]
