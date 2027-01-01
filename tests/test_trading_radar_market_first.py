@@ -4659,6 +4659,7 @@ def test_production_default_uses_yahoo_index_snapshot_and_one_alpaca_adjusted_pa
         return histories
     monkeypatch.setattr(market_cache, "get_yf_market_histories", fake_histories)
     import trading_radar_shared_market
+    monkeypatch.setattr(trading_radar_shared_market, "_fetch_fred_sp500_close", lambda: pd.Series(dtype=float))
     panel_symbols = ["SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"]
     panel = {
         symbol: pd.DataFrame({"Adj Close": [100.0 + i * 0.151 for i in range(len(alpaca_index))]}, index=alpaca_index)
@@ -4681,7 +4682,7 @@ def test_production_default_uses_yahoo_index_snapshot_and_one_alpaca_adjusted_pa
     )
     assert findings == []
     assert len(calls) == 1
-    expected_yahoo = tuple(symbol for symbol in symbols if symbol not in panel_symbols)
+    expected_yahoo = tuple(symbol for symbol in symbols if symbol not in panel_symbols) + ("^SPX",)
     assert calls[0] == expected_yahoo
     assert panel_requests == [panel_symbols]
     assert "Alpaca Adjustment.ALL" in result

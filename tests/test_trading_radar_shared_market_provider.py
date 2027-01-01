@@ -87,8 +87,10 @@ def test_shared_fetcher_bundle_exposes_one_canonical_mixed_provider_fetcher(monk
     frame = pd.DataFrame({"Close": [1.0], "Adj Close": [0.9]})
     monkeypatch.setattr(
         market_cache, "get_yf_market_histories",
-        lambda symbols: (calls.append(symbols) or {symbols[0]: frame}),
+        lambda symbols: (calls.append(symbols) or {symbol: frame for symbol in symbols}),
     )
+    import trading_radar_shared_market as shared_market
+    monkeypatch.setattr(shared_market, "_fetch_fred_sp500_close", lambda: pd.Series(dtype=float))
     class FakeClient:
         def get_stock_bars(self, request):
             return type("Response", (), {"df": pd.DataFrame()})()
@@ -96,7 +98,7 @@ def test_shared_fetcher_bundle_exposes_one_canonical_mixed_provider_fetcher(monk
     assert set(fetchers) == {"fetcher"}
     result = fetchers["fetcher"](["^GSPC"])
     assert ("Close", "^GSPC") in result.columns or ("^GSPC", "Close") in result.columns
-    assert calls == [["^GSPC"]]
+    assert calls == [["^GSPC", "^SPX"]]
 
 
 def test_alpaca_panel_requests_all_symbols_once_and_preserves_adjusted_close():
@@ -185,6 +187,8 @@ def test_sp500_quality_conflict_reason_is_preserved_in_shared_market_rejection(m
     blocked.attrs["market_data_conflicts"] = [{"date": "2026-12-23"}]
     blocked.attrs["ohlcv_quality"] = {"reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"]}
     monkeypatch.setattr(market_cache, "get_yf_market_histories", lambda symbols: {"^GSPC": blocked})
+    import trading_radar_shared_market as shared_market
+    monkeypatch.setattr(shared_market, "_fetch_fred_sp500_close", lambda: pd.Series(dtype=float))
     result = build_shared_market_snapshot_fetcher()(["^GSPC"])
     assert result.empty
     assert result.attrs["trading_radar_market_symbols_rejected"] == [
@@ -258,7 +262,7 @@ def test_shared_market_panel_is_frozen_in_registry_and_reused_without_provider_p
     first = build_shared_market_snapshot_fetcher()(["^GSPC"])
     second = build_shared_market_snapshot_fetcher()(["^GSPC"])
 
-    assert calls == [["^GSPC"]]
+    assert calls == [["^GSPC", "^SPX"]]
     assert isinstance(first.columns, pd.MultiIndex)
     assert isinstance(second.columns, pd.MultiIndex)
     assert second["^GSPC"]["Close"].tolist() == [100.0, 101.0, 102.0]

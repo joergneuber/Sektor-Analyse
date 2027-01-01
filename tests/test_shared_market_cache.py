@@ -322,22 +322,18 @@ def test_exsa_direct_fallback_cannot_bypass_yahoo_source_conflict(monkeypatch):
     assert fallback_calls == []
 
 
-def test_sp500_known_conflict_blocks_raw_history_without_yahoo_refresh(monkeypatch):
+def test_sp500_raw_history_no_longer_has_permanent_source_lock(monkeypatch):
     import market_cache as mc
-
-    calls = []
-    monkeypatch.setattr(mc, "_cached_yf_conflicts", lambda _ticker: [])
-    monkeypatch.setattr(
-        mc, "get_or_fetch_dataframe",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("unresolved ^GSPC conflict must not be refreshed")
-        ),
+    frame = pd.DataFrame(
+        {"Open": [100.0], "High": [102.0], "Low": [99.0], "Close": [101.0], "Volume": [100]},
+        index=pd.to_datetime(["2026-12-23"]),
     )
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(
+        Ticker=lambda _ticker: types.SimpleNamespace(history=lambda **_kwargs: frame.copy())
+    ))
     result = mc._get_yf_history_raw("^GSPC", include_persistent_ohlcv=False)
-    assert result.empty
-    assert result.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
-    assert result.attrs["market_data_conflicts"][0]["status"] == "UNRESOLVED"
-    assert calls == []
+    assert not result.empty
+    assert float(result.iloc[-1]["Close"]) == 101.0
 
 
 def test_trading_radar_market_history_uses_one_max_only_source(tmp_path, monkeypatch):
@@ -380,10 +376,10 @@ def test_trading_radar_market_history_uses_one_max_only_source(tmp_path, monkeyp
 
     result = mc.get_yf_market_histories(["^GSPC", "XLE"])
     assert set(result) == {"^GSPC", "XLE"}
-    assert len(calls) == 1
-    assert calls[0][0] == "download"
-    assert calls[0][2]["period"] == "max"
-    assert calls[0][2]["auto_adjust"] is False
+    assert sum(call[0] == "history" and call[1] == "^GSPC" for call in calls) >= 1
+    download_call = next(call for call in calls if call[0] == "download")
+    assert download_call[2]["period"] == "max"
+    assert download_call[2]["auto_adjust"] is False
     assert all("5d" not in str(call) and "6mo" not in str(call) for call in calls)
     assert "Adj Close" in result["XLE"].columns
 
@@ -393,59 +389,27 @@ def test_market_cache_v2_invalidates_legacy_max_5d_merged_cache():
     assert mc.CACHE_VERSION == 2
 
 
-def test_sp500_legacy_max_5d_conflict_remains_fail_closed_in_market_snapshot(tmp_path, monkeypatch):
+def test_sp500_dual_ticker_refresh_bypasses_legacy_registry_conflict(tmp_path, monkeypatch):
     import market_cache as mc
     mc = importlib.reload(mc)
     monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
     monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
-    frame = pd.DataFrame(
-        {"Open": [1.0, 2.0], "High": [2.0, 3.0], "Low": [0.0, 1.0],
-         "Close": [1.5, 2.5], "Volume": [10, 20]},
-        index=pd.to_datetime(["2026-12-04", "2026-12-07"]),
-    )
-    mc.get_or_fetch_dataframe("yf:^GSPC", lambda: frame)
-    cache = mc._load_cache()
-    conflict = [{"date": "2026-12-07", "max_close": 2.5, "recent5d_close": 2.4}]
-    cache["entries"]["yf:^GSPC"]["market_data_conflicts"] = conflict
-    mc._save_cache(cache)
-    monkeypatch.setattr(mc, "_load_persistent_historical", lambda _ticker, **kwargs: pd.DataFrame())
-    monkeypatch.setattr(mc, "_clear_yf_cache_conflict", lambda _ticker: True)
-    result = mc.get_yf_market_histories(["^GSPC"])
-    assert "^GSPC" in result
-    assert result["^GSPC"].empty
-    assert result["^GSPC"].attrs["market_data_conflicts"] == conflict
-    assert result["^GSPC"].attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
-
-
-def test_sp500_raw_history_api_cannot_clear_known_conflict_with_max_only_refresh(monkeypatch):
-    import market_cache as mc
-    mc = importlib.reload(mc)
-    conflict = [{"date": "2026-12-23", "max_close": 7301.33, "recent5d_close": 6974.08}]
-    monkeypatch.setattr(mc, "_cached_yf_conflicts", lambda _ticker: conflict)
-    raw = mc._get_yf_history_raw("^GSPC", include_persistent_ohlcv=False)
-    assert raw.empty
-    assert raw.attrs["market_data_conflicts"] == conflict
-    assert raw.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
-
-
-def test_sp500_known_conflict_is_durable_without_any_cache_marker(tmp_path, monkeypatch):
-    import market_cache as mc
-    mc = importlib.reload(mc)
-    monkeypatch.setattr(mc, "CACHE_FILE", tmp_path / "market_cache.json")
-    monkeypatch.setattr(mc, "LOCK_FILE", tmp_path / "market_cache.json.lock")
-    monkeypatch.setattr(mc, "_load_cache", lambda: {"version": mc.CACHE_VERSION, "entries": {}})
-    monkeypatch.setattr(
-        mc, "_get_yf_history_raw",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Yahoo fallback must not run")),
-    )
-    result = mc.get_yf_market_histories(["^GSPC"])
-    blocked = result["^GSPC"]
-    assert blocked.empty
-    assert blocked.attrs["ohlcv_quality"]["reason_codes"] == ["YF_SOURCE_CLOSE_CONFLICT"]
-    conflict = blocked.attrs["market_data_conflicts"][0]
-    assert conflict["reason_code"] == "YF_SOURCE_CLOSE_CONFLICT"
-    assert conflict["status"] == "UNRESOLVED"
-    assert conflict["policy"] == "FAIL_CLOSED"
+    index = pd.to_datetime(["2026-12-22", "2026-12-23"])
+    primary = pd.DataFrame({"Open": [7300., 7350.], "High": [7320., 7390.],
+                            "Low": [7280., 7330.], "Close": [7318.07, 7378.44],
+                            "Volume": [1, 1]}, index=index)
+    fallback = primary.copy()
+    calls = []
+    def fresh(symbol):
+        calls.append(symbol)
+        return primary.copy() if symbol == "^GSPC" else fallback.copy()
+    monkeypatch.setattr(mc, "_fetch_yf_history_fresh", fresh)
+    result = mc.get_yf_market_histories(["^GSPC", "^SPX"])
+    assert set(result) == {"^GSPC", "^SPX"}
+    assert calls == ["^GSPC", "^SPX"]
+    assert not result["^GSPC"].empty
+    assert not result["^SPX"].empty
+    assert not result["^GSPC"].attrs.get("market_data_conflicts")
 
 
 def test_get_yf_history_forwards_explicit_strict_structure_policy(monkeypatch):

@@ -335,19 +335,33 @@ class TradingRadarDataRegistryTests(unittest.TestCase):
             self.assertEqual(registry.summary()["record_count"], 1)
 
 
-    def test_sp500_source_conflict_is_registered_as_explicit_gap(self):
+    def test_sp500_legacy_source_conflict_registry_record_does_not_block_fresh_dual_source(self):
         import market_cache
+        import pandas as pd
         with tempfile.TemporaryDirectory() as tmp:
             registry_path = str(Path(tmp) / "registry.sqlite")
+            frame = pd.DataFrame(
+                {"Open": [7300.0], "High": [7320.0], "Low": [7280.0],
+                 "Close": [7318.07], "Volume": [100]},
+                index=pd.to_datetime(["2026-12-22"]),
+            )
             with patch.dict(os.environ, {"TRADING_RADAR_DATA_REGISTRY_PATH": registry_path}):
-                result = market_cache._get_yf_histories_raw(
-                    ["^GSPC"], include_persistent_ohlcv=False
-                )
                 registry = TradingRadarDataRegistry(registry_path)
-            self.assertTrue(result["^GSPC"].empty)
-            record = registry.get("market_cache:dataframe:yf:^GSPC")
-            self.assertEqual(record["status"], "SOURCE_CONFLICT")
-            self.assertTrue(record["payload"]["conflicts"])
+                registry.record(
+                    "market_cache:dataframe:yf:^GSPC",
+                    {"ticker": "^GSPC", "status": "SOURCE_CONFLICT",
+                     "conflicts": [{"date": "2026-12-22"}]},
+                    source="Yahoo Finance", series_id="^GSPC", status="SOURCE_CONFLICT",
+                )
+                with patch.object(market_cache, "_fetch_yf_history_fresh", return_value=frame):
+                    result = market_cache._get_yf_histories_raw(
+                        ["^GSPC"], include_persistent_ohlcv=False
+                    )
+            self.assertFalse(result["^GSPC"].empty)
+            self.assertEqual(float(result["^GSPC"].iloc[-1]["Close"]), 7318.07)
+            # Append-only historical evidence remains intact but is no longer a runtime lock.
+            self.assertEqual(registry.get("market_cache:dataframe:yf:^GSPC")["status"], "SOURCE_CONFLICT")
+
 
     def test_registry_disabled_without_explicit_run_path(self):
         from trading_radar_data_registry import get_registry
