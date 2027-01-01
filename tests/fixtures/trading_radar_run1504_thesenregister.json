@@ -1,0 +1,1576 @@
+{
+  "schema_version": 1,
+  "updated_at": "2027-01-01T14:41:44+00:00",
+  "theses": [
+    {
+      "thesis_id": "makro_zins_infrastruktur_2026",
+      "version": 53,
+      "updated_at": "2027-01-01T14:41:44+00:00",
+      "data_cutoff": "2026-12-31T00:00:00+00:00",
+      "thesis": "Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen stützen physische Infrastruktur und Grundstoffe bei straffem monetärem Umfeld.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Rückfall in deflationäre Tendenzen oder abrupte Nachfrageschwäche bei Rohstoffen bei gleichzeitiger Rezession.",
+      "evidence": [
+        "ISM Manufacturing PMI bei 55.4 (Quelle: ISM, Datenstand: Dezember 2026)",
+        "Realzins (10Y TIPS, Serie: FRED: DFII10) bei 2.87 % (Quelle: FRED DFII10, Datenstand: 2026-12-28)",
+        "Energie-ETF (XLE) 3M-Relative-Stärke bei +6.19 % (Quelle: Alpaca Adjustment.ALL, Datenstichtag: 2026-12-31)"
+      ],
+      "counter_evidence": [
+        "Edelmetall-Futures unter EMA200/WMA200 (Gold Future (GC=F) bei 3596.70, Silber Future (SI=F) bei 42.44, Quelle: Yahoo Finance, Datenstichtag: 2026-12-31)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltende Stärke bei Energie- und Rohstoff-Futures",
+        "ISM Manufacturing PMI verbleibt über 50.0 (Quelle: ISM, Datenstand: Dezember 2026)"
+      ],
+      "invalidate_triggers": [
+        "Einbruch von Rohöl- und Industriemetallpreisen unter ihre jeweiligen 200-Tage-Durchschnitte",
+        "ISM Manufacturing PMI under 50.0 (Quelle: ISM, Datenstand: Dezember 2026)"
+      ],
+      "event_dependencies": [
+        "FOMC_DECISION"
+      ],
+      "asset_classes": [
+        "Energie/Rohstoffe",
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Nucor Corporation (NUE)",
+        "Chevron Corporation (CVX)",
+        "AbbVie Inc. (ABBV)",
+        "Shell plc (SHEL)"
+      ],
+      "status": "BESTÄTIGT",
+      "replaced_by": null,
+      "metric_snapshot": {},
+      "created_at": "2026-11-23T05:06:04+00:00",
+      "active": true,
+      "last_seen_at": "2027-01-01T14:41:44+00:00"
+    },
+    {
+      "thesis_id": "THESIS_MACRO_01",
+      "version": 1,
+      "updated_at": "2026-11-22T18:43:32+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Robuste US-Konjunktur und erhöhte Zinsen stützen Industrie- und Sachwerte bei gleichzeitiger Schwäche in Edelmetallen",
+      "horizon": "1-3 Monate",
+      "alternative": "Flucht in Liquidität und defensive Versorger bei starkem Konjunktureinbruch",
+      "evidence": [
+        "ISM Manufacturing PMI bei 55.5",
+        "US 10Y Treasury bei 5.04%",
+        "NFP bei +165k"
+      ],
+      "counter_evidence": [
+        "10Y TIPS Realzins bei 2.88%",
+        "Hohe geopolitische Unsicherheit (GSCPI 1.26)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "ISM Manufacturing bleibt über 50",
+        "Stabile Beschäftigungszahlen"
+      ],
+      "invalidate_triggers": [
+        "ISM Manufacturing unter 50",
+        "Initial Jobless Claims über 300k"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung",
+        "US BIP Veröffentlichung"
+      ],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Rohstoffe/Energie",
+        "Zinsen"
+      ],
+      "candidates": [
+        "Nucor Corporation (NUE)",
+        "Chevron Corporation (CVX)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-22T18:43:32+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-22T18:43:32+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "TS-MACRO-01",
+      "version": 1,
+      "updated_at": "2026-11-22T09:02:24+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Das makroökonomische Umfeld ist durch ein restriktives Zinsregime (Fed Funds Effective Rate 3.88%, 10Y Treasury 5.04%) und eine robuste US-Konjunktur (ISM Manufacturing 55.5, ISM Services 54.5) geprägt, was zinssensitive und margenschwache Segmente belastet, während solide Cashflow-Generatoren bevorzugt werden.",
+      "horizon": "Mittel- bis langfristig (3-12 Monate)",
+      "alternative": "Anhaltend restriktive Geldpolitik bei verharrenden Kerninflationsraten zwingt die US-Notenbank Federal Reserve zu weiteren Zinsschritten oder längerem Verbleib im Plateau.",
+      "evidence": [
+        "US 10Y Treasury bei 5.04% (Stand: 2026-11-19)",
+        "ISM Manufacturing PMI: 55.5 (Oktober 2026)",
+        "Realzins 10Y TIPS bei 2.88% (Stand: 2026-11-19)"
+      ],
+      "counter_evidence": [
+        "Sinkende Arbeitslosenquote (4.1%) bei moderat steigenden Lohndaten",
+        "Stabile Konsumstimmung und robuste Arbeitsmarktdaten (Initial Jobless Claims bei 203,000)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltend hohe Realzinsen (10Y TIPS > 2.8%)",
+        "Stabiler US-Dollar-Index bei verengten Kreditspreads (High Yield OAS bei 3.52%)"
+      ],
+      "invalidate_triggers": [
+        "Signifikanter Einbruch der ISM-PMI-Werte unter 50 Punkte",
+        "Rascher Rückgang der US-Treasury-Renditen bei einsetzender Rezession"
+      ],
+      "event_dependencies": [
+        "FOMC-Sitzung am 2026-12-09",
+        "US-BIP-Veröffentlichung"
+      ],
+      "asset_classes": [
+        "Anleihen",
+        "Aktien",
+        "Zinsen"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-22T09:02:24+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-22T09:02:24+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "TS-COMMODITY-02",
+      "version": 1,
+      "updated_at": "2026-11-22T09:02:24+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Rohstoffe und Industrie-Metalle zeigen eine differenzierte Entwicklung: Während Edelmetalle unter hohen Realzinsen leiden, stützen globale Infrastrukturinvestitionen und Lieferkettenfaktoren (GSCPI 1.2619) physische Grundstoffe.",
+      "horizon": "Mittelfristig (1-6 Monate)",
+      "alternative": "Strukturelle Nachfrageverschiebung hin zu physischen Sachwerten und Industriemetallen durch anhaltende globale Infrastrukturinvestitionen und Lieferkettenfaktoren.",
+      "evidence": [
+        "GSCPI bei 1.2619 (Oktober 2026)",
+        "Edelmetallpreise nahe 52-Wochen-Tiefs (Gold-Futures GC=F bei 3515.40 USD)"
+      ],
+      "counter_evidence": [
+        "Fortgesetzte Schwäche bei Edelmetallen trotz geopolitischer Spannungen",
+        "Starker Realzinsdruck belastet zinslose Edelmetalle"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Nachhaltiger Ausbruch von Industriemetallen über 3-Monats-Widerstände",
+        "Bodenbildungsbestätigung im Edelmetallsektor"
+      ],
+      "invalidate_triggers": [
+        "Preisrutsch bei Rohöl und Industriemetallen unter die 200-Tage-Durchschnitte"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Rohstoffe",
+        "Edelmetalle"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-22T09:02:24+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-22T09:02:24+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "WARTET AUF EREIGNIS"
+    },
+    {
+      "thesis_id": "marktregime-zinsen-2026",
+      "version": 1,
+      "updated_at": "2026-11-21T19:27:39+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Das makroökonomische Umfeld bleibt durch ein stabiles, aber geldpolitisch restriktives Zinsregime geprägt (10Y Treasury bei 5.04%, Fed Funds Effective Rate bei 3.88%), was zinssensitive Segmente belastet, während fundamentale US-Konjunkturdaten (ISM Manufacturing PMI bei 55.5) robust bleiben.",
+      "horizon": "Mittelfristig (3-6 Monate)",
+      "alternative": "Anhaltend restriktive Zinspolitik der Federal Reserve führt zu einer abrupten Ausweitung der Kreditaufschläge im Hochzinsbereich.",
+      "evidence": [
+        "US 10Y Treasury: 5.0400 (Datenstand 2026-11-19)",
+        "Fed Funds Effective Rate: 3.8800 (Datenstand 2026-11-19)",
+        "ISM Manufacturing PMI: 55.5 (Datenmonat 2026-10)"
+      ],
+      "counter_evidence": [
+        "Sinkende Renditen an kurzen Fronten durch veränderte Zinserwartungen bei gleichzeitig starker US-Konjunktur (reales BIP-Wachstum Q2 bei 1.5% annualisiert)."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "10-jährige US-Staatsanleihen verbleiben über 5.00%",
+        "Chicago Fed NFCI bleibt im negativen Bereich (-0.4780)"
+      ],
+      "invalidate_triggers": [
+        "Nachhaltiger Rückgang des 10-jährigen US-Treasury-Zins unter 4.50% bei gleichzeitig drastischem Anstieg der Arbeitslosenquote über 4.5%"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Anleihen",
+        "Aktien"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-21T19:27:39+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-21T19:27:39+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro-zinsen-01",
+      "version": 1,
+      "updated_at": "2026-11-21T11:48:44+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Anhaltende Zins- und Liquiditätsstraffung bei moderat positiven Realzinsen und normalisierter Zinsstruktur",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Ein unerwartet starker wirtschaftlicher Einbruch erzwingt rasche Zinssenkungen und drückt die Realzinsen.",
+      "evidence": [
+        "US 10Y Treasury: 5,0400%",
+        "Realzins 10Y TIPS: 2,8800%",
+        "Fed Funds Effective Rate: 3,8800%"
+      ],
+      "counter_evidence": [
+        "Fed Funds Effective Rate liegt im Zielkorridor 3,75%–4,00% bei Zinsen unter den Höchstwerten."
+      ],
+      "confidence": "hoch",
+      "confirm_triggers": [
+        "10-jährige Renditen verbleiben über 5,00%",
+        "Stabile Arbeitsmarktdaten (Initial Jobless Claims 200.000)"
+      ],
+      "invalidate_triggers": [
+        "Rückgang der 10-jährigen Renditen unter 4,50%",
+        "Invertierung der Zinsstrukturkurve"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-21T11:48:44+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-21T11:48:44+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "energy_infrastructure_2026_11",
+      "version": 1,
+      "updated_at": "2026-11-20T18:19:23+00:00",
+      "data_cutoff": "2026-11-20T00:00:00+00:00",
+      "thesis": "Energie- und Rohstoffwerte profitieren von globalen Infrastrukturinvestitionen und geopolitischen Energie-Lieferversprechen.",
+      "horizon": "Mittelfristig",
+      "alternative": "Nachfrageschwäche durch hohe Zinsen belastet Rohstoffpreise.",
+      "evidence": [
+        "WTI/Brent-Stärke",
+        "APEC-Gipfel-Ergebnisse"
+      ],
+      "counter_evidence": [
+        "Hohe Realzinsen (2.91%)",
+        "Schwache Edelmetall-RS"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Ausbruch CVX/XOM über 3-Monats-Hoch"
+      ],
+      "invalidate_triggers": [
+        "Rohölpreis unter 200-Tage-Linie"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Energie",
+        "Grundstoffe"
+      ],
+      "candidates": [
+        "Nucor Corporation (NUE)",
+        "Chevron Corporation (CVX)",
+        "Exxon Mobil Corporation (XOM)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-20T18:19:23+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-20T18:19:23+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "THESIS-2026-MACRO-01",
+      "version": 1,
+      "updated_at": "2026-11-20T12:44:19+00:00",
+      "data_cutoff": "2026-11-19T00:00:00+00:00",
+      "thesis": "Anhaltend restriktives monetäres Umfeld mit US 10Y-Renditen um 5,07% und moderatem realem Wirtschaftswachstum begünstigt defensive Cashflow-Generatoren und selektive Rohstoffstrukturen.",
+      "horizon": "Mittel- bis langfristig (3-12 Monate)",
+      "alternative": "Rasche Lockerung der Geldpolitik durch die Federal Reserve bei unerwartetem Konjunktureinbruch.",
+      "evidence": [
+        "Fed Funds Effective Rate bei 3.8800% (Datenstand 2026-11-13)",
+        "US 10Y Treasury bei 5.0700% (Datenstand 2026-11-18)",
+        "Reales BIP-Wachstum 1.5% annualisiert (Q2 2026)"
+      ],
+      "counter_evidence": [
+        "Robuster ISM Manufacturing PMI bei 55.5 (Oktober 2026)",
+        "Niedrige Initial Jobless Claims von 200,000 (Stand 2026-11-07)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhalten der 10-jährigen US-Renditen über 5,0%",
+        "Stabile oder steigende Kerninflation (Core CPI YoY +2.87%)"
+      ],
+      "invalidate_triggers": [
+        "Signifikanter Rückgang der US 10Y Treasury unter 4,5%",
+        "Starker Anstieg der Arbeitslosenquote über 4,5%"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung am 2026-12-09"
+      ],
+      "asset_classes": [
+        "Zinsen/Dollar",
+        "Aktien/ETFs"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-20T12:44:19+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-20T12:44:19+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_zinsen_liquiditaet_2026",
+      "version": 1,
+      "updated_at": "2026-11-20T05:11:24+00:00",
+      "data_cutoff": "2026-11-18T00:00:00+00:00",
+      "thesis": "Das makroökonomische Umfeld bleibt durch erhöhte Nominal- und Realzinsen (10Y Treasury bei 5,07%, Realzins 10Y TIPS bei 2,91%) sowie eine straffe Geldpolitik (Fed Funds Effective Rate bei 3,88%) geprägt, während die Inflation mit einem CPI von YoY +4,08% und Core PCE von YoY +3,12% über den Zielwerten verharrt.",
+      "horizon": "Mittel- bis langfristig (3–12 Monate)",
+      "alternative": "Rascher Konjunktureinbruch oder unerwartet aggressive Zinssenkungen durch die Federal Reserve",
+      "evidence": [
+        "Fed Funds Effective Rate: 3.8800",
+        "US 10Y Treasury: 5.0700",
+        "Realzins 10Y TIPS: 2.9100",
+        "CPI YoY: +4.08%"
+      ],
+      "counter_evidence": [
+        "Starke Arbeitsmarktdaten (NFP +165,000) und robuste ISM-PMI-Werte (Manufacturing 55.5, Services 54.5) stützen die Wirtschaft entgegen hoher Zinsen."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhalten der restriktiven Fed-Signale",
+        "Verbleib des 10Y-Treasury-Zinses über 5,0%"
+      ],
+      "invalidate_triggers": [
+        "Signifikanter Einbruch der Leitzinsen unter 3,0% und drastischer Rückgang der Inflation unter 2,0%"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar",
+        "Aktien/ETFs"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-20T05:11:24+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-20T05:11:24+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "STABILE_MAKRO_LIQUIDITAET_2026",
+      "version": 1,
+      "updated_at": "2026-11-19T12:15:12+00:00",
+      "data_cutoff": "2026-11-18T00:00:00+00:00",
+      "thesis": "Das restriktive monetäre Umfeld mit einem US-10Y-Treasury-Zins von 5,10 % und einer Fed Funds Effective Rate von 3,88 % stützt selektive Sektoren, während zinssensitive Titel und defensive Assetklassen unter Druck bleiben.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Lockerung der Geldpolitik durch unerwartete makroökonomische Daten oder Liquiditätsspritzen.",
+      "evidence": [
+        "US 10Y Treasury: 5.1000",
+        "Fed Funds Effective Rate: 3.8800",
+        "Realzins 10Y TIPS: 2.9100"
+      ],
+      "counter_evidence": [
+        "Unveränderte Liquiditätsströme in ausgewählten Large-Cap-Werten trotz hoher Realzinsen."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhalten der Renditen im Bereich von 5,00% bis 5,20% beim US-10Y-Treasury"
+      ],
+      "invalidate_triggers": [
+        "Rascher Einbruch der Renditen unter 4,50% bei gleichzeitiger Rezession"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Anleihen",
+        "Aktien"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-19T12:15:12+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-19T12:15:12+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "STAGFLATION_ROTATION_2026",
+      "version": 1,
+      "updated_at": "2026-11-17T12:22:49+00:00",
+      "data_cutoff": "2026-11-16T00:00:00+00:00",
+      "thesis": "Anhaltende Restriktion und hohe Realzinsen begünstigen rohstoffnahe Sektoren, Energie und dividendenstarke Value-Werte gegenüber unprofitablen Wachstumswerten.",
+      "horizon": "1-3 Monate",
+      "alternative": "Plötzlicher Einbruch der Realzinsen führt zu einer aggressiven Re-Rotation in zinssensitive Tech-Werte.",
+      "evidence": [
+        "10Y Treasury bei 5.15%",
+        "Realzins 10Y TIPS bei 2.91%",
+        "PPI YoY bei 12.79%"
+      ],
+      "counter_evidence": [
+        "Robuste US-Arbeitsmarktdaten (NFP +165,000)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Hervorstechende relative Stärke im Sektor Energie und Grundstoffe",
+        "Anhaltend hohes Preisniveau im ISM Manufacturing"
+      ],
+      "invalidate_triggers": [
+        "Rückfall des 10Y Treasury unter 4.50%",
+        "Signifikanter Rückgang der Verbraucherpreise (CPI YoY < 2.5%)"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Energie/Rohstoffe",
+        "Zinsen/Dollar"
+      ],
+      "candidates": [
+        "Chevron Corporation (CVX)",
+        "ConocoPhillips (COP)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-17T12:22:49+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-17T12:22:49+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "THESIS_2026_11_RESTRICTIVE_DEFENSIVE_ROTATION",
+      "version": 1,
+      "updated_at": "2026-11-17T05:12:24+00:00",
+      "data_cutoff": "2026-11-16T00:00:00+00:00",
+      "thesis": "Anhaltend hohe Realzinsen (10Y TIPS 2,91%) und hartnäckige Inflation (CPI YoY 4,08%) erzwingen eine Fortsetzung der Kapitalrotation in dividendenstarke Versorger und cashflow-starke Energiewerte.",
+      "horizon": "1 bis 3 Monate",
+      "alternative": "Wirtschaftlicher Einbruch zwingt die Fed zu raschen Zinssenkungen, was defensive Sektoren bremst und Growth reaktivieren würde.",
+      "evidence": [
+        "US 10Y Treasury bei 5,15%",
+        "Realzins 10Y TIPS bei 2,91%",
+        "CPI YoY bei 4,08%"
+      ],
+      "counter_evidence": [
+        "Chicago Fed NFCI bei -0,4620",
+        "US High Yield OAS bei 3,2300"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Weiteres Verharren der 10-jährigen Renditen über 5,0%",
+        "Outperformance von Versorger-ETFs und Energie-Aktien"
+      ],
+      "invalidate_triggers": [
+        "Einbruch der 10Y Treasury Rendite unter 4,5%",
+        "Plötzlicher Spike im US High Yield OAS über 5,0%"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung",
+        "CPI Veröffentlichung"
+      ],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Zinsen/Dollar"
+      ],
+      "candidates": [
+        "Consolidated Edison, Inc. (ED)",
+        "Southern Company (SO)",
+        "Duke Energy Corporation (DUK)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-17T05:12:24+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-17T05:12:24+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "THESIS_01",
+      "version": 1,
+      "updated_at": "2026-11-16T20:34:07+00:00",
+      "data_cutoff": "2026-11-16T00:00:00+00:00",
+      "thesis": "Robuste Konjunkturdaten und straffe Liquiditätsbedingungen stützen ausgewählte zyklische und defensive Sektoren bei gleichzeitig erhöhtem Zinsniveau.",
+      "horizon": "Mittel- bis langfristig (3-6 Monate)",
+      "alternative": "Anhaltend straffe Finanzbedingungen führen zu einer breiteren Sektorenrotation weg von zinssensitiven Wachstumswerten hin zu defensiven Cashflow-Generatoren und Versorgern.",
+      "evidence": [
+        "ISM Manufacturing PMI bei 55.5 im Oktober 2026",
+        "NFP +165,000 im Oktober 2026",
+        "Fed Funds Effective Rate bei 3.8800%"
+      ],
+      "counter_evidence": [
+        "Keine signifikanten geldpolitischen Lockerungsschritte der Federal Reserve",
+        "10-jähriger US-Treasury-Zins bei 4.88%"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltend robuste ISM-PMI-Werte gepaart mit stabilen Arbeitsmarktdaten"
+      ],
+      "invalidate_triggers": [
+        "Ein signifikanter Einbruch des ISM Manufacturing PMI unter 50 Punkte oder eine unerwartete Zinssenkungswelle"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Zinsen/Dollar"
+      ],
+      "candidates": [
+        "Enel S.p.A. (ENEL.MI)",
+        "E.ON SE (EOAN.DE)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-16T20:34:07+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-16T20:34:07+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "SEKTOR_ROTATION_ENERGIE_VERSORGER_2026",
+      "version": 1,
+      "updated_at": "2026-11-16T12:22:07+00:00",
+      "data_cutoff": "2026-11-13T00:00:00+00:00",
+      "thesis": "Kapital rotiert verstärkt in europäische und US-amerikanische Energie- sowie Versorgungswerte mit stabilen Cashflows und staatlicher Absicherung.",
+      "horizon": "1-3 Monate",
+      "alternative": "Starke Re-Rotation zurück in High-Beta-Technologie bei abruptem Zinsrückgang.",
+      "evidence": [
+        "Heideltrader Einzelchecks zeigen vermehrt Kaufkandidaten B bei Enel SpA (ENEL.MI), E.ON SE (EOAN.DE) und Iberdrola, S.A. (IBE.MC)."
+      ],
+      "counter_evidence": [
+        "Gleichzeitiger Druck auf zyklische Industriewerte und volatile Rohstoffmärkte."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Neues 3-Monats-Hoch bei europäischen Versorgern und anhaltendes Volumen."
+      ],
+      "invalidate_triggers": [
+        "Einbruch der Energie- und Strompreise unter signifikante gleitende Durchschnitte."
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Enel SpA (ENEL.MI)",
+        "E.ON SE (EOAN.DE)",
+        "Iberdrola, S.A. (IBE.MC)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-16T12:22:07+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-16T12:22:07+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MAKR-2026-01",
+      "version": 2,
+      "updated_at": "2026-11-16T05:04:57+00:00",
+      "data_cutoff": "2026-11-13T00:00:00+00:00",
+      "thesis": "Anhaltend straffes monetäres Umfeld und erhöhte Inflation stützen zinssensitive Large-Caps und defensive Cashflow-Generatoren, während zinssensitive Segmente selektiv unter Druck bleiben.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Rasche Disinflation und unerwartet aggressive Zinssenkungen der Federal Reserve",
+      "evidence": [
+        "Fed Funds Effective Rate bei 3,8800% (Makro_Briefing(2026-11-16).txt)",
+        "CPI YoY bei +4,08% (Makro_Briefing(2026-11-16).txt)"
+      ],
+      "counter_evidence": [
+        "Rückgang der Kerninflation unter 2,5%"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "CPI-Veröffentlichung mit anhaltender Teuerung",
+        "Stabilität der 10-jährigen US-Staatsanleihe um 4,88%"
+      ],
+      "invalidate_triggers": [
+        "Starker Einbruch der Inflation unter Zielmarken und erzwungene Notenbank-Zinssenkungen"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Zinsen/Dollar"
+      ],
+      "candidates": [
+        "Chevron Corporation (CVX)",
+        "Exxon Mobil Corporation (XOM)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-03T11:02:02+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-16T05:04:57+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "TS-MACRO-2026-11",
+      "version": 1,
+      "updated_at": "2026-11-15T18:57:35+00:00",
+      "data_cutoff": "2026-11-13T00:00:00+00:00",
+      "thesis": "Moderates Wirtschaftswachstum und robuste Industrieaktivität stützen zyklische Sektoren.",
+      "horizon": "1-3 Monate",
+      "alternative": "Verstärkter Kostendruck durch hohe Inputpreise führt zu Margenkompression in zinssensitiven Sektoren.",
+      "evidence": [
+        "ISM Manufacturing PMI bei 55.5",
+        "Nonfarm Payrolls +165,000",
+        "US High Yield OAS bei 3.34%"
+      ],
+      "counter_evidence": [
+        "Core CPI YoY +2.87%",
+        "ISM Prices bei 75.2"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Halten des ISM PMI über 52 Punkten",
+        "Stabile Arbeitsmarktdaten"
+      ],
+      "invalidate_triggers": [
+        "Rückfall des ISM Manufacturing unter 50 Punkte",
+        "Anstieg Initial Jobless Claims über 250.000"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung",
+        "Arbeitsmarktberichte"
+      ],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Energie/Rohstoffe",
+        "Zinsen/Dollar"
+      ],
+      "candidates": [
+        "Chevron Corporation (CVX)",
+        "Exxon Mobil Corporation (XOM)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-15T18:57:35+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-15T18:57:35+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "sektor_rotation_energie_industrie_2026",
+      "version": 1,
+      "updated_at": "2026-11-15T12:47:41+00:00",
+      "data_cutoff": "2026-11-13T00:00:00+00:00",
+      "thesis": "Kapitalrotation in substanzstarke Energie- und Industriewerte durch robuste ISM-Daten und solide fundamentale Bewertung.",
+      "horizon": "1-3 Monate",
+      "alternative": "Verstärkter Abverkauf durch plötzlichen Zinsdruck oder globale Nachfrageschwäche",
+      "evidence": [
+        "ISM Manufacturing PMI 55.5",
+        "NFP +165,000",
+        "Kaufkandidat-A-Meldungen für Energiekonzerne wie Chevron Corporation (CVX) und Exxon Mobil Corporation (XOM)"
+      ],
+      "counter_evidence": [
+        "Hoher Realzins von 2.66% (10Y TIPS)",
+        "Headline-CPI bei +4.08% YoY"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Fortgesetzte Outperformance von Energie- und Industrie-ETFs",
+        "Steigendes Volumen bei Breakouts von Standardwerten"
+      ],
+      "invalidate_triggers": [
+        "Rückfall des ISM Manufacturing PMI unter 50",
+        "Signifikanter Einbruch der Rohstoffpreise unter die 200-Tage-Linie"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Energie/Rohstoffe"
+      ],
+      "candidates": [
+        "Chevron Corporation (CVX)",
+        "Exxon Mobil Corporation (XOM)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-15T12:47:41+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-15T12:47:41+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MAKR_2026_Q4",
+      "version": 1,
+      "updated_at": "2026-11-13T19:09:52+00:00",
+      "data_cutoff": "2026-11-13T00:00:00+00:00",
+      "thesis": "Fortsetzende selektive Branchenstärkung in Energie und Halbleitern bei moderat straffem monetären Umfeld",
+      "horizon": "3-6 Monate",
+      "alternative": "Erhöhte Volatilität durch geldpolitische Restriktion und geopolitische Unsicherheiten",
+      "evidence": [
+        "US 10Y Treasury 4.88%",
+        "ISM Manufacturing PMI 55.5"
+      ],
+      "counter_evidence": [
+        "Steigende Kerninflation (Core CPI YOY +2.87%)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Stabile Sektor-Relative-Stärke in Halbleitern und Energie"
+      ],
+      "invalidate_triggers": [
+        "Bruch wichtiger gleitender Durchschnitte in den Leitindizes"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung"
+      ],
+      "asset_classes": [
+        "Aktien",
+        "Zinsen"
+      ],
+      "candidates": [
+        "Advanced Micro Devices, Inc. (AMD)",
+        "Chevron Corporation (CVX)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-13T19:09:52+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-13T19:09:52+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "TS-2026-11-11-01",
+      "version": 1,
+      "updated_at": "2026-11-11T20:31:38+00:00",
+      "data_cutoff": "2026-11-11T00:00:00+00:00",
+      "thesis": "Anhaltend straffe monetäre Bedingungen und erhöhte Realzinsen (10Y TIPS bei 2.64%) belasten kurzfristig die Trenddynamik in Edelmetallen und zinssensitiven Wachstumssektoren, während selektive Large-Cap-Technologiewerte und robuste Energie- und Versorgerwerte (z. B. American Electric Power Company, Inc. (AEP), Microsoft Corp. (MSFT)) relative Stärke zeigen.",
+      "horizon": "1-3 Monate",
+      "alternative": "Fortgesetzter Seitwärtsmarkt mit Sektorrotation in dividendenstarke Value-Titel bei stabilen Konjunkturdaten (ISM Manufacturing PMI bei 55.5).",
+      "evidence": [
+        "US 10Y Treasury bei 4.90%",
+        "Realzins 10Y TIPS bei 2.64%",
+        "ISM Manufacturing PMI bei 55.5"
+      ],
+      "counter_evidence": [
+        "Core CPI YoY bei +2.87%",
+        "Stabile Industrieproduktion (103.95)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "VIX-Anstieg über EMA20 bei schwächelnden Indizes"
+      ],
+      "invalidate_triggers": [
+        "US-10Y-Treasury-Rendite fällt nachhaltig unter 4.50%"
+      ],
+      "event_dependencies": [
+        "FOMC Sitzung 2026-12-09",
+        "US Initial Jobless Claims"
+      ],
+      "asset_classes": [
+        "Aktien",
+        "Zinsen",
+        "Edelmetalle"
+      ],
+      "candidates": [
+        "Microsoft Corp. (MSFT)",
+        "American Electric Power Company, Inc. (AEP)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-11T20:31:38+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-11T20:31:38+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "NEU"
+    },
+    {
+      "thesis_id": "makro-zinsen-liquidität-2026-11",
+      "version": 1,
+      "updated_at": "2026-11-11T07:03:42+00:00",
+      "data_cutoff": "2026-11-10T00:00:00+00:00",
+      "thesis": "Das geldpolitische Umfeld bleibt durch eine Fed Funds Effective Rate von 3,8800% und eine 10-jährige US-Staatsanleihen-Rendite von 4,90% straff, während robuste ISM-PMI-Daten (Manufacturing bei 55,5) eine anhaltende konjunkturelle Aktivität untermauern.",
+      "horizon": "Q4 2026",
+      "alternative": "Unerwarteter wirtschaftlicher Einbruch zwingt die Notenbank zu raschen Leitzinssenkungen.",
+      "evidence": [
+        "Fed Funds Effective Rate bei 3,8800%",
+        "US 10Y Treasury bei 4,90%",
+        "ISM Manufacturing PMI bei 55,5"
+      ],
+      "counter_evidence": [
+        "CPI YoY bei +4,08%",
+        "Core CPI YoY bei +2,87%"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Leitzins im Zielkorridor 3,75% bis 4,00% unverändert",
+        "10Y-Treasury stabil um 4,90%"
+      ],
+      "invalidate_triggers": [
+        "10Y Treasury fällt unter 4,00%",
+        "Notfall-Zinssenkung der Fed"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar",
+        "Aktien"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-11T07:03:42+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-11T07:03:42+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MAKR_ZINS_2026",
+      "version": 1,
+      "updated_at": "2026-11-10T05:05:28+00:00",
+      "data_cutoff": "2026-11-09T00:00:00+00:00",
+      "thesis": "Das geldpolitische Umfeld bleibt durch restriktive Zinsen und moderate Realzinsen (10Y TIPS bei 2,64%) geprägt, während die Fed Funds Effective Rate bei 3,88% verharrt.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Rasche, unerwartete Zinssenkungen durch die Federal Reserve bei konjunkturellem Einbruch.",
+      "evidence": [
+        "Fed Funds Effective Rate: 3.8800% (Datenstand: 2026-11-04)",
+        "Realzins 10Y TIPS: 2.6400% (Datenstand: 2026-11-04)"
+      ],
+      "counter_evidence": [
+        "Unerwartet starke Inflationsdaten oder anziehendes Lohnwachstum."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "FOMC-Zinsentscheidungen und offizielle US-Inflationsberichte (CPI/PCE)"
+      ],
+      "invalidate_triggers": [
+        "Aggressive Zinssenkungsschritte der Fed außerhalb des prognostizierten Rahmens"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar",
+        "Anleihenmarkt"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-10T05:05:28+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-10T05:05:28+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_regime_liquiditaet_2026",
+      "version": 1,
+      "updated_at": "2026-11-09T12:00:09+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "Das monetäre Umfeld bleibt durch einen straffen Fed-Zielkorridor (3,75%-4,00%) und hohe Nominalzinsen (10Y Treasury bei 4,90%) geprägt, während robuste ISM-PMI-Daten (Manufacturing bei 55,5) eine konjunkturelle Rezession verhindern.",
+      "horizon": "Mittel- bis langfristig (Q4 2026)",
+      "alternative": "Ein abrupter Konjunktureinbruch oder unerwartete Liquiditätsengpässe könnten defensive Umschichtungen erzwingen.",
+      "evidence": [
+        "Fed Funds Effective Rate: 3,8800%",
+        "US 10Y Treasury: 4,9000%",
+        "ISM Manufacturing PMI: 55,5"
+      ],
+      "counter_evidence": [
+        "Anhaltend hohe Inflation (CPI YoY: +3,72%)"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Stabile Arbeitsmarktdaten (Initial Jobless Claims unter 200k)",
+        "Verbleib des 10Y-Treasury-Zinses im Bereich von 4,8% bis 5,1%"
+      ],
+      "invalidate_triggers": [
+        "Signifikannter Anstieg der US High Yield OAS über 4,50%",
+        "Rückgang des ISM Manufacturing PMI unter 50,0"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Aktien",
+        "Anleihen"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-09T12:00:09+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-09T12:00:09+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_zinsstruktur_2026",
+      "version": 1,
+      "updated_at": "2026-11-09T05:19:02+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "Das makroökonomische Umfeld ist durch einen stabilen Fed-Zielkorridor von 3,75%-4,00%, eine normale Zinsstruktur (10Y Treasury bei 4,90%) und moderate Liquidität geprägt.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Unerwartete Liquiditätsengpässe oder restriktivere Fed-Schritte führen zu kurzfristiger Volatilität.",
+      "evidence": [
+        "Makro-Datenpaket (Makro_Briefing(2026-11-09).txt)"
+      ],
+      "counter_evidence": [
+        "Keine signifikanten inversen Zinsstrukturebenen erkennbar."
+      ],
+      "confidence": "hoch",
+      "confirm_triggers": [
+        "Fed Funds Effective Rate im Zielkorridor 3,75%-4,00%",
+        "Realzins 10Y TIPS bei 2,64%"
+      ],
+      "invalidate_triggers": [
+        "Einbruch der US-Treasury-Renditen unter kritische Marken oder Zinsinversion."
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-09T05:19:02+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-09T06:56:34+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "kapitalrotation_energie_rohstoffe_2026",
+      "version": 1,
+      "updated_at": "2026-11-09T05:19:02+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "Kapital rotiert selektiv in physische Infrastruktur, Energie und defensive Versorgerwerte (u.a. NextEra Energy, Inc. (NEE), Exelon Corporation (EXC)), gestützt durch anhaltenden Energiebedarf der KI-Infrastruktur.",
+      "horizon": "Kurz- bis mittelfristig",
+      "alternative": "Kapital verbleibt defensiv in Large-Caps oder rotiert in Tech-Werte zurück.",
+      "evidence": [
+        "Hebeltrader-Einzelcheck (hebeltrader_einzel_check.json)"
+      ],
+      "counter_evidence": [
+        "Zeitweilige Korrekturen bei Edelmetallen und Industriemetallen."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Positive Sektor-RS bei Versorgern und Energiewerten",
+        "Erhöhte Volumenaktivität bei Versorgertiteln"
+      ],
+      "invalidate_triggers": [
+        "Nachhaltiger Preisverfall bei Rohöl und Industriemetallen unter die gleitenden Durchschnitte."
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Energie",
+        "Rohstoffe",
+        "Aktien"
+      ],
+      "candidates": [
+        "NextEra Energy, Inc. (NEE)",
+        "Exelon Corporation (EXC)"
+      ],
+      "status": "VERSTAERKT",
+      "created_at": "2026-11-09T05:19:02+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-09T06:56:34+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Im aktuellen Thesenblock nicht enthalten; nicht stillschweigend gelöscht.",
+      "replaced_by": null
+    },
+    {
+      "thesis_id": "STABILITAET_LARGE_CAPS_VERSORGER_2026",
+      "version": 1,
+      "updated_at": "2026-11-08T18:55:31+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "Robuste Large-Cap-Indizes und defensive Versorger/Energiewerte profitieren von anhaltenden Infrastruktur- und Stromnachfragetrends im restriktiven Zinsumfeld.",
+      "horizon": "Mittel- bis langfristig (3-12 Monate)",
+      "alternative": "Plötzliche Re-Rotation in zinssensitive Wachstumswerte bei unerwartetem Rückgang der Realzinsen.",
+      "evidence": [
+        "S&P 500 nahe Allzeithoch",
+        "US 10Y Treasury bei 4.90%",
+        "Realzins 10Y TIPS bei 2.64%"
+      ],
+      "counter_evidence": [
+        "Sinkende Realzinsen könnten zinssensitive Segmente überraschend stärken"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltende Outperformance von Versorgern (XLU) und defensiven Large-Caps",
+        "VIX stabil unter 20 Punkten"
+      ],
+      "invalidate_triggers": [
+        "Signifikannter Bruch wichtiger gleitender Durchschnitte im S&P 500",
+        "Rasanter Zinsanstieg am Anleihenmarkt"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Zinsen"
+      ],
+      "candidates": [
+        "The Southern Company (SO)",
+        "American Electric Power Company, Inc. (AEP)",
+        "NextEra Energy, Inc. (NEE)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-08T18:55:31+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-08T18:55:31+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MARKTREGIME_2026_Q4",
+      "version": 1,
+      "updated_at": "2026-11-08T16:11:25+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "Der Gesamtmarkt zeigt eine anhaltende Branchen- und Indikendifferenzierung zwischen robusten Large-Caps und restriktiven Zinsbedingungen.",
+      "horizon": "Q4 2026",
+      "alternative": "Fortgesetzte Seitwärts- oder Korrekturphase bei zyklischen Segmenten bei anhaltend hoher Volatilität im VIX.",
+      "evidence": [
+        "US-Leitzins im Zielkorridor 3.75%-4.00%",
+        "10-jährige Rendite bei 4.90%"
+      ],
+      "counter_evidence": [
+        "Keine belastbaren Belege für eine vollständige Entkopplung der Aktienmärkte von den nach wie vor restriktiven Zinsen."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltender technologischer Infrastrukturbedarf und stabile Unternehmenszahlen bei Large-Caps wie Microsoft Corporation (MSFT)."
+      ],
+      "invalidate_triggers": [
+        "Einbruch der US-Leitindizes unter die 200-Tage-Linien sowie signifikantes Ansteigen der Arbeitslosenquote."
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Zinsen"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-08T16:11:25+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-08T16:11:25+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "STABILE_INFRA_01",
+      "version": 1,
+      "updated_at": "2026-11-06T17:18:23+00:00",
+      "data_cutoff": "2026-11-06T00:00:00+00:00",
+      "thesis": "AI-getriebener Strombedarf und Infrastrukturinvestitionen treiben US-Versorger und Energiekonzerne relativ zum Gesamtmarkt an.",
+      "horizon": "1-3 Monate",
+      "alternative": "Schwachpunkt bei Versorgern durch regulatorische Eingriffe oder unerwartet stark steigende Anleiherenditen über 5,5%.",
+      "evidence": [
+        "Exelon Corporation (EXC) Volumen 1.53x SMA20, NextEra Energy, Inc. (NEE) über EMA50 (+8.1%)"
+      ],
+      "counter_evidence": [
+        "Allgemeiner Zinsdruck bei 10J-Treasuries bei 4.90%"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Ausbruch der Versorgerindizes über lokale 3-Monats-Hochs"
+      ],
+      "invalidate_triggers": [
+        "Rückfall der Versorger-Indizes unter die jeweiligen EMA50-Linien"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Exelon Corporation (EXC)",
+        "NextEra Energy, Inc. (NEE)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-06T17:18:23+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-06T17:18:23+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "KI_ENERGIE_VERSORGER_01",
+      "version": 1,
+      "updated_at": "2026-11-06T10:35:14+00:00",
+      "data_cutoff": "2026-11-05T00:00:00+00:00",
+      "thesis": "Anhaltender Stromhunger der KI stützt Versorger",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Sektorrotation zurück in Tech bei fallenden Zinsen",
+      "evidence": [
+        "Exelon Corporation (EXC) mit starkem Momentum 3/4 und Volumenbestätigung",
+        "Duke Energy Corporation (DUK) mit hohem Volumen (2.11x SMA20)"
+      ],
+      "counter_evidence": [
+        "Noch kein sofortiges technisches Ausbruchssignal bei allen Peers"
+      ],
+      "confidence": "hoch",
+      "confirm_triggers": [
+        "Ausbruch von NextEra Energy, Inc. (NEE) und Duke Energy Corporation (DUK) über Widerstände"
+      ],
+      "invalidate_triggers": [
+        "Einbruch der US-Versorger unter den EMA50"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "NextEra Energy, Inc. (NEE)",
+        "Duke Energy Corporation (DUK)",
+        "Exelon Corporation (EXC)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-06T10:35:14+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-06T10:35:14+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "STABILE_MAKRO_BASIS_2026",
+      "version": 1,
+      "updated_at": "2026-11-06T06:38:55+00:00",
+      "data_cutoff": "2026-11-05T00:00:00+00:00",
+      "thesis": "Fortsetzung des moderaten makroökonomischen Wachstums bei straffem Zinsumfeld und selektiver Sektorrotation in defensive und margenstarke Segmente.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Erhöhte Volatilität durch anhaltend hohe Realzinsen (10Y TIPS 2.64%) und gedämpfte Dynamik in zinssensitiven Wachstumssegmenten.",
+      "evidence": [
+        "Fed Funds Effective Rate: 3.8800%",
+        "10Y Treasury: 4.9000%",
+        "Core PCE YoY: +3.12%"
+      ],
+      "counter_evidence": [
+        "Unterschiedliche Branchen- und Indikendifferenzierung",
+        "Unterperformance des Systems gegenüber MSCI World"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Stabile oder sinkende Realzinsen",
+        "Breit abgestützte Sektorrotation in konjunkturresistente Anlageklassen"
+      ],
+      "invalidate_triggers": [
+        "Signifikante geldpolitische Straffung oder rezessive Schocks"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs",
+        "Zinsen/Dollar",
+        "Edelmetalle"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-06T06:38:55+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-06T06:38:55+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_rohstoff_infrastruktur_2026_01",
+      "version": 1,
+      "updated_at": "2026-11-06T04:35:07+00:00",
+      "data_cutoff": "2026-11-05T00:00:00+00:00",
+      "thesis": "Anhaltend robuste Energiepreise und hohe Industriemetallnotierungen stützen Investitionen in physische Infrastruktur und Grundstoffe, während institutionelle Umschichtungen in margenstarke Large-Caps stattfinden.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Bei einem weiteren Rücksetzer der Rohstoffpreise und anhaltend hohen Realzinsen erfolgt eine stärkere Umschichtung in defensive Cashflow-Generatoren oder margenstarke Large-Caps ohne Rohstoffbezug.",
+      "evidence": [
+        "Makro-Datenpaket und Preisentwicklungen bei Energie und Industriemetallen"
+      ],
+      "counter_evidence": [
+        "Sinkende Industriemetallnotierungen bei Gold und Silber auf Monatssicht"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Fortgesetzte Stärke von Energiewerten und Industriemetall-Futures"
+      ],
+      "invalidate_triggers": [
+        "Einbruch der Rohöl- und Industriemetallpreise unter die jeweiligen 200-Tage-Durchschnitte"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Energie/Rohstoffe",
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Nucor Corporation (NUE)",
+        "Exxon Mobil Corporation (XOM)",
+        "Chevron Corporation (CVX)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-06T04:35:07+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-06T04:35:07+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "ROTATION_QUALITAET_2026_11",
+      "version": 1,
+      "updated_at": "2026-11-05T12:55:18+00:00",
+      "data_cutoff": "2026-11-04T00:00:00+00:00",
+      "thesis": "Sektor-Rotation in defensive Qualitätswerte aufgrund straffer Zinslage und Inflationsdruck.",
+      "horizon": "Mittelfristig",
+      "alternative": "Aggressive Rotation in Tech bei Inflationsrückgang.",
+      "evidence": [
+        "Hohe PPI-Daten",
+        "Stabile Momentum-Scores in Gesundheit/Basiskonsum"
+      ],
+      "counter_evidence": [
+        "Keine"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Outperformance von ABBV und JNJ"
+      ],
+      "invalidate_triggers": [
+        "Ausbruch zyklischer Werte über 3-Monats-Hochs"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien"
+      ],
+      "candidates": [
+        "ABBV",
+        "JNJ"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-05T12:55:18+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-05T12:55:18+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MARKET_REGIME_2026_11",
+      "version": 1,
+      "updated_at": "2026-11-05T11:05:02+00:00",
+      "data_cutoff": "2026-11-04T00:00:00+00:00",
+      "thesis": "Markt in einer Phase der Zinsunsicherheit bei gleichzeitigem Inflationsdruck (PPI +12.84% YoY), wobei defensive Sektoren und Rohstoffe relative Stärke zeigen.",
+      "horizon": "Kurz- bis mittelfristig",
+      "alternative": "Starke Re-Rotation in Tech bei nachlassendem Inflationsdruck (CPI/PCE).",
+      "evidence": [
+        "Fed Funds Effective Rate 3.88%",
+        "PPI 12.84% YoY",
+        "10Y Treasury 4.98%"
+      ],
+      "counter_evidence": [
+        "Stabile Arbeitslosenquote 4.2%",
+        "PCE 3.65% YoY"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Durchbruch der 10Y Treasury über 5.20%",
+        "Anstieg der Arbeitslosenquote > 4.5%"
+      ],
+      "invalidate_triggers": [
+        "Rückgang der PPI unter 5% YoY",
+        "Fed-Pivot mit Zinssenkungen"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Rohstoffe",
+        "Anleihen"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-05T11:05:02+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-05T11:05:02+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "MARKTREGIME_2026_11",
+      "version": 4,
+      "updated_at": "2026-11-05T10:45:00+00:00",
+      "data_cutoff": "2026-11-04T00:00:00+00:00",
+      "thesis": "Selektive Kapitalrotation in margenstarke Large-Caps bei straffer Liquidität.",
+      "horizon": "4-8 Wochen",
+      "alternative": "Breiter Markteinbruch bei Zinsanstieg über 5,2% (10Y).",
+      "evidence": [
+        "Hohe Realzinsen",
+        "Underperformance Russell 2000"
+      ],
+      "counter_evidence": [
+        "S&P 500 nahe Allzeithoch"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "S&P 500 > 7850"
+      ],
+      "invalidate_triggers": [
+        "S&P 500 < 200-Tage-Linie"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien",
+        "Edelmetalle"
+      ],
+      "candidates": [
+        "ABBV",
+        "CTAS"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-03T08:53:50+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-05T10:45:00+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_zinsregime_2026",
+      "version": 1,
+      "updated_at": "2026-11-04T11:40:06+00:00",
+      "data_cutoff": "2026-11-03T00:00:00+00:00",
+      "thesis": "Anhaltend straffes monetäres Umfeld mit 10-jährigen US-Staatsanleihen bei 4,98% und Realzinsen (10Y TIPS) bei 2,63% dämpft defensive und zinssensitive Segmente, während Rohstoffmärkte und ausgewählte Industrie-/Energiewerte selektiv relative Stärke zeigen.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Rascher Zinsrückgang durch unerwartete konjunkturelle Eintrübung, der zu einer abrupten Rotation in zinssensitive Tech- und Wachstumswerte führt.",
+      "evidence": [
+        "Fed Funds Effective Rate bei 3,8800%",
+        "US 10Y Treasury bei 4,9800%",
+        "Realzins 10Y TIPS bei 2,6300% (Makro_Briefing(2026-11-04).txt)"
+      ],
+      "counter_evidence": [
+        "Robuste Wirtschaftsdaten und hartnäckige Inflation (Core CPI YoY +2,57%) stützen den Leitzinskorridor bei 3,75%-4,00%."
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Verbleib des 10Y-Treasury-Zinses über 4,50% und stabiler oder steigender VIX"
+      ],
+      "invalidate_triggers": [
+        "Nachhaltiger Einbruch der 10Y-Renditen unter 4,00% bei gleichzeitiger Rezessionssignalisierung"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen/Dollar",
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Duke Energy Corporation (DUK)",
+        "Archer-Daniels-Midland Company (ADM)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-04T11:40:06+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-04T11:40:06+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "T_MAKRO_01",
+      "version": 1,
+      "updated_at": "2026-11-04T11:07:52+00:00",
+      "data_cutoff": "2026-11-03T00:00:00+00:00",
+      "thesis": "Das geldpolitische Umfeld und die Zinsstruktur bleiben restriktiv, gestützt durch einen stabilen US 10Y Treasury-Zins von 4,98% und eine hartnäckige Inflation.",
+      "horizon": "Mittel bis Lang",
+      "alternative": "Bei plötzlicher Disinflation oder einem Arbeitsmarktabschwung droht eine rasche Lockerungserwartung.",
+      "evidence": [
+        "US 10Y Treasury: 4.9800% (FRED)",
+        "CPI YoY: +3.72% (FRED)",
+        "Fed Funds Effective Rate: 3.8800% (FRED)"
+      ],
+      "counter_evidence": [
+        "Unerwartete konjunkturelle Eintrübungen",
+        "Sinkende Rohstoffpreise"
+      ],
+      "confidence": "hoch",
+      "confirm_triggers": [
+        "Anhaltend hohe Realzinsen (10Y TIPS bei 2.63%)",
+        "Starker oder stabiler US-Dollar"
+      ],
+      "invalidate_triggers": [
+        "Signifikanter Einbruch der US 10Y Treasury-Renditen unter 4.20%"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen",
+        "Dollar"
+      ],
+      "candidates": [],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-04T11:07:52+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-04T11:07:52+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "T_SEKTOR_02",
+      "version": 1,
+      "updated_at": "2026-11-04T11:07:52+00:00",
+      "data_cutoff": "2026-11-03T00:00:00+00:00",
+      "thesis": "Selektive Kapitalrotation in defensive Sektoren wie Versorger und Gesundheit ist aktiv, während zinssensitive Wachstumswerte unter Druck stehen.",
+      "horizon": "Mittel",
+      "alternative": "Plötzliche marktbreite Tech-Rallye lässt defensive Sektoren zurückfallen.",
+      "evidence": [
+        "KAUFKANDIDAT A-Meldungen bei Duke Energy Corporation (DUK)",
+        "Stabile Fundamentaldaten in defensiven Sektoren"
+      ],
+      "counter_evidence": [
+        "Marktbreite Tech-Rallye"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Fortgesetzter Zufluss in Versorger- und Gesundheits-ETFs",
+        "Relative Stärke von Duke Energy Corporation (DUK)"
+      ],
+      "invalidate_triggers": [
+        "Übergreifen einer breiten Marktschwäche auf defensive Werte"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Duke Energy Corporation (DUK)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-04T11:07:52+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-04T11:07:52+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    },
+    {
+      "thesis_id": "makro_zins_rotation_2026",
+      "version": 1,
+      "updated_at": "2026-11-03T04:35:08+00:00",
+      "data_cutoff": "2026-11-02T00:00:00+00:00",
+      "thesis": "Restriktives Zinsumfeld mit 10Y-Treasury-Renditen um 4,98% erzwingt Kapitalrotation in defensive Wachstumstitel und Infrastruktur-/Versorgerwerte mit starken Bilanzen.",
+      "horizon": "Mittel- bis langfristig",
+      "alternative": "Rückkehr zu breitem Tech-Wachstum bei überraschend starkem Rückgang der Renditen.",
+      "evidence": [
+        "US 10Y Treasury bei 4,98%",
+        "Realzins 10Y TIPS bei 2,63%",
+        "Starke Nachfrage nach Versorgern wie Duke Energy Corporation (DUK)"
+      ],
+      "counter_evidence": [
+        "Überraschender Inflationsrückgang und aggressivere Zinssenkungen der Fed"
+      ],
+      "confidence": "mittel",
+      "confirm_triggers": [
+        "Anhaltende Outperformance von Versorgungs- und Infrastrukturwerten gegenüber dem Gesamtmarkt"
+      ],
+      "invalidate_triggers": [
+        "Einbruch der 10-jährigen Treasury-Renditen unter 4,00% und rapide Ausweitung der Geldmenge"
+      ],
+      "event_dependencies": [],
+      "asset_classes": [
+        "Zinsen/Renditen",
+        "Aktien/ETFs"
+      ],
+      "candidates": [
+        "Duke Energy Corporation (DUK)",
+        "NextEra Energy, Inc. (NEE)"
+      ],
+      "status": "ARCHIVIERT",
+      "created_at": "2026-11-03T04:35:08+00:00",
+      "active": false,
+      "last_seen_at": "2026-11-03T04:35:08+00:00",
+      "archived_at": "2026-11-23T05:06:04+00:00",
+      "archive_reason": "Legacy-Archivierung durch frühere Auslassungslogik; keine explizite Invalidierung oder Ersetzung belegt.",
+      "replaced_by": null,
+      "legacy_archive": true,
+      "historical_status": "BESTÄTIGT"
+    }
+  ]
+}
