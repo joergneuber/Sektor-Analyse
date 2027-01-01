@@ -24612,11 +24612,27 @@ def _trading_radar_historische_delta_grenzen_markieren(report_text):
         r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
         body,
     ))
+    if len(start_markers) > 1 or len(end_markers) > 1:
+        return text, ["Marker sind mehrfach vorhanden."]
     if len(start_markers) == 1 and len(end_markers) == 1:
         if start_markers[0].end() < end_markers[0].start():
             return text, []
-    if start_markers or end_markers:
-        return text, ["Marker sind unvollständig oder mehrfach vorhanden."]
+        # Both markers exist but are reversed. Neither defines a valid range;
+        # remove both exact marker lines before rebuilding the canonical pair.
+        malformed_markers = [start_markers[0], end_markers[0]]
+    else:
+        malformed_markers = start_markers + end_markers
+    if malformed_markers:
+        # A single orphan marker cannot protect a historical range. Remove
+        # malformed marker lines in reverse offset order so earlier offsets
+        # remain valid, then derive a fresh paired range from canonical headings.
+        for malformed in sorted(
+            malformed_markers,
+            key=lambda match: match.start(),
+            reverse=True,
+        ):
+            body = body[:malformed.start()] + body[malformed.end():]
+        text = text[:body_start] + body + text[body_end:]
     heading = re.search(
         r"(?im)^[ \t]*(?:\*\*|__|\*)?Wichtigste Veränderungen seit dem letzten Bericht"
         r"(?:\*\*|__|\*)?\s*:[ \t]*$",
@@ -24906,17 +24922,18 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             r"(?i)((?:VIX(?:-|–|—)\s*(?:Erhöhung|Anstieg|Rückgang)\s+auf)|"
             r"(?:(?:Cboe Volatility Index\s*\(\^VIX\)|Volatilität\s+VIX|\bVIX)\s*"
             r"(?:(?:notiert|notierte|steht|stand|liegt|lag|stieg|fiel|erreicht|erreichte)"
-            r"\s+(?:bei|auf)|(?:bei|mit|auf|[:=])\s*)))"
+            r"\s+(?:bei|auf)|(?:bei|mit|auf|[:=]))?\s*))"
             r"\s*([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?"
         ),
         "DXY": re.compile(
             r"(?i)((?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|"
             r"(?:stabiler\s+)?USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|"
             r"\bDXY(?:\s*\(\s*DX-Y\.NYB\s*\))?|DX-Y\.NYB)"
-            r"\s*\)*\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
+            r"\s*\)*\s*(?:(?:stark(?:er|e|es)?|schwach(?:er|e|es)?|fest|robust)\s+)?"
+            r"(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)"
             r"(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|"
-            r"bei|:|=)\s*)"
-            r"([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?"
+            r"bei|:|=)?\s*)"
+            r"(?!1M\b|3M\b)([+-]?\d+(?:[.,]\d+)?)(?P<unit>\s+(?:Index)?Punkte(?:n)?)?"
         ),
         "US10Y": re.compile(
             r"(?i)((?:Nominalrenditen? der US-10J-Staatsanleihen|US-10J-Rendite|"
@@ -24946,7 +24963,13 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
             }[kind]
             numeric_probe = re.compile(r"[+-]?\d+(?:[.,]\d+)?\s*%?")
             if any(
-                re.search(label_probe, line) and numeric_probe.search(line)
+                re.search(label_probe, line)
+                and numeric_probe.search(line)
+                and not (
+                    kind == "DXY"
+                    and len(re.findall(r"(?i)\bDXY\b", line)) == 1
+                    and re.search(r"(?i)\bDXY(?:\s*\(DX-Y\.NYB\))?\s+(?:1M|3M)\b", line)
+                )
                 for fragment in (before, after) for line in fragment.splitlines()
             ):
                 findings.append(
@@ -25420,7 +25443,9 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     )
     if removed_delta:
         next_evidence = re.search(
-            r"(?im)^[ \t]*(?:\*\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare)\b",
+            r"(?im)^[ \t]*(?:\*\*)?(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|Belegte Verlierer|Nächste beobachtbare|"
+            r"Indizes/Marktbreite|Indizes und Marktbreite|Marktregime(?:-Datenstichtag)?|"
+            r"Zinsen/Renditen|Dollar/Liquidität/Volatilität)\b",
             result[removed_delta.end():],
         )
         block_end = (
@@ -25578,8 +25603,10 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         portfolio_end = following_section.start() if following_section else len(result)
         portfolio = result[section_five.end():portfolio_end]
         portfolio_dxy_pattern = re.compile(
-            r"(?i)(?P<label>\bDXY(?:\s*\(DX-Y\.NYB\))?\s*(?:bei|:|=)\s*)"
-            r"(?P<value>[+-]?\d+(?:[.,]\d+)?)"
+            r"(?i)(?P<label>\bDXY(?:\s*\(DX-Y\.NYB\))?\s*"
+            r"(?:(?:stark(?:er|e|es)?|schwach(?:er|e|es)?|fest|robust)\s+)?"
+            r"(?:bei|:|=)?\s*)"
+            r"(?!1M\b|3M\b)(?P<value>[+-]?\d+(?:[.,]\d+)?)"
         )
         portfolio_lines = []
         for original_line in portfolio.splitlines(keepends=True):

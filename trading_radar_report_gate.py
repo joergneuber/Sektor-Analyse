@@ -4302,7 +4302,20 @@ def _validate_five_part_live_market_delta_consistency(text: str) -> list[str]:
             delta_block = delta_match.group("block")
             current_executive = executive[:delta_match.start()] + executive[delta_match.end():]
     if delta_block is not None:
+        in_removed_delta = False
         for line in delta_block.splitlines():
+            if re.match(r"(?i)^\s*ENTFALLEN AUS (?:DER )?DELTA-LISTE\s*:", line):
+                in_removed_delta = True
+                continue
+            if in_removed_delta and re.match(
+                r"(?i)^\s*(?:Stärkste Belege|Wichtigste Gegenbelege|Belegte Top|"
+                r"Belegte Verlierer|Nächste beobachtbare|Indizes/Marktbreite|"
+                r"Indizes und Marktbreite|Marktregime|Zinsen/Renditen|"
+                r"Dollar/Liquidität/Volatilität)\b", line
+            ):
+                in_removed_delta = False
+            if in_removed_delta:
+                continue
             if not re.search(r"(?i)\^GSPC|S&P\s*500|\bDXY\b|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", line):
                 continue
             is_sp = bool(re.search(r"(?i)\^GSPC|S&P\s*500", line))
@@ -4578,7 +4591,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
     for ticker, label, pattern in (
         ("^IXIC", "Nasdaq Composite", r"^\s*-\s*Index\s+Nasdaq\s+Composite\s*\([^:\r\n]*\^IXIC[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^RUT", "Russell 2000", r"^\s*-\s*Index\s+Russell\s+2000\s*\([^:\r\n]*\^RUT[^:\r\n]*\):\s*letzter Schluss\s*([0-9]+(?:[.,][0-9]+)?)"),
-        ("DOLLAR_PROXY", "DXY", r"(?i)(?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|Dollar-Proxy\s+DXY(?:\s*\(DX-Y\.NYB\))?|USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|\bDXY(?:\s*\(DX-Y\.NYB\))?)\s*\)*\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|bei|[:=])?\s*([0-9]+(?:[.,][0-9]+)?)"),
+        ("DOLLAR_PROXY", "DXY", r"(?i)(?:US-Dollar-Index\s*(?:DXY\s*)?\(DX-Y\.NYB\)|Dollar-Proxy\s+DXY(?:\s*\(DX-Y\.NYB\))?|USD-Proxy\s*\(\s*DXY\s*\(\s*DX-Y\.NYB\s*\)\s*\)|\bDXY(?:\s*\(DX-Y\.NYB\))?)\s*\)*\s*(?:(?:stark(?:er|e|es)?|schwach(?:er|e|es)?|fest|robust)\s+)?(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?|verzeichnet(?:e)?\s+(?:einen\s+)?Schlusskurs\s+von|bei|[:=])?\s*(?!1M\b|3M\b)([0-9]+(?:[.,][0-9]+)?)"),
         ("^VIX", "VIX", r"^\s*-\s*Volatilität\s+VIX\s*:\s*([0-9]+(?:[.,][0-9]+)?)"),
         ("^TNX", "US-10J-Rendite", r"^\s*-\s*US-10J-Rendite\s*\(\^TNX\):\s*([0-9]+(?:[.,][0-9]+)?)\s*%"),
         ("TLT_1M", "TLT-1M-Performance", r"^\s*-\s*Anleihe-ETF\s+(?:US-Anleihen\s*\(TLT\)|TLT)\s+1M:\s*([+-]?[0-9]+(?:[.,][0-9]+)?)\s*%"),
@@ -4844,7 +4857,7 @@ def _validate_five_part_additional_snapshot_metrics(text: str) -> list[str]:
                             )
         if dollar_value is not None and re.search(r"(?i)DXY|DX-Y\.NYB|DX=F|\bUUP\b|Dollar-Proxy", current):
             if dollar_identity and "DX-Y.NYB" in dollar_identity:
-                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?\s*\)*|DX-Y\.NYB)\s*(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?\s*)?(?:bei|:|=)?\s*([0-9]+(?:[.,][0-9]+)?)"
+                identity_pattern = r"(?i)(?:DXY(?:\s*\(DX-Y\.NYB\))?\s*\)*|DX-Y\.NYB)\s*(?:(?:stark(?:er|e|es)?|schwach(?:er|e|es)?|fest|robust)\s+)?(?:(?:erreicht|erreichte|notiert|notierte|steht|stand|liegt|lag|stieg|fiel)(?:\s+(?:bei|auf))?\s*)?(?:bei|:|=)?\s*(?!1M\b|3M\b)([0-9]+(?:[.,][0-9]+)?)"
                 if (
                     re.search(r"(?i)DXY|DX-Y\.NYB", current)
                     and re.search(r"(?i)DX=F|\bUUP\b", current)
