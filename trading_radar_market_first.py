@@ -4312,7 +4312,7 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
     field_labels = (
         "Ereignis-Uhrzeit|Ereignis Uhrzeit|Datum|Date|Event-ID|Event-Name|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
         "Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Datenquelle|Vorwert|Letzter Wert|"
-        "Konsens|Istwert|Quelle|Source|Betroffene These/Assetklasse/konkrete offene Positionen|"
+        "Konsens|Istwert|Quelle|Source|Betroffene These|Betroffene These/Assetklasse/konkrete offene Positionen|"
         r"Betroffene These\s*/\s*Assetklasse\s*/\s*(?:konkrete\s+)?offene Positionen|"
         "Szenarien(?:\\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\\s+Konsens)?|"
         "(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?(?:\\s*\\([^:\\r\\n]*\\))?(?:\\s*/\\s*[^:\\r\\n]+)?|"

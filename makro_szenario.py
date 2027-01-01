@@ -6435,6 +6435,39 @@ def ism_snapshot(today):
 
 
 
+
+def _market_conflict_dates(conflicts) -> str:
+    """Return all valid conflict observation dates from current or legacy metadata.
+
+    Current market-cache conflict records expose ``observed_dates``; older
+    records may contain a singular ``date``. Unknown dates are never inferred.
+    """
+    dates = []
+    for item in conflicts or []:
+        if not isinstance(item, dict):
+            continue
+        observed = item.get("observed_dates", [])
+        if isinstance(observed, str):
+            observed = [observed]
+        elif isinstance(observed, set):
+            observed = sorted(observed, key=str)
+        elif not isinstance(observed, (list, tuple)):
+            observed = []
+        candidates = [*observed, item.get("date")]
+        for candidate in candidates:
+            value = str(candidate or "").strip()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                continue
+            try:
+                dt.date.fromisoformat(value)
+            except ValueError:
+                continue
+            if value not in dates:
+                dates.append(value)
+    return ",".join(dates) if dates else "unbekannt"
+
+
+
 def _market_batch_extract(df, tickers):
     """Extrahiert Close-Serien robust aus yfinance-Batch-MultiIndex."""
     out = {}
@@ -6519,10 +6552,7 @@ def market_snapshots_parallel():
             getattr(hist, "attrs", {}).get("market_data_conflicts", []) or []
         ) if hist is not None else []
         if market_conflicts:
-            conflict_dates = ",".join(
-                str(item.get("date", "unbekannt")) for item in market_conflicts
-                if isinstance(item, dict)
-            ) or "unbekannt"
+            conflict_dates = _market_conflict_dates(market_conflicts)
             results[name] = (
                 f"{name}: NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT "
                 f"| SOURCE={ticker} | REASON=YF_SOURCE_CLOSE_CONFLICT "

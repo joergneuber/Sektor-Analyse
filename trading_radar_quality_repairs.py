@@ -294,6 +294,41 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
     )
     snapshot_body = snapshot_match.group(1) if snapshot_match else ""
 
+    # Historical entries explicitly removed from the current delta list are
+    # predecessor values, not current claims. Keep them visible for auditability,
+    # but exclude them from the current-snapshot conflict scan.
+    historical_delta_removed_line_indexes = set()
+    report_lines_for_delta = report_text.splitlines()
+    delta_start = next(
+        (i for i, line in enumerate(report_lines_for_delta)
+         if _re.search(r"(?i)^\s*<!--\s*TRADING_RADAR_HISTORICAL_DELTA_START\s*-->\s*$", line)),
+        None,
+    )
+    delta_end = next(
+        (i for i, line in enumerate(report_lines_for_delta)
+         if _re.search(r"(?i)^\s*<!--\s*TRADING_RADAR_HISTORICAL_DELTA_END\s*-->\s*$", line)),
+        None,
+    )
+    if delta_start is not None and delta_end is not None and delta_end > delta_start:
+        removed_heading = next(
+            (i for i in range(delta_start + 1, delta_end)
+             if _re.search(r"(?i)^\s*ENTFALLEN AUS (?:DER )?DELTA-LISTE\s*:", report_lines_for_delta[i])),
+            None,
+        )
+        if removed_heading is not None:
+            removed_end = next(
+                (i for i in range(removed_heading + 1, delta_end)
+                 if _re.search(
+                     r"(?i)^\s*(?:Stärkste Belege|Wichtigste Gegenbelege|"
+                     r"Datenlücken und Revisionen)\s*:",
+                     report_lines_for_delta[i],
+                 )),
+                delta_end,
+            )
+            historical_delta_removed_line_indexes.update(
+                range(removed_heading + 1, removed_end)
+            )
+
     def _snapshot_has_explicit_conflict_gap(ticker, reason, *, require_no_numeric_claims=True):
         """Accept only an explicit, dated, non-numeric same-run conflict gap.
 
@@ -334,7 +369,9 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             return True
         # Do not let an explicit gap coexist with a current numeric close/return
         # in another public section. Historical and predecessor claims are exempt.
-        for line in report_text.splitlines():
+        for line_index, line in enumerate(report_text.splitlines()):
+            if line_index in historical_delta_removed_line_indexes:
+                continue
             if ticker not in line or _re.search(
                 r"(?i)\bVorher\s*:|historisch|Vorjahr|letzter Bericht|damals|zum damaligen",
                 line,
@@ -402,7 +439,11 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         delta_block = text[delta_start.end():block_end]
         rewritten = []
         changed = False
-        for original in delta_block.splitlines(keepends=True):
+        delta_block_start_line = report_text.count("\n", 0, delta_start.end())
+        for offset, original in enumerate(delta_block.splitlines(keepends=True)):
+            if delta_block_start_line + offset in historical_delta_removed_line_indexes:
+                rewritten.append(original)
+                continue
             content = original.rstrip("\r\n")
             ending = original[len(content):]
             if item["ticker"] in content:
@@ -427,6 +468,7 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
     report_text = text
 
     applicable_conflicts = []
+    explicit_snapshot_gap_tickers = set()
     for item in conflicts:
         conflict_dates = set()
         for value in _re.findall(r"20\d{2}-\d{2}-\d{2}", item["dates"]):
@@ -447,8 +489,19 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         latest_conflict_date = max(conflict_dates)
         if _snapshot_date_after_conflict(item["ticker"], latest_conflict_date):
             continue
+        # A same-run dated conflict gap is not a newer numeric observation.
+        # Keep the conflict active even when the report cutoff is later than
+        # the source-conflict dates; only a dated numeric snapshot can supersede it.
+        if _snapshot_has_explicit_conflict_gap(
+            item["ticker"], item["reason"], require_no_numeric_claims=False
+        ):
+            applicable_conflicts.append(item)
+            explicit_snapshot_gap_tickers.add(item["ticker"])
+            continue
         claim_dates = []
-        for line in report_text.splitlines():
+        for line_index, line in enumerate(report_text.splitlines()):
+            if line_index in historical_delta_removed_line_indexes:
+                continue
             if item["ticker"] not in line or _re.search(
                 r"(?i)\bVorher\s*:|historisch|Vorjahr|letzter Bericht|damals|zum damaligen",
                 line,
@@ -485,23 +538,26 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         label = item["label"]
         status = (f"NICHT VERFÜGBAR | STATUS=DATA_QUALITY_CONFLICT | SOURCE={ticker} | "
                   f"REASON={item['reason']} | DATES={item['dates']}")
-        # Live snapshot row.
-        snapshot_pattern = (
-            rf"(?im)^[ \t]*-[ \t]*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
-            rf"[^\r\n]*$"
-        )
-        text = _re.sub(
-            snapshot_pattern,
-            (
-                f"- Index {label} ({ticker}): letzter Schluss NICHT VERFÜGBAR; "
-                f"1M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
-                f"3M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
-                f"Datenstichtag: {report_market_date.isoformat()}; "
-                f"Quelle: Yahoo Finance ({ticker}); Status: DATA_QUALITY_CONFLICT; "
-                f"Grund: {item['reason']}; Konfliktdaten: {item['dates']}."
-            ),
-            text,
-        )
+        # Keep an already verified same-run SOURCE_CONFLICT gap byte-for-byte:
+        # the public five-part contract requires this exact snapshot schema.
+        # Only synthesize a replacement row when no such explicit gap exists.
+        if ticker not in explicit_snapshot_gap_tickers:
+            snapshot_pattern = (
+                rf"(?im)^[ \t]*-[ \t]*Index\s+[^\r\n]*\(\s*{_re.escape(ticker)}\s*\)"
+                rf"[^\r\n]*$"
+            )
+            text = _re.sub(
+                snapshot_pattern,
+                (
+                    f"- Index {label} ({ticker}): letzter Schluss NICHT VERFÜGBAR; "
+                    f"1M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
+                    f"3M NICHT VERFÜGBAR (Grund=DATA_QUALITY_CONFLICT); "
+                    f"Datenstichtag: {report_market_date.isoformat()}; "
+                    f"Quelle: Yahoo Finance ({ticker}); Status: DATA_QUALITY_CONFLICT; "
+                    f"Grund: {item['reason']}; Konfliktdaten: {item['dates']}."
+                ),
+                text,
+            )
 
         # Executive index summary: replace only the ticker's semicolon-delimited claim.
         name_alternatives = {
@@ -565,7 +621,7 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
             f"(Datenlücke: {item['reason']}; Konfliktdaten: {item['dates']}); "
             f"Datenstichtag: {report_market_date.isoformat()}; "
             f"Quelle: Yahoo Finance ({ticker}); Status: DATA_QUALITY_CONFLICT; "
-            f"Grund: {item['reason']}."
+            "Grund: SOURCE_CONFLICT."
         )
         if matrix_heading_match:
             if matrix_matches:
@@ -597,7 +653,10 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
 
         # Delta rows must not publish a numeric Nachher value for a blocked ticker.
         lines = []
-        for original in text.splitlines(keepends=True):
+        for line_index, original in enumerate(text.splitlines(keepends=True)):
+            if line_index in historical_delta_removed_line_indexes:
+                lines.append(original)
+                continue
             content = original.rstrip("\r\n")
             ending = original[len(content):]
             if ticker in content and _re.search(r"(?i)\bNachher\s*:", content):
@@ -610,7 +669,9 @@ def suppress_market_index_quality_conflicts(report_text: str, macro_text: str):
         text = "".join(lines)
 
         # Fail closed if a known current-format numeric row survived.
-        for line in text.splitlines():
+        for line_index, line in enumerate(text.splitlines()):
+            if line_index in historical_delta_removed_line_indexes:
+                continue
             if ticker not in line or "NICHT VERFÜGBAR" in line:
                 continue
             if _re.search(r"(?i)\bVorher\s*:", line) and not _re.search(r"(?i)\bNachher\s*:", line):
