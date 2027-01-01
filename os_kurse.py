@@ -1,32 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Produktive Optionsschein-Kursversorgung ueber die Boerse Stuttgart.
+"""Echte Optionsschein-Kursversorgung ueber die Boerse Stuttgart.
 
-Die Funktionen dieses Moduls werden direkt vom Positions-Tracker verwendet.
-Es gibt bewusst keine manuelle Kursquelle und keine Performance-Schaetzung ueber
-Hebel oder Basiswertbewegung.
-
-Produktives OS-Schema:
-    OS_WKN
-    OS_Einstiegskurs
-    OS_Aktueller_Kurs
-    OS_Performance%
-    OS_Quelle
-    OS_Kurszeit
-
-Regel:
-- Echter Kurs vorhanden -> OS_Aktueller_Kurs + OS_Quelle='Boerse Stuttgart'.
-- Wenn die Quelle eine Kurszeit liefert, wird genau diese als OS_Kurszeit uebernommen.
-- Kein Kurs -> aktueller Kurs, Performance und Kurszeit werden geleert;
-  OS_Quelle='nicht_verfuegbar'.
-- Kein alter/staler Kurs wird wiederverwendet.
-- Performance wird ausschliesslich aus OS_Einstiegskurs und echtem OS-Aktueller_Kurs berechnet.
+Fuer gehaltene Optionsscheine wird der Geldkurs (Bid) bevorzugt. Der letzte
+Preis ist ein gekennzeichneter Fallback; ein Briefkurs allein ist kein
+Verkaufskurs. Kurse ohne explizite, parsebare Quell-Kurszeit werden verworfen.
 """
 from __future__ import annotations
 
+import math
 import re
+import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import pandas as pd
@@ -37,8 +25,13 @@ STUTTGART_URL = (
     "optionsscheine/stuttgart/{wkn}/"
 )
 REQUEST_TIMEOUT = 20
+MAX_REQUEST_ATTEMPTS = 3
+MAX_RETRY_DELAY = 5.0
+MAX_QUOTE_AGE = timedelta(days=7)
+FUTURE_QUOTE_TOLERANCE = timedelta(minutes=5)
 QUELLE = "Börse Stuttgart"
 NICHT_VERFUEGBAR = "nicht_verfügbar"
+TRANSIENT_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
 HEADERS = {
     "User-Agent": (
@@ -59,9 +52,13 @@ class OptionsscheinAbrufFehler(RuntimeError):
 class OptionsscheinKurs:
     wkn: str
     aktueller_kurs: float
-    kurszeit: Optional[str]
+    kurszeit: str
     quelle: str = QUELLE
     url: str = ""
+    geldkurs: Optional[float] = None
+    briefkurs: Optional[float] = None
+    letzter_kurs: Optional[float] = None
+    kursart: str = "Geldkurs"
 
 
 def _normalisiere_text(text: str) -> str:
@@ -76,45 +73,41 @@ def _zahl_de(value: object) -> Optional[float]:
     if value is None:
         return None
     s = str(value).strip().replace("\xa0", " ").replace(" ", "")
-    s = re.sub(r"[^0-9,.+\-]", "", s)
-    if not s:
-        return None
+    if not re.fullmatch(r"[+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?", s):
+        if not re.fullmatch(r"[+]?\d+(?:\.\d+)?", s):
+            return None
     if "," in s:
         s = s.replace(".", "").replace(",", ".")
-    elif s.count(".") > 1:
-        parts = s.split(".")
-        s = "".join(parts[:-1]) + "." + parts[-1]
     try:
         number = float(s)
-    except ValueError:
+    except (TypeError, ValueError, OverflowError):
         return None
-    return number if number >= 0 else None
+    return number if math.isfinite(number) and number > 0 else None
 
 
 def _find_exact_wkn(text: str, wkn: str) -> bool:
     return bool(re.search(rf"\bWKN\s*[:|]?\s*{re.escape(wkn)}\b", text, re.I))
 
 
+def _find_label_price(text: str, label: str) -> Optional[float]:
+    match = re.search(rf"\b{label}\s*[:|]?\s*([0-9][0-9.,]*)\b", text, re.I)
+    return _zahl_de(match.group(1)) if match else None
+
+
 def _find_geldkurs(text: str) -> Optional[float]:
-    patterns = [
-        r"\bGeld\s+([0-9]+(?:[.,][0-9]+)?)\s+Brief\b",
-        r"\bGeld\s*[:|]?\s*([0-9]+(?:[.,][0-9]+)?)\s+Brief\b",
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, text, re.I)
-        if match:
-            value = _zahl_de(match.group(1))
-            if value is not None:
-                return value
-    return None
+    return _find_label_price(text, "Geld")
+
+
+def _find_briefkurs(text: str) -> Optional[float]:
+    return _find_label_price(text, "Brief")
 
 
 def _find_last_price(text: str) -> Optional[float]:
-    patterns = [
-        r"\bLetzter\s+Preis\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:G|B)?\b",
-        r"\bLetzter\s+Kurs\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:G|B)?\b",
-        r"\bLast\s+Price\s+([0-9]+(?:[.,][0-9]+)?)\s*(?:G|B)?\b",
-    ]
+    patterns = (
+        r"\bLetzter\s+Preis\s*[:|]?\s*([0-9][0-9.,]*)\b",
+        r"\bLetzter\s+Kurs\s*[:|]?\s*([0-9][0-9.,]*)\b",
+        r"\bLast\s+Price\s*[:|]?\s*([0-9][0-9.,]*)\b",
+    )
     for pattern in patterns:
         match = re.search(pattern, text, re.I)
         if match:
@@ -125,49 +118,98 @@ def _find_last_price(text: str) -> Optional[float]:
 
 
 def _find_kurszeit(text: str) -> Optional[str]:
-    """Liest nur eine vom Quelltext gelieferte Kurszeit.
-
-    Der lokale Abrufzeitpunkt wird absichtlich NICHT als Kurszeit verwendet.
-    Falls die Stuttgart-Seite keine Kurszeit im gelieferten HTML enthaelt,
-    bleibt OS_Kurszeit leer.
-    """
-    # Ausschliesslich das explizite Stuttgart-Feld "Kurszeit" verwenden.
-    # Andere Datums-/Zeitangaben im HTML (z. B. "Stand" oder ISO-Zeitstempel)
-    # sind keine nachgewiesene Kurszeit und werden daher bewusst ignoriert.
+    """Liest und validiert ausschliesslich eine explizite Quell-Kurszeit."""
     pattern = (
-        r"(?:Kurszeit|Kurs\s*zeit)\s*[:|]?\s*"
+        r"\b(?:Kurszeit|Kurs\s*zeit)\s*[:|]?\s*"
         r"(\d{1,2}\.\d{1,2}\.\d{4})\s*/?\s*"
-        r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:Uhr)?"
+        r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:Uhr)?\b"
     )
     match = re.search(pattern, text, re.I)
-    if match:
-        return f"{match.group(1).strip()} / {match.group(2).strip()}"
+    if not match:
+        return None
+    date_part, time_part = match.groups()
+    parsed = None
+    for fmt in ("%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M"):
+        try:
+            parsed = datetime.strptime(f"{date_part} {time_part}", fmt)
+            break
+        except ValueError:
+            continue
+    if parsed is None:
+        return None
+    now_local = datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None)
+    age = now_local - parsed
+    if age < -FUTURE_QUOTE_TOLERANCE or age > MAX_QUOTE_AGE:
+        return None
+    return f"{date_part} / {time_part}"
     return None
 
 
 def parse_stuttgart_html(html: str, wkn: str) -> OptionsscheinKurs:
+    wkn = str(wkn).strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{6}", wkn):
+        raise OptionsscheinAbrufFehler(
+            f"Ungültige WKN {wkn!r}: exakt sechs alphanumerische Zeichen erwartet."
+        )
     text = _normalisiere_text(html)
     if not _find_exact_wkn(text, wkn):
         raise OptionsscheinAbrufFehler(
             f"WKN {wkn} nicht als Instrument-WKN auf der Stuttgart-Seite gefunden."
         )
+
+    kurszeit = _find_kurszeit(text)
+    if kurszeit is None:
+        raise OptionsscheinAbrufFehler(
+            f"Keine gueltige Quell-Kurszeit fuer {wkn}; Kurs wird verworfen."
+        )
+
     geld = _find_geldkurs(text)
+    brief = _find_briefkurs(text)
+    letzter = _find_last_price(text)
+    if geld is not None and brief is not None and geld > brief:
+        raise OptionsscheinAbrufFehler(
+            f"Unplausibler Geld-/Briefkurs fuer {wkn}: Geldkurs liegt ueber Briefkurs."
+        )
+
     if geld is not None:
-        kurs = geld
+        kurs, kursart = geld, "Geldkurs"
+    elif letzter is not None:
+        kurs, kursart = letzter, "Letzter Preis"
     else:
-        letzter = _find_last_price(text)
-        if letzter is None:
-            raise OptionsscheinAbrufFehler(
-                f"Kein realer Kurs für {wkn} gefunden (weder Geldkurs noch letzter Preis)."
-            )
-        kurs = letzter
+        raise OptionsscheinAbrufFehler(
+            f"Kein verwertbarer Verkaufskurs fuer {wkn} gefunden "
+            "(Geldkurs oder zeitgestempelter letzter Preis)."
+        )
+
     return OptionsscheinKurs(
         wkn=wkn,
         aktueller_kurs=kurs,
-        kurszeit=_find_kurszeit(text),
+        kurszeit=kurszeit,
         quelle=QUELLE,
         url=STUTTGART_URL.format(wkn=wkn),
+        geldkurs=geld,
+        briefkurs=brief,
+        letzter_kurs=letzter,
+        kursart=kursart,
     )
+
+
+def _retry_delay(response: object, attempt: int) -> float:
+    headers = getattr(response, "headers", {}) or {}
+    retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
+    if retry_after:
+        try:
+            return min(MAX_RETRY_DELAY, max(0.0, float(retry_after)))
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(retry_after))
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                return min(MAX_RETRY_DELAY, max(0.0, seconds))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return min(MAX_RETRY_DELAY, 0.5 * (2 ** attempt))
 
 
 def hole_optionsschein_kurs(wkn: str) -> OptionsscheinKurs:
@@ -177,12 +219,41 @@ def hole_optionsschein_kurs(wkn: str) -> OptionsscheinKurs:
             f"Ungültige WKN {wkn!r}: exakt sechs alphanumerische Zeichen erwartet."
         )
     url = STUTTGART_URL.format(wkn=wkn)
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        raise OptionsscheinAbrufFehler(f"HTTP-Abruf für {wkn} fehlgeschlagen: {exc}") from exc
-    return parse_stuttgart_html(response.text, wkn)
+    last_error: Optional[Exception] = None
+
+    for attempt in range(MAX_REQUEST_ATTEMPTS):
+        response = None
+        try:
+            response = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            return parse_stuttgart_html(response.text, wkn)
+        except requests.HTTPError as exc:
+            last_error = exc
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status not in TRANSIENT_HTTP_STATUSES or attempt == MAX_REQUEST_ATTEMPTS - 1:
+                raise OptionsscheinAbrufFehler(
+                    f"HTTP-Abruf fuer {wkn} fehlgeschlagen: {exc}"
+                ) from exc
+            delay = _retry_delay(response, attempt)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_error = exc
+            if attempt == MAX_REQUEST_ATTEMPTS - 1:
+                break
+            delay = _retry_delay(response, attempt)
+        except requests.RequestException as exc:
+            raise OptionsscheinAbrufFehler(
+                f"HTTP-Abruf fuer {wkn} fehlgeschlagen: {exc}"
+            ) from exc
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+        time.sleep(delay)
+
+    raise OptionsscheinAbrufFehler(
+        f"HTTP-Abruf fuer {wkn} nach {MAX_REQUEST_ATTEMPTS} Versuchen fehlgeschlagen: "
+        f"{last_error}"
+    ) from last_error
 
 
 def berechne_os_performance(einstieg: object, aktuell: object) -> Optional[float]:
@@ -191,18 +262,15 @@ def berechne_os_performance(einstieg: object, aktuell: object) -> Optional[float
             return None
         entry = float(str(einstieg).replace(",", "."))
         current = float(str(aktuell).replace(",", "."))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if entry <= 0:
+    if not math.isfinite(entry) or not math.isfinite(current) or entry <= 0 or current < 0:
         return None
     return round(((current - entry) / entry) * 100.0, 2)
 
 
 def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
-    """Aktualisiert echte OS-Kurse für offene und manuell verkaufte
-    Optionsschein-Positionen. Bei 'Verkauft' dient der Abruf der finalen
-    Kurs-/Performance-Feststellung; manuelle Aktien-Exit-Daten werden hier
-    nicht verändert."""
+    """Aktualisiert echte OS-Kurse; bei Fehlern werden alte Kurse geloescht."""
     required = [
         "Produkt_Typ", "Status", "OS_WKN", "OS_Einstiegskurs",
         "OS_Aktueller_Kurs", "OS_Performance%", "OS_Quelle", "OS_Kurszeit",
@@ -210,9 +278,6 @@ def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
     for column in required:
         if column not in df.columns:
             df[column] = ""
-    # Diese Felder werden im Lauf bewusst von Zahlen auf leere Werte und
-    # zurueck wechseln koennen. Als object vermeiden wir pandas-Dtype-Warnungen
-    # und halten leere Zellen im CSV/Google-Sheet wirklich leer.
     for column in ("OS_Aktueller_Kurs", "OS_Performance%", "OS_Quelle", "OS_Kurszeit"):
         df[column] = df[column].astype(object)
 
@@ -223,9 +288,7 @@ def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
         if str(row.get("Produkt_Typ", "")).strip().lower() != "optionsschein":
             continue
 
-        # Alte/stale Automatikwerte vor jedem Abruf konsequent entfernen.
-        # Das gilt auch fuer manuell VERKAUFTE Positionen, damit ein alter
-        # oder fehlerhaft uebernommener Wert nicht in die Historie gelangt.
+        # Fail-closed: Ein fehlgeschlagener Abruf darf keinen alten Kurs stehen lassen.
         df.at[idx, "OS_Aktueller_Kurs"] = ""
         df.at[idx, "OS_Performance%"] = ""
         df.at[idx, "OS_Kurszeit"] = ""
@@ -233,8 +296,8 @@ def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
 
         wkn = str(row.get("OS_WKN", "")).strip().upper()
         ticker = str(row.get("Ticker", "")).strip()
-        if not wkn or wkn.lower() == "nan":
-            print(f"DEBUG: {ticker} -> Optionsschein ohne OS_WKN; kein Kurs verfügbar.")
+        if not re.fullmatch(r"[A-Z0-9]{6}", wkn):
+            print(f"DEBUG: {ticker} -> Optionsschein ohne gueltige OS_WKN; kein Kurs verfuegbar.")
             continue
 
         df.at[idx, "OS_WKN"] = wkn
@@ -244,22 +307,26 @@ def aktualisiere_optionsscheine(df: pd.DataFrame) -> pd.DataFrame:
             print(f"DEBUG: {ticker} / {wkn} -> kein Stuttgart-Kurs: {exc}")
             continue
         except Exception as exc:
-            print(f"DEBUG: {ticker} / {wkn} -> unerwarteter OS-Fehler: {type(exc).__name__}: {exc}")
+            print(
+                f"DEBUG: {ticker} / {wkn} -> unerwarteter OS-Fehler: "
+                f"{type(exc).__name__}: {exc}"
+            )
             continue
 
         df.at[idx, "OS_Aktueller_Kurs"] = round(float(quote.aktueller_kurs), 6)
         df.at[idx, "OS_Quelle"] = QUELLE
-        if quote.kurszeit:
-            df.at[idx, "OS_Kurszeit"] = quote.kurszeit
-
-        performance = berechne_os_performance(row.get("OS_Einstiegskurs"), quote.aktueller_kurs)
+        df.at[idx, "OS_Kurszeit"] = quote.kurszeit
+        performance = berechne_os_performance(
+            row.get("OS_Einstiegskurs"), quote.aktueller_kurs
+        )
         if performance is not None:
             df.at[idx, "OS_Performance%"] = performance
 
         print(
-            f"DEBUG: {ticker} / {wkn} ({status}) -> OS-Kurs {quote.aktueller_kurs} | "
-            f"Performance {performance if performance is not None else '-'}% | "
-            f"Quelle {QUELLE} | Kurszeit {quote.kurszeit or '-'}"
+            f"DEBUG: {ticker} / {wkn} ({status}) -> OS-Kurs {quote.aktueller_kurs} "
+            f"({quote.kursart}) | Performance "
+            f"{performance if performance is not None else '-'}% | "
+            f"Quelle {QUELLE} | Kurszeit {quote.kurszeit}"
         )
 
     return df
