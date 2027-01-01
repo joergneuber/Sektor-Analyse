@@ -31787,7 +31787,10 @@ def speichere_ergebnis(text, eingabedateien=None):
                 # representation. Re-audit only explicit event records in the
                 # final marked public event sub-block and replace stale findings.
                 try:
-                    from trading_radar_market_first import normalize_event_section
+                    # Use the module-level import shared with the pre-render audit.
+                    # A function-local import here would mark the name local across
+                    # all of speichere_ergebnis(), causing UnboundLocalError at the
+                    # earlier normalization call before this post-render block runs.
                     text, _public_event_findings = normalize_event_section(text)
                     _public_event_blockers, _public_event_warnings = (
                         _trading_radar_partition_event_quality_findings(_public_event_findings)
