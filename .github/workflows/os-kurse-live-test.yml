@@ -1,0 +1,58 @@
+name: Optionsschein-Kurse – manueller Live-Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      wkns:
+        description: "Eine oder mehrere WKNs, kommagetrennt (z. B. ABC123,DEF456)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: os-kurse-live-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-test:
+    name: Echte Kursabfrage Börse Stuttgart
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v5
+
+      - name: Python einrichten
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Testabhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pandas<3.1" requests pytest
+
+      - name: Deterministische OS-Regressionstests
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -q tests/test_os_kurse.py
+
+      - name: Echte Optionsschein-Kurse abrufen
+        env:
+          PYTHONPATH: .
+          INPUT_WKNS: ${{ inputs.wkns }}
+        run: |
+          set -euo pipefail
+          python live_os_kurs_probe.py --wkns "$INPUT_WKNS" --output os_kurse_live_result.json
+
+      - name: Live-Ergebnis als Artifact sichern
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-kurse-live-test-${{ github.run_id }}
+          path: os_kurse_live_result.json
+          if-no-files-found: warn
+          retention-days: 14
