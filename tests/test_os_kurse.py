@@ -200,3 +200,59 @@ def test_update_leaves_non_options_and_other_status_untouched(monkeypatch):
     result = sut.aktualisiere_optionsscheine(frame)
     assert result.loc[0, "OS_Aktueller_Kurs"] == 3.0
     assert result.loc[1, "OS_Aktueller_Kurs"] == 4.0
+
+
+def test_update_preserves_valid_manual_quote_and_calculates_performance(monkeypatch):
+    monkeypatch.setattr(
+        sut, "hole_optionsschein_kurs",
+        lambda _: pytest.fail("manual quote must not call Stuttgart"),
+    )
+    manual_stamp = datetime.now(ZoneInfo("Europe/Berlin")).replace(
+        tzinfo=None
+    ).strftime("%d.%m.%Y / %H:%M:%S")
+    frame = pd.DataFrame([{
+        "Ticker": "ABC", "Produkt_Typ": "Optionsschein", "Status": "Offen",
+        "OS_WKN": WKN.lower(), "OS_Einstiegskurs": 1.0,
+        "OS_Aktueller_Kurs": "1,75", "OS_Performance%": "",
+        "OS_Quelle": "Manuell", "OS_Kurszeit": manual_stamp,
+    }])
+    result = sut.aktualisiere_optionsscheine(frame)
+    assert result.loc[0, "OS_Aktueller_Kurs"] == 1.75
+    assert result.loc[0, "OS_Performance%"] == 75.0
+    assert result.loc[0, "OS_Quelle"] == "Manuell"
+    assert result.loc[0, "OS_Kurszeit"] == manual_stamp
+    assert result.loc[0, "OS_WKN"] == WKN
+
+
+@pytest.mark.parametrize("price,stamp", [
+    ("", STAMP),
+    ("0", STAMP),
+    ("1,25", ""),
+    ("1,25", "31.02.2027 / 09:15:00"),
+])
+def test_update_rejects_invalid_manual_quote(price, stamp, monkeypatch):
+    monkeypatch.setattr(
+        sut, "hole_optionsschein_kurs",
+        lambda _: pytest.fail("invalid manual quote must not call Stuttgart"),
+    )
+    frame = pd.DataFrame([{
+        "Ticker": "ABC", "Produkt_Typ": "Optionsschein", "Status": "Offen",
+        "OS_WKN": WKN, "OS_Einstiegskurs": 1.0,
+        "OS_Aktueller_Kurs": price, "OS_Performance%": 12.0,
+        "OS_Quelle": "Manuell", "OS_Kurszeit": stamp,
+    }])
+    result = sut.aktualisiere_optionsscheine(frame)
+    assert result.loc[0, "OS_Aktueller_Kurs"] == ""
+    assert result.loc[0, "OS_Performance%"] == ""
+    assert result.loc[0, "OS_Kurszeit"] == ""
+    assert result.loc[0, "OS_Quelle"] == sut.NICHT_VERFUEGBAR
+
+
+def test_manual_timestamp_enforces_48_hour_limit():
+    now = datetime.now(ZoneInfo("Europe/Berlin")).replace(tzinfo=None)
+    within_limit = (now - timedelta(hours=47)).strftime("%d.%m.%Y / %H:%M:%S")
+    beyond_limit = (now - timedelta(hours=49)).strftime("%d.%m.%Y / %H:%M:%S")
+    future = (now + timedelta(days=1)).strftime("%d.%m.%Y / %H:%M:%S")
+    assert sut._validiere_manuelle_kurszeit(within_limit) == within_limit
+    assert sut._validiere_manuelle_kurszeit(beyond_limit) is None
+    assert sut._validiere_manuelle_kurszeit(future) is None
