@@ -319,6 +319,25 @@ def _price_on_or_before(series: pd.Series, date: dt.date):
     return float(candidates.iloc[-1]), idx.date()
 
 
+def _standalone_benchmark_return(series: pd.Series, start_date: dt.date, end_date: dt.date):
+    """Return the benchmark's own period return, independent of system-position histories.
+
+    This value is not a paired system-vs-benchmark comparison. It is publishable
+    only when the benchmark series itself passes the central OHLCV quality gate
+    and both period endpoints can be resolved from that series.
+    """
+    quality_status, _ = _ohlcv_quality_info(series)
+    if quality_status not in {"PASS", "PASS_WITH_EXCLUSIONS"}:
+        return None, None, None, quality_status
+    start_price, actual_start = _price_on_or_after(series, start_date)
+    end_price, actual_end = _price_on_or_before(series, end_date)
+    if (not _valid_price(start_price) or not _valid_price(end_price)
+            or actual_start is None or actual_end is None or actual_start > actual_end):
+        return None, actual_start, actual_end, "ENDPOINTS_UNAVAILABLE"
+    value = _system_return(start_price, end_price)
+    return value, actual_start, actual_end, "AVAILABLE" if value is not None else "INVALID_RETURN"
+
+
 def _system_return(start_price, end_price, short=False):
     if not _valid_price(start_price) or not _valid_price(end_price):
         return None
@@ -662,6 +681,13 @@ def calculate_benchmark():
     _, benchmark_last_close_date = _price_on_or_before(
         benchmark_hist, valuation_date
     )
+    # The standalone EUNL.DE period return is independent of every system
+    # instrument's OHLCV history. A missing PPFD.SG (or any other constituent)
+    # can invalidate the paired basket comparison, but cannot erase a valid
+    # benchmark-only result.
+    standalone_benchmark_pct, standalone_benchmark_start_date, standalone_benchmark_end_date, standalone_benchmark_status = (
+        _standalone_benchmark_return(benchmark_hist, STICHTAG, valuation_date)
+    )
 
     missing_start, missing_end, missing_bench_start, missing_bench_end = [], [], [], []
     trade_results = []
@@ -812,6 +838,10 @@ def calculate_benchmark():
         f"Benchmark-Zeitraum: {STICHTAG.isoformat()} bis {valuation_date.isoformat()}",
         f"Benchmark: {BENCHMARK_NAME} | Ticker: {BENCHMARK_TICKER}",
         f"Benchmark-Datenbasis: {benchmark_history_source}",
+        (f"Benchmark-Performance (EUNL.DE, eigenständiger Zeitraum): {_fmt(standalone_benchmark_pct)}"
+         if standalone_benchmark_pct is not None
+         else "Benchmark-Performance (EUNL.DE, eigenständiger Zeitraum): NICHT VERFÜGBAR"),
+        f"Benchmark-Eigenstatus: {standalone_benchmark_status}; Zeitraum={standalone_benchmark_start_date.isoformat() if standalone_benchmark_start_date else 'n/a'} bis {standalone_benchmark_end_date.isoformat() if standalone_benchmark_end_date else 'n/a'}",
         "Methode: gleichgewichteter Trade-/Signalvergleich; arithmetischer Mittelwert der Einzelrenditen; kein Backtest.",
         "EUNL.DE selbst ist aus dem Systemkorb ausgeschlossen, damit der Benchmark nicht mit sich selbst verglichen wird.",
         f"Benchmark-Vollständigkeit: status={status}; expected={expected_count}; calculated={calculated_count}; excluded={excluded_count}; out_of_scope={out_of_scope_count}",

@@ -457,6 +457,11 @@ def calculate_portfolio_performance(
         "aggregation": "arithmetic_mean_of_individual_trade_return_percentages",
         "average_position_scope": "currently_open_trades_only",
         "currency_conversion": False, "currency_independent": True,
+        # Portfolio trade returns use the instrument's recorded entry/exit or
+        # current mark only. Technical OHLCV history is a separate analysis
+        # dependency and must never gate this arithmetic aggregation.
+        "technical_history_required": False,
+        "benchmark_comparison_included": False,
         "benchmark_excluded_tickers": sorted(benchmark_excluded),
         "benchmark_excluded_count": len(benchmark_excluded_ids),
         "sources": sorted(set(source_names)),
@@ -503,6 +508,7 @@ def format_performance_block(result: dict) -> str:
         "Benchmarkpositionen ausgeschlossen: " + (", ".join(result.get("benchmark_excluded_tickers", [])) if result.get("benchmark_excluded_tickers") else "KEINE") + f" (Anzahl={result.get('benchmark_excluded_count', 0)}); externe Vergleichspositionen zählen nicht als System-Trades.",
         "Formel je Trade: Long=(Kurs-Einstieg)/Einstieg*100; Short=(Einstieg-Kurs)/Einstieg*100. Portfolio-Gesamtperformance=Summe der Einzelrenditen geteilt durch Anzahl eindeutiger Trades; Stückzahl 1; Kosten 0.",
         "Positionsdurchschnitt: arithmetisches Mittel ausschließlich der aktuell offenen Einzelrenditen; kein Ersatz für die Portfolio-Gesamtperformance.",
+        "Technische Kurshistorie: für diese Performanceaggregation nicht erforderlich; maßgeblich sind ausschließlich valide Einstiegs- und Ausstiegs-/Aktuellkurse der jeweiligen Position. Benchmarkdaten werden separat geprüft.",
         "Performance-Einzelrenditen: " + (detail_payload or "NICHT VERFÜGBAR"),
         "Performance-Einzelrenditen-SHA256: " + detail_digest,
         "Datenquellen: " + (", ".join(result["sources"]) if result["sources"] else "NICHT VERFÜGBAR"),
