@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+from email.utils import parsedate_to_datetime
 import html
 import re
 import sys
+import time
 
 import requests
 
@@ -54,8 +56,59 @@ def parse_num(s: str) -> float | None:
         return None
 
 
-def fetch(url: str) -> requests.Response:
-    return requests.get(url, timeout=TIMEOUT, headers=HEADERS, allow_redirects=True)
+def fetch(url: str, *, attempts: int = 3) -> requests.Response:
+    """Fetch a public reference with bounded retries for transient failures only.
+
+    Permanent 4xx responses (except 429) are returned immediately so that
+    access restrictions are not disguised as successful source availability.
+    """
+    if not isinstance(attempts, int) or attempts < 1:
+        raise ValueError("attempts must be a positive integer")
+    delays = (1.0, 2.0)
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            response = requests.get(
+                url, timeout=TIMEOUT, headers=HEADERS, allow_redirects=True
+            )
+            if response.status_code not in {429, 500, 502, 503, 504}:
+                return response
+            if attempt >= attempts:
+                return response
+            retry_after = response.headers.get("Retry-After", "")
+            try:
+                delay = min(10.0, max(0.0, float(retry_after)))
+            except (TypeError, ValueError):
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
+                    delay = min(
+                        10.0,
+                        max(0.0, (retry_at - dt.datetime.now(dt.timezone.utc)).total_seconds()),
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    delay = delays[min(attempt - 1, len(delays) - 1)]
+            print(
+                f"WESTMETALL_RETRY: HTTP {response.status_code} "
+                f"attempt={attempt}/{attempts} wait={delay:g}s"
+            )
+            close_response = getattr(response, "close", None)
+            if callable(close_response):
+                close_response()
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt >= attempts:
+                raise
+            delay = delays[min(attempt - 1, len(delays) - 1)]
+            print(
+                f"WESTMETALL_RETRY: {type(exc).__name__} "
+                f"attempt={attempt}/{attempts} wait={delay:g}s"
+            )
+        time.sleep(delay)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Westmetall fetch ended without a response.")
 
 
 def normalise_number(raw: str) -> float | None:
@@ -382,32 +435,145 @@ def candidate_evidence(body: str, value: float, target: dt.date) -> dict:
     }
 
 def exact_westmetall(text: str, metal: str, target: dt.date) -> float | None:
-    # Look for the exact target date and the corresponding first numeric field.
-    target_text = target.strftime("%d. %B %Y")
-    month_names = {
-        "January": "Januar", "February": "Februar", "March": "März", "April": "April",
-        "May": "Mai", "June": "Juni", "July": "Juli", "August": "August",
-        "September": "September", "October": "Oktober", "November": "November", "December": "Dezember",
+    """Extract the value adjacent to the exact target date from the metal page.
+
+    Westmetall has served both English and German date labels and multiple
+    table/markup layouts. Restrict candidates to a row or a bounded local
+    context containing the exact date; never fall back to a neighbouring day.
+    """
+    month_en = (
+        "January February March April May June July August September October "
+        "November December"
+    ).split()
+    month_de = (
+        "Januar Februar März April Mai Juni Juli August September Oktober "
+        "November Dezember"
+    ).split()
+    month_index = target.month - 1
+    date_variants = {
+        target.strftime("%Y-%m-%d"),
+        target.strftime("%d.%m.%Y"),
+        target.strftime("%d/%m/%Y"),
+        target.strftime("%m/%d/%Y"),
+        target.strftime("%d %b %Y"),
+        target.strftime("%d %B %Y"),
+        f"{target.day:02d}. {month_en[month_index]} {target.year}",
+        f"{target.day:02d} {month_en[month_index]} {target.year}",
+        f"{target.day:02d}. {month_de[month_index]} {target.year}",
+        f"{target.day:02d} {month_de[month_index]} {target.year}",
     }
-    variants = [target_text, target.strftime("%d %B %Y"), f"{target.day:02d} September {target.year}"]
-    if target.strftime("%B") in month_names:
-        variants.append(f"{target.day:02d}. {month_names[target.strftime('%B')]} {target.year}")
-    page = re.sub(r"<[^>]+>", " | ", text)
-    page = re.sub(r"\s+", " ", page)
-    if not any(v.lower() in page.lower() for v in variants):
-        return None
-    pattern = re.compile(
-        rf"{target.strftime('%d')}(?:\.|\s)\s*{re.escape(target.strftime('%B'))}\s*{target.year}"
-        rf".{0,600}?LME\s+{re.escape(''.join([]))}" if False else r"$"
+    page = html.unescape(text or "")
+    rows = re.findall(r"(?is)<tr\b[^>]*>(.*?)</tr>", page)
+    candidates = []
+    for row in rows:
+        row_text = re.sub(r"<[^>]+>", " | ", row)
+        row_text = re.sub(r"\s+", " ", row_text).strip()
+        if any(v.casefold() in row_text.casefold() for v in date_variants):
+            candidates.append(row_text)
+
+    if not candidates:
+        flat = re.sub(r"<[^>]+>", " | ", page)
+        flat = re.sub(r"\s+", " ", flat)
+        for marker in sorted(date_variants, key=len, reverse=True):
+            for match in re.finditer(re.escape(marker), flat, re.I):
+                candidates.append(flat[max(0, match.start()-120):match.end()+220])
+
+    expected_metal = {
+        "nickel": ("nickel", "ni"),
+        "blei": ("lead", "blei", "pb"),
+        "zinn": ("tin", "zinn", "sn"),
+    }.get(metal.casefold(), (metal.casefold(),))
+    metal_labels = (
+        "nickel", "ni", "lead", "blei", "pb", "tin", "zinn", "sn",
+        "copper", "cu", "aluminium", "aluminum", "al",
     )
-    # Use the table-like row around the exact date.
-    for date_variant in variants:
-        m = re.search(re.escape(date_variant) + r".{0,250}?([0-9]{1,3}(?:[.,][0-9]{2,3})?)", page, re.I)
-        if m:
-            value = parse_num(m.group(1))
-            if value and value > 0:
+    for candidate in candidates:
+        low = candidate.casefold()
+        present = [
+            label for label in metal_labels
+            if re.search(rf"\b{re.escape(label)}\b", low)
+        ]
+        if present and not any(label in expected_metal for label in present):
+            continue
+        masked = candidate
+        for marker in date_variants:
+            masked = re.sub(re.escape(marker), " ", masked, flags=re.I)
+        raw_values = re.findall(
+            r"(?<![A-Za-z])(?:[0-9]{1,3}(?:[., ][0-9]{3})+|[0-9]+)"
+            r"(?:[.,][0-9]{1,4})?(?![A-Za-z])",
+            masked,
+        )
+        for raw in raw_values:
+            value = normalise_number(raw)
+            if value is not None and value > 0:
                 return value
     return None
+
+
+
+def test_westmetall_fetch_retries_transient_http_status(monkeypatch) -> None:
+    class FakeResponse:
+        def __init__(self, status_code):
+            self.status_code = status_code
+            self.headers = {}
+
+    responses = [FakeResponse(503), FakeResponse(200)]
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append((args, kwargs))
+        return responses.pop(0)
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(time, "sleep", lambda _delay: None)
+    response = fetch("https://example.invalid/westmetall", attempts=2)
+    if response.status_code != 200 or len(calls) != 2:
+        raise AssertionError("Westmetall transient HTTP failure was not retried.")
+
+
+def test_westmetall_fetch_does_not_retry_permanent_http_status(monkeypatch) -> None:
+    class FakeResponse:
+        status_code = 403
+        headers = {}
+
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append((args, kwargs))
+        return FakeResponse()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    response = fetch("https://example.invalid/westmetall", attempts=3)
+    if response.status_code != 403 or len(calls) != 1:
+        raise AssertionError("Permanent Westmetall HTTP status was incorrectly retried.")
+
+
+
+def test_westmetall_exact_date_layout_variants() -> None:
+    target = dt.date(2026, 9, 9)
+    fixtures = [
+        '<table><tr><td>09 Sep 2026</td><td>18,450.00</td></tr></table>',
+        '<table><tr><td>09. September 2026</td><td>18.450,00</td></tr></table>',
+        '<table><tr><td>2026-09-09</td><td>18450</td></tr></table>',
+    ]
+    for fixture in fixtures:
+        got = exact_westmetall(fixture, "Nickel", target)
+        if got != 18450.0:
+            raise AssertionError(
+                f"Westmetall date-layout fixture failed: got={got} expected=18450.0"
+            )
+    neighbour = (
+        '<table><tr><td>08 Sep 2026</td><td>18400</td></tr>'
+        '<tr><td>10 Sep 2026</td><td>18500</td></tr></table>'
+    )
+    if exact_westmetall(neighbour, "Nickel", target) is not None:
+        raise AssertionError("Westmetall parser accepted a neighbouring date.")
+    wrong_metal = (
+        '<table><tr><td>Lead</td><td>09 Sep 2026</td><td>1900</td></tr>'
+        '<tr><td>Nickel</td><td>08 Sep 2026</td><td>18400</td></tr></table>'
+    )
+    if exact_westmetall(wrong_metal, "Nickel", target) is not None:
+        raise AssertionError("Westmetall parser accepted an exact-date value for another metal.")
 
 
 
@@ -535,6 +701,7 @@ def main() -> None:
 
     test_cobalt_semantic_row_guard()
     test_cobalt_multi_variant_fixtures()
+    test_westmetall_exact_date_layout_variants()
 
     passed = 0
     for metal, url in WESTMETALL.items():

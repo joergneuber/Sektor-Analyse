@@ -594,7 +594,7 @@ def test_bls_v2_request_uses_secret_and_parses_success():
             return {
                 "status": "REQUEST_SUCCEEDED",
                 "Results": {"series": [{"seriesID": "LNS14000000", "data": [
-                    {"year": "2026", "period": "M09", "value": "4.2", "footnotes": []}
+                    {"year": str(dt.date.today().year), "period": "M09", "value": "4.2", "footnotes": []}
                 ]}]}
             }
 
@@ -632,7 +632,7 @@ def test_bls_v1_fallback_without_secret():
             return {
                 "status": "REQUEST_SUCCEEDED",
                 "Results": {"series": [{"seriesID": "LNS14000000", "data": [
-                    {"year": "2026", "period": "M09", "value": "4.2", "footnotes": []}
+                    {"year": str(dt.date.today().year), "period": "M09", "value": "4.2", "footnotes": []}
                 ]}]}
             }
 

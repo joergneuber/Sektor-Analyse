@@ -2036,3 +2036,39 @@ def test_upsert_preflight_rejects_blank_history_gap_before_any_sheet_write(monke
         )
 
     assert calls == {"batch_update": 0, "snapshot": 0}
+
+
+def test_technical_refresh_does_not_load_closed_history_with_legacy_missing_dates(
+    tmp_path, monkeypatch
+):
+    """Technical-only projection must not validate unrelated closed-history rows."""
+    columns = [
+        "Ticker", "Name", "Sektor", "Markt", "Waehrung", "Richtung",
+        "Ideen_Quelle", "Einstiegsdatum", "Einstieg", "Aktueller_Kurs",
+        "Stop", "TP1", "TP2", "Status", "Ausstiegsdatum", "Ausstiegskurs",
+        "Performance_Seit_Einstieg%", "TP_Hinweis", "Alert_Hinweis",
+        "Produkt_Typ", "Emittent", "Hebel", "OS_Einstiegskurs",
+        "OS_Manueller_Kurs", "OS_Performance%", "OS_Quelle", "OS_WKN",
+    ]
+    source = tmp_path / "Offene_Positionen.csv"
+    pd.DataFrame(
+        [["AVGO", "Broadcom Inc.", "", "US", "USD", "Long", "", "",
+          "392,47", "", "", "", "", "Verkauft", "", "", "", "", "",
+          "", "", "", "", "", "", "", ""]],
+        columns=columns,
+    ).to_csv(source, sep=";", decimal=",", index=False, encoding="utf-8-sig")
+
+    def forbidden_history(*args, **kwargs):
+        raise AssertionError("Geschlossene Historie darf im technischen Refresh nicht geladen werden.")
+
+    monkeypatch.setattr(checker, "load_initial_history", forbidden_history)
+    monkeypatch.setattr(checker, "extract_closed_history", forbidden_history)
+
+    output = tmp_path / "Offene_Positionen_Check.csv"
+    history = tmp_path / "Geschlossene Positionen.csv"
+    result, closed = checker.run_local(
+        str(source), str(output), str(history), include_history=False
+    )
+    assert result.empty
+    assert closed.empty
+    assert output.exists() and history.exists()
