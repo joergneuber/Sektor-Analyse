@@ -68,8 +68,8 @@ def test_final_technical_refresh_mode_is_local_only(monkeypatch, tmp_path):
     source.write_text("Ticker;Status\\nPPFD.SG;Offen\\n", encoding="utf-8")
     calls = []
 
-    def fake_run_local(input_file, output_csv, history_csv):
-        calls.append((input_file, output_csv, history_csv))
+    def fake_run_local(input_file, output_csv, history_csv, include_history=True):
+        calls.append((input_file, output_csv, history_csv, include_history))
         Path(output_csv).write_text("Ticker;Datenqualitaet\\nPPFD.SG;OK\\n", encoding="utf-8")
         return pd.DataFrame(), pd.DataFrame()
 
@@ -78,7 +78,7 @@ def test_final_technical_refresh_mode_is_local_only(monkeypatch, tmp_path):
     monkeypatch.setattr(positions, "run_local", fake_run_local)
     positions.technical_refresh_only()
 
-    assert calls == [(str(source), str(output), positions.os.devnull)]
+    assert calls == [(str(source), str(output), positions.os.devnull, False)]
     assert output.is_file()
     assert output.read_text(encoding="utf-8").startswith("Ticker;")
 
