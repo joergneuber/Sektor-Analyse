@@ -371,6 +371,7 @@ jobs:
         run: python trading_radar_run_evidence.py start
 
       - name: Offene Positionen aktualisieren
+        id: positionen-tracker
         env:
           GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
@@ -894,8 +895,9 @@ jobs:
       # aus genau diesem persistierten Datenstand neu aufbauen. Kein Drive-Write.
       - name: Technische Positionen nach finaler OHLCV-Synchronisierung neu berechnen
         id: ohlcv-final-position-analysis
-        if: ${{ always() && hashFiles('Offene_Positionen.csv') != '' }}
-        continue-on-error: true
+        # Kein Refresh aus einer veralteten Repo-CSV, wenn der Tracker oder
+        # die finale OHLCV-Synchronisierung nicht erfolgreich war.
+        if: ${{ always() && steps.positionen-tracker.outcome == 'success' && steps.ohlcv-final-sync.outputs.status == 'complete' && hashFiles('Offene_Positionen.csv') != '' }}
         env:
           NMM_HISTORICAL_OHLCV_DB: historical_ohlcv.sqlite
           NMM_HISTORICAL_OHLCV_DYNAMIC_UNIVERSE: historical_ohlcv_universe.json
