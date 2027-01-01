@@ -4054,7 +4054,15 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
             r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?"
             r"(?:Event-ID|Event-Name|Datum|Date|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
             r"Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Vorwert|Letzter Wert|"
-            r"Konsens|Istwert|Quelle|Source|Quellenprüfung|Status)"
+            r"Konsens|Istwert|Quelle|Source|Quellenprüfung|Quellenpruefung|Status|"
+            r"Betroffene These(?:\s*/\s*Assetklasse(?:\s*/\s*(?:konkrete\s+)?offene Position(?:en)?)?)?|"
+            r"Betroffene Thesen/Assetklassen/Positionen|"
+            r"Szenarien(?:\s+(?:unter/entsprechend/über|unter|entsprechend|über|ueber)\s+Konsens)?|"
+            r"(?:Unter|Entsprechend|Über|Ueber) (?:Konsens|Erwartung)(?:/Erwartung)?|"
+            r"Unveränderter Zins(?:\s*/\s*Hold)?|Zinsschritt(?:\s*/\s*\d+\s*bp\s*(?:Hike|Cut))?|"
+            r"Bestätigung/Widerlegung|Bestaetigung/Widerlegung|Reaktionskanäle|Wirkung|Auswirkung|Erwartung|"
+            r"Was die These bestätigen/widerlegen würde|Wert-Provenienz|Ereigniswerte-Provenienz|"
+            r"Unverifizierter Vorwert|Unverifizierte Markterwartung)"
             r"(?:\*\*)?\s*[:=]"
         )
         records = []

@@ -1929,6 +1929,24 @@ def audit_market_first_content(report: str) -> list[str]:
                 rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
                 section,
             ))
+            # The exact canonical label is authoritative when present. It
+            # must occur exactly once and contain a value: a later placeholder
+            # must not fall back to an older alias, and duplicate canonical
+            # rows must remain a hard audit failure.
+            canonical_matches = list(re.finditer(
+                rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
+                rf"{re.escape(label)}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
+                section,
+            ))
+            if canonical_matches:
+                if len(canonical_matches) != 1:
+                    return None
+                canonical_value = canonical_matches[0].group(1).strip().strip("*` ")
+                return canonical_value or None
+
+            # If no canonical row exists, retain the legacy strictness: one
+            # and only one populated alias may supply the field. Multiple
+            # populated aliases are ambiguous and must not silently pass.
             values = [
                 match.group(1).strip().strip("*` ")
                 for match in matches
