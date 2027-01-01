@@ -1913,6 +1913,9 @@ def audit_market_first_content(report: str) -> list[str]:
         def market_field_value(section: str, label: str) -> str | None:
             # Same grammar as the normalizer: nested bullets and bold/italic
             # Markdown around labels are presentation, not missing fields.
+            # A legacy heading such as "Dollar, Liquidität und Volatilität:"
+            # may be empty and precede the canonical populated field. Do not let
+            # that empty heading shadow the later deterministic observation.
             label_patterns = {
                 "Indizes/Marktbreite": r"Indizes(?:/|\s+und\s+)Marktbreite",
                 "Zinsen/Renditen": r"Zinsen(?:/|\s+und\s+)Renditen",
@@ -1921,12 +1924,17 @@ def audit_market_first_content(report: str) -> list[str]:
                 ),
             }
             label_pattern = label_patterns.get(label, re.escape(label))
-            match = re.search(
+            matches = list(re.finditer(
                 rf"(?im)^[ \t]*(?:(?:[-*•])[ \t]*)*(?:\*\*|__|\*)?"
                 rf"{label_pattern}(?:\*\*|__|\*)?[ \t]*:[ \t]*([^\r\n]*)",
                 section,
-            )
-            return match.group(1).strip().strip("*` ") if match else None
+            ))
+            values = [
+                match.group(1).strip().strip("*` ")
+                for match in matches
+                if match.group(1).strip().strip("*` ")
+            ]
+            return values[0] if len(values) == 1 else None
 
         for label in groups:
             value = market_field_value(market, label)
@@ -2542,6 +2550,169 @@ def compare_thesis_registers(previous: Any, current: Any) -> dict[str, Any]:
 
 
 
+def _ensure_structured_thesis_block_from_rendered_prose(
+    text: str, register_items: list[dict[str, Any]], next_match: re.Match
+) -> tuple[str, bool]:
+    """Build the machine block from the persisted register after strict visible-ID reconciliation.
+
+    The public renderer can emit ``thesis_id: ... (Version N)`` prose records
+    without a compact register. Only active register records may remain in the
+    public thesis section. Known inactive/archived records are removed from the
+    current thesis prose; unknown IDs, missing active IDs, or mismatched
+    versions/statuses remain hard failures. All machine fields are copied from
+    the validated register, never inferred from generated prose.
+    """
+    import copy
+    import json
+    from trading_radar_thesen import TERMINAL_STATUSES
+
+    five = __import__("trading_radar_five_part").extract_public_sections(text)
+    thesis_body = five.get("thesen_szenarien_vorschau", "")
+    if not thesis_body:
+        return text, False
+
+    header_pattern = re.compile(
+        r"(?im)^[ \t]*(?:\*\*|__)?"
+        r"(?:thesis_id|Thesis[ \t]+ID|Thesen-ID)[ \t]*:[ \t]*"
+        r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]{0,127})"
+        r"[ \t]*\([ \t]*Version[ \t]+(?P<version>\d+)[ \t]*\)"
+        r"(?:\*\*|__)?[ \t]*$"
+    )
+    section3 = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*"
+        r"Thesen, Szenarien und Vorschau[^\r\n]*$",
+        text,
+    )
+    if not section3:
+        return text, False
+    section_start = section3.end()
+    section_end = next_match.start()
+    body = text[section_start:section_end]
+    headers = list(header_pattern.finditer(body))
+    if not headers:
+        return text, False
+
+    active: dict[str, dict[str, Any]] = {}
+    inactive_ids: set[str] = set()
+    for item in register_items:
+        if not isinstance(item, dict):
+            return text, False
+        thesis_id = str(item.get("thesis_id") or "").strip()
+        if not thesis_id:
+            return text, False
+        status = canonicalize_thesis_status(item.get("status"))
+        is_active = item.get("active", True) is not False and status not in TERMINAL_STATUSES
+        if is_active:
+            if thesis_id in active:
+                return text, False
+            active[thesis_id] = item
+        else:
+            inactive_ids.add(thesis_id)
+
+    # Remove only records whose stable ID is explicitly present in the
+    # persisted register as inactive/archived. Unknown IDs are never guessed
+    # away and will keep the gate closed.
+    remove_ranges = []
+    for index, header in enumerate(headers):
+        thesis_id = header.group("id").strip()
+        if thesis_id not in inactive_ids:
+            continue
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(body)
+        summary = re.search(
+            r"(?im)^[ \t]*(?:Registeränderungen laut Vergleich|"
+            r"THESENREGISTER-VERGLEICH|Thesenregister[ \t]*–[ \t]*kompakte Übersicht)"
+            r"\s*:",
+            body[header.end():end],
+        )
+        if summary:
+            end = header.end() + summary.start()
+        remove_ranges.append((header.start(), end))
+    for start, end in reversed(remove_ranges):
+        body = body[:start] + body[end:]
+
+    headers = list(header_pattern.finditer(body))
+    visible: dict[str, tuple[int, str]] = {}
+    for index, header in enumerate(headers):
+        thesis_id = header.group("id").strip()
+        if thesis_id in visible or thesis_id not in active:
+            return text, False
+        record_end = headers[index + 1].start() if index + 1 < len(headers) else len(body)
+        record = body[header.end():record_end]
+        status_match = re.search(
+            r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?Status(?:\*\*|__)?"
+            r"[ \t]*:[ \t]*(?P<status>[^\r\n]+)",
+            record,
+        )
+        if not status_match:
+            return text, False
+        visible[thesis_id] = (
+            int(header.group("version")),
+            status_match.group("status").strip().strip("*` "),
+        )
+    if set(visible) != set(active):
+        return text, False
+
+    for thesis_id, (version, status) in visible.items():
+        persisted = active[thesis_id]
+        if version != persisted.get("version"):
+            return text, False
+        if canonicalize_thesis_status(status) != canonicalize_thesis_status(persisted.get("status")):
+            return text, False
+
+    cutoff_matches = list(re.finditer(
+        r"(?im)^[ \t]*(?:Gemeinsamer Datenstichtag|Marktregime-Datenstichtag|Datenstand UTC)"
+        r"[ \t]*:[ \t]*(20\d{2}-\d{2}-\d{2}(?:T[^\s]+)?)",
+        text,
+    ))
+    cutoffs = {str(item.get("data_cutoff") or "") for item in active.values()}
+    if not cutoff_matches or len(cutoffs) != 1:
+        return text, False
+    canonical_cutoff = next(iter(cutoffs))
+    if any(match.group(1)[:10] != canonical_cutoff[:10] for match in cutoff_matches):
+        return text, False
+
+    canonical_theses = []
+    for thesis_id in active:
+        persisted = active[thesis_id]
+        # Preserve every persisted domain field; omit only register lifecycle
+        # bookkeeping that is not part of the public JSON contract.
+        canonical = {
+            key: copy.deepcopy(value)
+            for key, value in persisted.items()
+            if key not in {"active", "created_at", "last_seen_at"}
+        }
+        if not REQUIRED.issubset(canonical):
+            return text, False
+        canonical_theses.append(canonical)
+
+    payload = {"data_cutoff": canonical_cutoff, "theses": canonical_theses}
+    if validate_thesis_register(payload):
+        return text, False
+
+    repaired = text[:section_start] + body + text[section_end:]
+    block = (
+        "```TRADING_RADAR_THESEN_JSON\n"
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+        + "\n```"
+    )
+    # Re-find section 4 after removing archived prose because offsets changed.
+    next_heading = re.search(
+        r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?4[ \t]*[.·][ \t]*"
+        r"Technische Kandidaten und Trading[^\r\n]*$",
+        repaired,
+    )
+    if not next_heading:
+        return text, False
+    repaired = repaired[:next_heading.start()].rstrip() + "\n\n" + block + "\n\n" + repaired[next_heading.start():]
+    try:
+        parsed = extract_thesis_json(repaired)
+    except (ValueError, TypeError):
+        return text, False
+    if validate_thesis_register(parsed) or validate_thesis_ids_match_report(repaired, parsed):
+        return text, False
+    return repaired, True
+
+
 def _ensure_structured_thesis_block_from_rendered_five_part(
     text: str, register_items: list[dict[str, Any]], next_match: re.Match
 ) -> tuple[str, bool]:
@@ -2558,7 +2729,9 @@ def _ensure_structured_thesis_block_from_rendered_five_part(
         body,
     )
     if not compact_marker:
-        return text, False
+        return _ensure_structured_thesis_block_from_rendered_prose(
+            text, register_items, next_match
+        )
     primary_body = body[:compact_marker.start()]
     compact_body = body[compact_marker.end():]
     headers = list(re.finditer(

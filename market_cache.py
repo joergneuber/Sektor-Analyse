@@ -338,39 +338,35 @@ def _quality_checked_histories(result: dict[str, pd.DataFrame]) -> dict[str, pd.
     return checked
 
 
-_KNOWN_YF_SOURCE_CONFLICTS = {
-    "^GSPC": [{
-        "ticker": "^GSPC",
-        "source": "Yahoo Finance max/5d",
-        "observed_dates": ["2026-12-22", "2026-12-23"],
-        "status": "UNRESOLVED",
-        "reason_code": "YF_SOURCE_CLOSE_CONFLICT",
-        "policy": "FAIL_CLOSED",
-    }]
-}
+def _fetch_yf_history_fresh(ticker: str) -> pd.DataFrame:
+    """Fetch one fresh Yahoo daily history, bypassing legacy cache/registry locks.
 
+    Used only for the S&P 500 dual-ticker verification path. The historical
+    SOURCE_CONFLICT registry record is intentionally not rewritten (the
+    registry is append-only); current-run observations are returned directly.
+    """
+    import yfinance as yf
 
-def _known_yf_source_conflicts(ticker: str) -> list[dict]:
-    """Return durable, unresolved source conflicts independent of cache state."""
-    return [dict(item) for item in _KNOWN_YF_SOURCE_CONFLICTS.get(
-        str(ticker or "").strip().upper(), []
-    )]
-
-
-def _blocked_yf_source_conflict(ticker: str, cached_conflicts=None) -> pd.DataFrame:
-    """Build a stable unavailable observation for a known unresolved source conflict."""
     symbol = str(ticker or "").strip().upper()
-    conflicts = list(cached_conflicts or _known_yf_source_conflicts(symbol))
-    blocked = pd.DataFrame()
-    blocked.attrs["market_data_conflicts"] = conflicts
-    blocked.attrs["ohlcv_quality"] = {
-        "ticker": symbol,
-        "quality_status": "INCOMPLETE",
-        "reason_codes": ["YF_SOURCE_CLOSE_CONFLICT"],
-        "rule_version": "1.4",
-        "market_data_conflicts": conflicts,
-    }
-    return blocked
+    frame = yf.Ticker(symbol).history(
+        period="max", interval="1d", auto_adjust=False, actions=False
+    )
+    if frame is None or not isinstance(frame, pd.DataFrame):
+        return pd.DataFrame()
+    frame = _normalise_datetime_index(frame)
+    if frame.empty or "Close" not in frame.columns:
+        return pd.DataFrame()
+    frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
+    frame = frame.dropna(subset=["Close"])
+    from datetime import datetime, timezone
+    frame.attrs.update({
+        "source_retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
+        "market_cache_source": "Yahoo Finance fresh dual-ticker verification",
+        "market_cache_key": f"yf:{symbol}",
+        "source_provider": "Yahoo Finance",
+        "source_ticker": symbol,
+    })
+    return frame
 
 
 def _get_yf_histories_raw(
@@ -406,6 +402,11 @@ def _get_yf_histories_raw(
             return result
         for symbol, frame in result.items():
             origin = source_by_ticker.get(symbol, "Yahoo Finance")
+            if symbol.upper() in {"^GSPC", "^SPX"} and origin == "Yahoo Finance fresh dual-ticker verification":
+                # The canonical snapshot records the selected per-session
+                # provenance. Do not collide with append-only legacy per-ticker
+                # registry rows that may contain the old SOURCE_CONFLICT.
+                continue
             logical_key = (
                 f"market_cache:dataframe:historical_ohlcv:{symbol}"
                 if origin == "historical_ohlcv_release"
@@ -483,19 +484,36 @@ def _get_yf_histories_raw(
     # die bestehende Fallback-Kette zu verlieren.
     cache_entries = _load_cache().get("entries", {})
     for ticker in unique:
-        # The documented ^GSPC max/5d disagreement is a durable release lock,
-        # not merely a cache marker. Cache eviction, TTL expiry or a clean max
-        # refresh cannot establish which conflicting endpoint was correct.
+        # S&P 500 observations are refreshed from both Yahoo symbols on every
+        # market-snapshot run. This deliberately bypasses stale append-only
+        # SOURCE_CONFLICT records and legacy cache markers; the downstream
+        # resolver compares the two daily series before publishing ^GSPC.
+        if ticker.upper() in {"^GSPC", "^SPX"}:
+            try:
+                fresh = _fetch_yf_history_fresh(ticker)
+                if not fresh.empty:
+                    result[ticker] = fresh
+                    source_by_ticker[ticker] = "Yahoo Finance fresh dual-ticker verification"
+                else:
+                    result[ticker] = pd.DataFrame()
+                    result[ticker].attrs["ohlcv_quality"] = {
+                        "ticker": ticker.upper(), "quality_status": "INCOMPLETE",
+                        "reason_codes": ["SP500_YAHOO_SOURCE_EMPTY"],
+                    }
+            except Exception as exc:
+                failed = pd.DataFrame()
+                failed.attrs["ohlcv_quality"] = {
+                    "ticker": ticker.upper(), "quality_status": "INCOMPLETE",
+                    "reason_codes": [f"SP500_YAHOO_SOURCE_FAILED:{type(exc).__name__}"],
+                }
+                result[ticker] = failed
+            continue
+
         cache_entry = cache_entries.get(f"yf:{ticker}", {})
         cached_conflicts = (
             cache_entry.get("market_data_conflicts", [])
             if isinstance(cache_entry, dict) else []
         )
-        if ticker.upper() == "^GSPC":
-            result[ticker] = _blocked_yf_source_conflict(
-                ticker, cached_conflicts if isinstance(cached_conflicts, list) else []
-            )
-            continue
         if include_persistent_ohlcv and registry is not None:
             historical, historical_record = _restore_registry_record(
                 f"market_cache:dataframe:historical_ohlcv:{ticker}"
@@ -570,6 +588,10 @@ def _get_yf_histories_raw(
         expected_last_completed = pd.Timestamp.today().normalize() - pd.offsets.BDay(1)
         lagging = []
         for ticker, df in result.items():
+            if ticker.upper() in {"^GSPC", "^SPX"}:
+                # Both S&P symbols were freshly fetched above; do not route
+                # them through the legacy single-ticker freshness fallback.
+                continue
             if df is None or df.empty or "Close" not in df.columns:
                 continue
             close_idx = pd.to_datetime(df.index, errors="coerce")
@@ -809,9 +831,6 @@ def _get_yf_history_raw(
     observation.
     """
     symbol = str(ticker or "").strip().upper()
-    if symbol == "^GSPC":
-        # Never clear or bypass this known conflict through a max-only fetch.
-        return _blocked_yf_source_conflict(symbol, _cached_yf_conflicts(symbol))
     import yfinance as yf
     persistent = (
         _load_persistent_historical(symbol, window_sessions=window_sessions)
@@ -1001,9 +1020,9 @@ def get_yf_history_from_yahoo(
 def get_yf_market_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
     """Return shared Yahoo market histories without the OHLCV persistence/gate path.
 
-    This is for market-index, volatility, yield and total-return ETF analytics.
-    It reuses the process-shared ``yf:<ticker>`` cache and one canonical Yahoo
-    ``period=max`` response per symbol; no max/5d comparison is performed.
+    S&P 500 symbols ^GSPC and ^SPX are freshly fetched for daily dual-source
+    resolution; other symbols reuse the process-shared cache and canonical
+    Yahoo ``period=max`` path. No max/5d endpoint comparison is performed.
     It deliberately does not read the optional
     historical OHLCV SQLite database and does not invoke ``ohlcv_quality_gate``.
     Consumers must apply their own market-session, adjusted-close and source
@@ -1019,7 +1038,7 @@ def get_yf_market_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
         if isinstance(entry, dict):
             frame.attrs["market_cache_saved_at"] = entry.get("saved_at")
         conflicts = _cached_yf_conflicts(ticker)
-        if conflicts:
+        if conflicts and ticker.upper() not in {"^GSPC", "^SPX"}:
             frame.attrs["market_data_conflicts"] = conflicts
     return result
 
@@ -1029,8 +1048,8 @@ def get_yf_histories(tickers: list[str]) -> dict[str, pd.DataFrame]:
 
     Unlike the position/scanner ``get_yf_history`` path, this batch API does
     not consult the persistent OHLCV store and never compares/merges Yahoo
-    ``max`` with ``5d``. It uses the same canonical Yahoo max-history path as
-    the Trading-Radar live snapshot, then applies the existing quality gate.
+    ``max`` with ``5d``. S&P 500 symbols are freshly fetched for the dedicated
+    ^GSPC/^SPX daily resolver; all other symbols retain the canonical path.
     """
     return _quality_checked_histories(
         _get_yf_histories_raw(tickers, include_persistent_ohlcv=False)

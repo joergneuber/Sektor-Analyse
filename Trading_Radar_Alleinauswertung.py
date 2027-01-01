@@ -24726,6 +24726,51 @@ def _trading_radar_historische_sp500_thesenwerte_kennzeichnen(report_text):
     return text[:thesis_start] + "".join(updated_lines) + text[thesis_end:]
 
 
+def _trading_radar_five_part_setup_status_singleton(report_text):
+    """Collapse duplicate identical first-page Setup-Status lines without hiding conflicts."""
+    text = str(report_text or "")
+    headings = list(re.finditer(
+        r"(?im)^[ \t]*(?P<number>[1-5])[.)·][ \t]+(?P<title>[^\r\n]+)$",
+        text,
+    ))
+    section_one = next((
+        item for item in headings
+        if item.group("number") == "1"
+        and not item.group("title").strip().startswith("[")
+    ), None)
+    section_two = next((
+        item for item in headings
+        if item.group("number") == "2" and section_one and item.start() > section_one.start()
+    ), None)
+    if not section_one or not section_two:
+        return text, ["Setup-Status-Synchronisierung: Abschnitt 1/2 nicht eindeutig auffindbar."]
+    start, end = section_one.end(), section_two.start()
+    body = text[start:end]
+    pattern = re.compile(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:\*\*|__)?Setup-Status(?:\*\*|__)?"
+        r"[ \t]*:[ \t]*(?P<value>[^\r\n]*)$"
+    )
+    matches = list(pattern.finditer(body))
+    if len(matches) <= 1:
+        return text, []
+    counts = []
+    for match in matches:
+        count = re.search(r"(?i)\b(\d+)\s+bestätigte\s+Setups\b", match.group("value"))
+        if not count:
+            return text, [
+                "Setup-Status-Synchronisierung: Mehrfaches Setup-Status-Feld enthält keine bestätigte Anzahl."
+            ]
+        counts.append(int(count.group(1)))
+    if len(set(counts)) != 1:
+        return text, [
+            "Setup-Status-Synchronisierung: Mehrfaches Setup-Status-Feld enthält widersprüchliche Anzahlen."
+        ]
+    # Keep the first authored status line; remove only identical-count duplicates.
+    for match in reversed(matches[1:]):
+        body = body[:match.start()] + body[match.end():]
+    return text[:start] + body + text[end:], []
+
+
 def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
     """Bind current VIX/DXY/US10Y prose to the exact same-run live snapshot.
 
@@ -24839,18 +24884,31 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
         r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_END[ \t]*-->[ \t]*$",
         body_without_snapshot,
     ))
+    delta_start_marker = "<!-- TRADING_RADAR_HISTORICAL_DELTA_START -->"
+    delta_end_marker = "<!-- TRADING_RADAR_HISTORICAL_DELTA_END -->"
+    snapshot_block = snapshot_match.group(0)
+    snapshot_length = len(snapshot_block)
     if len(marker_start) == 1 and len(marker_end) == 1 and marker_start[0].end() < marker_end[0].start():
         before = body_without_snapshot[:marker_start[0].start()]
         protected = body_without_snapshot[marker_start[0].start():marker_end[0].end()]
         after = body_without_snapshot[marker_end[0].end():]
+        snapshot_offset = snapshot_match.start()
     else:
+        # A previous pass may have left only one marker. Rebuild the complete
+        # pair around the verified predecessor block instead of preserving an
+        # orphan marker and silently treating current rows as historical.
+        marker_line_pattern = re.compile(
+            r"(?im)^[ \t]*<!--[ \t]*TRADING_RADAR_HISTORICAL_DELTA_(?:START|END)[ \t]*-->[ \t]*(?:\r?\n|$)"
+        )
+        cleaned = marker_line_pattern.sub("", body_without_snapshot)
+        removed_before_snapshot = len(body_without_snapshot) - len(cleaned)
         history_start = re.search(
             r"(?im)^[ \t]*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht"
             r"(?:\*\*|__)?\s*:",
-            body_without_snapshot,
+            cleaned,
         )
         if history_start:
-            tail = body_without_snapshot[history_start.end():]
+            tail = cleaned[history_start.end():]
             boundary = re.search(
                 r"(?im)^[ \t]*(?:\*\*|__)?(?:Stärkste Belege|Wichtigste Gegenbelege|"
                 r"Belegte Top(?:-Profiteur-Kandidaten)?|Belegte Verlierer(?:-Kandidaten)?|"
@@ -24867,9 +24925,25 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 "und der aktuellen Belege sind nicht eindeutig; keine Umschreibung erfolgt."
             ]
         split_at = history_start.end() + boundary.start()
-        before = body_without_snapshot[:history_start.start()]
-        protected = body_without_snapshot[history_start.start():split_at]
-        after = body_without_snapshot[split_at:]
+        before = cleaned[:history_start.start()]
+        delta_content = cleaned[history_start.start():split_at].strip("\r\n")
+        after = cleaned[split_at:]
+        protected = (
+            delta_start_marker + "\n" + delta_content + "\n" + delta_end_marker + "\n"
+        )
+        cleaned_snapshot_offset = snapshot_match.start() - removed_before_snapshot
+        snapshot_relative_after = cleaned_snapshot_offset - split_at
+        if snapshot_relative_after < 0:
+            return text, [
+                "Finale Live-Markt-Synchronisierung: Live-Snapshot liegt unerwartet innerhalb des historischen Delta-Blocks."
+            ]
+        snapshot_offset = len(before) + len(protected) + snapshot_relative_after
+        body_without_snapshot = before + protected + after
+        body = (
+            body_without_snapshot[:snapshot_offset]
+            + snapshot_block
+            + body_without_snapshot[snapshot_offset:]
+        )
     def is_explicit_predecessor_value(fragment, match):
         """Protect only values inside the explicit Vorher/Nachher clauses."""
         line_start = fragment.rfind("\n", 0, match.start()) + 1
@@ -24993,8 +25067,8 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 match.start() if fragment_name == "before"
                 else len(before) + len(protected) + match.start()
             )
-            if relative_start >= snapshot_match.start():
-                absolute_start = relative_start + (snapshot_match.end() - snapshot_match.start())
+            if relative_start >= snapshot_offset:
+                absolute_start = relative_start + snapshot_length
             else:
                 absolute_start = relative_start
             unit = match.groupdict().get("unit") or ""
@@ -25107,9 +25181,9 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 in_snapshot = True
             elif re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", line_body):
                 in_snapshot = False
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht", line_body):
+            if re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_START", line_body):
                 in_delta = True
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", line_body):
+            elif re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_END", line_body):
                 in_delta = False
             if not in_snapshot and not in_delta and not re.search(
                 r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals|zum damaligen",
@@ -25143,9 +25217,9 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 in_snapshot = True
             elif re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", line_body):
                 in_snapshot = False
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht", line_body):
+            if re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_START", line_body):
                 in_delta = True
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", line_body):
+            elif re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_END", line_body):
                 in_delta = False
             if not in_snapshot and not in_delta and not re.search(
                 r"(?i)historisch|\bVorher\b|Vorjahr|letzter Bericht|damals|zum damaligen",
@@ -25219,9 +25293,9 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
                 in_snapshot = False
                 rewritten_lines.append(original_line)
                 continue
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Wichtigste Veränderungen seit dem letzten Bericht", line_body):
+            if re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_START", line_body):
                 in_delta = True
-            if re.match(r"(?i)^\s*(?:\*\*|__)?Stärkste Belege(?:\*\*|__)?\s*:", line_body):
+            elif re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_END", line_body):
                 in_delta = False
             if (
                 not in_snapshot and not in_delta
@@ -25412,6 +25486,39 @@ def _trading_radar_five_part_live_market_summary_synchronisieren(report_text):
 
     for field_name, field_line in canonical_fields:
         updated_body = _upsert_canonical_field(updated_body, field_name, field_line)
+
+    # The canonical Indizes/Marktbreite row already carries the same-run ^RUT
+    # value. A second model-authored Russell bullet can retain a stale date and
+    # contradict that row; remove only that redundant non-snapshot, non-delta
+    # bullet. The snapshot itself and historical predecessor block are untouched.
+    if len(index_snapshot_rows.get("^RUT", [])) == 1 and re.search(
+        r"(?im)^[ \t]*(?:[-*•][ \t]*)?(?:Indizes/Marktbreite|Indizes und Marktbreite)\s*:[^\r\n]*Russell\s+2000",
+        updated_body,
+    ):
+        cleaned_lines = []
+        in_snapshot = False
+        in_delta = False
+        for original_line in updated_body.splitlines(keepends=True):
+            line_body = original_line.rstrip("\r\n")
+            line_ending = original_line[len(line_body):]
+            if re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_START", line_body):
+                in_snapshot = True
+            elif re.search(r"(?i)TRADING_RADAR_LIVE_MARKET_SNAPSHOT_END", line_body):
+                in_snapshot = False
+            if re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_START", line_body):
+                in_delta = True
+            elif re.search(r"(?i)TRADING_RADAR_HISTORICAL_DELTA_END", line_body):
+                in_delta = False
+            if (
+                not in_snapshot and not in_delta
+                and re.match(
+                    r"(?i)^[ \t]*[-*•][ \t]*(?:Index\s+Russell\s+2000|Russell\s+2000(?:\s+Index)?)\b",
+                    line_body,
+                )
+            ):
+                continue
+            cleaned_lines.append(original_line)
+        updated_body = "".join(cleaned_lines)
 
     # The legacy writer may carry a second numeric ^TNX snapshot annotation
     # on the Zinsen/Renditen line. Once the primary claim above has been rebound
@@ -31640,9 +31747,87 @@ def speichere_ergebnis(text, eingabedateien=None):
                     "Finale TIPS-Provenienz: " + finding
                     for finding in _trading_radar_validate_tips_real_yield_against_macro_source(text, makro_text)
                 )
+
+                # The public renderer can emit explicit thesis prose while
+                # omitting the machine block, and can echo already archived IDs.
+                # Reconcile the rendered section against the persisted register
+                # now, then retry the deferred register comparison on these exact
+                # public bytes. No thesis field is inferred: the JSON is copied
+                # from the validated register after active-ID/version/status checks.
+                _post_render_thesis_synthesized = False
+                try:
+                    from trading_radar_neuauswertung import ensure_structured_thesis_block
+                    text, _post_render_thesis_synthesized = ensure_structured_thesis_block(
+                        text, register_path=thesis_register_path
+                    )
+                    if _post_render_thesis_synthesized:
+                        print(
+                            "TRADING_RADAR_POST_RENDER_THESEN_JSON=RECONCILED_FROM_ACTIVE_REGISTER"
+                        )
+                        (
+                            text, register_result, _post_render_thesis_recovered,
+                            _post_render_thesis_findings,
+                        ) = _trading_radar_thesenregister_spaetvalidierung(
+                            text, thesis_register_path, thesis_register_before_digest,
+                            register_result, data_cutoff=report_cutoff,
+                        )
+                        validation_errors.extend(_post_render_thesis_findings)
+                        if _post_render_thesis_recovered:
+                            thesis_evidence = _trading_radar_thesenregister_evidence_lines(
+                                register_result
+                            )
+                            print("TRADING_RADAR_POST_RENDER_THESENREGISTER=PASS")
+                except Exception as post_render_thesis_exc:
+                    validation_errors.append(
+                        "Post-Render-Thesenregister/JSON-Reconciliation fehlgeschlagen: "
+                        f"{type(post_render_thesis_exc).__name__}: {post_render_thesis_exc}"
+                    )
+
+                # Pre-render event findings belong to the legacy intermediate
+                # representation. Re-audit only explicit event records in the
+                # final marked public event sub-block and replace stale findings.
+                try:
+                    from trading_radar_market_first import normalize_event_section
+                    text, _public_event_findings = normalize_event_section(text)
+                    _public_event_blockers, _public_event_warnings = (
+                        _trading_radar_partition_event_quality_findings(_public_event_findings)
+                    )
+                    validation_errors = [
+                        item for item in validation_errors
+                        if not str(item).startswith("Ereignisradar:")
+                    ]
+                    validation_errors.extend(
+                        "Ereignisradar: " + item for item in _public_event_blockers
+                    )
+                    text = _trading_radar_ereignis_freigabepruefung_aktualisieren(
+                        text, _public_event_blockers, _public_event_warnings
+                    )
+                    print(
+                        "TRADING_RADAR_POST_RENDER_EVENT_AUDIT="
+                        + ("PASS" if not _public_event_blockers else "BLOCKED")
+                        + f" | blockers={len(_public_event_blockers)} | warnings={len(_public_event_warnings)}"
+                    )
+                except Exception as post_render_event_exc:
+                    validation_errors.append(
+                        "Post-Render-Ereignisprüfung fehlgeschlagen: "
+                        f"{type(post_render_event_exc).__name__}: {post_render_event_exc}"
+                    )
+
+                # Gemini may repeat the first-page setup count in a second
+                # bullet. Collapse only duplicates with the same explicit count;
+                # conflicting counts remain a hard blocker.
+                text, _setup_status_findings = _trading_radar_five_part_setup_status_singleton(text)
+                validation_errors.extend(_setup_status_findings)
+
+                five_part_findings_to_append = list(_five_part_findings)
+                if _post_render_thesis_synthesized:
+                    five_part_findings_to_append = [
+                        finding for finding in five_part_findings_to_append
+                        if "TRADING_RADAR_THESEN_JSON" not in str(finding)
+                    ]
                 validation_errors.extend(
                     "Fünfteiliger Bericht/Anlage: " + finding
-                    for finding in _five_part_findings
+                    for finding in five_part_findings_to_append
                 )
                 validation_errors.extend(
                     "Finales Fünfteil-Gate: " + finding

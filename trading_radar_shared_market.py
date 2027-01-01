@@ -179,6 +179,169 @@ def _fetch_alpaca_adjusted_panel(symbols, *, client=None, request_factory=None):
     return accepted, rejected
 
 
+
+
+def _fetch_fred_sp500_close():
+    """Best-effort independent FRED close series; never required for a run."""
+    import io
+    import urllib.request
+    import pandas as pd
+
+    url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=SP500"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "NeuberMacroMarkets-TradingRadar/1.0"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = response.read().decode("utf-8-sig")
+        frame = pd.read_csv(io.StringIO(payload))
+        if frame.empty or len(frame.columns) < 2:
+            return pd.Series(dtype="float64")
+        date_column = "observation_date" if "observation_date" in frame.columns else frame.columns[0]
+        value_column = "SP500" if "SP500" in frame.columns else frame.columns[1]
+        dates = pd.to_datetime(frame[date_column], errors="coerce")
+        values = pd.to_numeric(frame[value_column].replace(".", pd.NA), errors="coerce")
+        series = pd.Series(values.to_numpy(), index=dates).dropna()
+        series = series[~series.index.isna()]
+        series.index = pd.DatetimeIndex(series.index).normalize()
+        return series[~series.index.duplicated(keep="last")].sort_index()
+    except Exception as exc:
+        print(f"INFO: FRED-SP500-Kontrolle nicht verfügbar ({type(exc).__name__}: {exc}); Yahoo-Datenprüfung läuft ohne FRED.")
+        return pd.Series(dtype="float64")
+
+
+def _valid_sp500_daily_row(row) -> bool:
+    """Check one Yahoo daily bar for finite, positive and internally coherent OHLC."""
+    import math
+    import pandas as pd
+
+    try:
+        close = float(row.get("Close"))
+        if not math.isfinite(close) or close <= 0:
+            return False
+        values = {}
+        for field in ("Open", "High", "Low"):
+            value = row.get(field)
+            if value is not None and pd.notna(value):
+                values[field] = float(value)
+                if not math.isfinite(values[field]) or values[field] <= 0:
+                    return False
+        if {"Open", "High", "Low"}.issubset(values):
+            if values["High"] < max(values["Open"], values["Low"], close):
+                return False
+            if values["Low"] > min(values["Open"], values["High"], close):
+                return False
+        return True
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _resolve_sp500_daily_history(primary, fallback, *, fred_close=None):
+    """Select one valid S&P 500 bar per session, preferring ^GSPC over ^SPX.
+
+    If both Yahoo tickers disagree, FRED may resolve the date when its close
+    matches exactly one candidate within two cents. Without that independent
+    confirmation the disputed session is excluded, never guessed.
+    """
+    import pandas as pd
+
+    fred_close = fred_close if isinstance(fred_close, pd.Series) else pd.Series(dtype="float64")
+
+    def normalize(frame, symbol):
+        if not isinstance(frame, pd.DataFrame):
+            return pd.DataFrame()
+        if frame.empty:
+            return frame.copy()
+        if "Close" not in frame.columns:
+            return pd.DataFrame()
+        clean = _normalize_daily_session_index(frame, symbol=symbol)
+        for field in ("Open", "High", "Low", "Close", "Adj Close", "Volume"):
+            if field in clean.columns:
+                clean[field] = pd.to_numeric(clean[field], errors="coerce")
+        return clean
+
+    primary = normalize(primary, "^GSPC")
+    fallback = normalize(fallback, "^SPX")
+    if not fred_close.empty:
+        fred_close = pd.to_numeric(fred_close, errors="coerce")
+        fred_close.index = pd.DatetimeIndex(pd.to_datetime(fred_close.index)).normalize()
+
+    dates = sorted(set(primary.index) | set(fallback.index))
+    selected_rows = []
+    selected_dates = []
+    source_by_date = {}
+    unresolved = []
+    fred_checks = {}
+    tolerance = 0.02
+    for day in dates:
+        p_row = primary.loc[day] if day in primary.index else None
+        f_row = fallback.loc[day] if day in fallback.index else None
+        p_valid = p_row is not None and _valid_sp500_daily_row(p_row)
+        f_valid = f_row is not None and _valid_sp500_daily_row(f_row)
+        chosen = None
+        source = None
+        if p_valid and f_valid:
+            p_close = float(p_row["Close"])
+            f_close = float(f_row["Close"])
+            if abs(p_close - f_close) <= tolerance:
+                chosen, source = p_row, "^GSPC"
+            else:
+                fred_value = fred_close.get(day)
+                if pd.notna(fred_value):
+                    p_match = abs(p_close - float(fred_value)) <= tolerance
+                    f_match = abs(f_close - float(fred_value)) <= tolerance
+                    if p_match != f_match:
+                        chosen, source = (p_row, "^GSPC") if p_match else (f_row, "^SPX")
+                        fred_checks[day.date().isoformat()] = "RESOLVED"
+                    else:
+                        unresolved.append(day.date().isoformat())
+                else:
+                    unresolved.append(day.date().isoformat())
+        elif p_valid:
+            chosen, source = p_row, "^GSPC"
+        elif f_valid:
+            chosen, source = f_row, "^SPX"
+        if chosen is not None:
+            selected_rows.append(chosen.copy())
+            selected_dates.append(day)
+            source_by_date[day.date().isoformat()] = source
+            if day in fred_close.index:
+                fred_checks.setdefault(day.date().isoformat(), (
+                    "MATCH" if abs(float(chosen["Close"]) - float(fred_close.loc[day])) <= tolerance else "MISMATCH"
+                ))
+
+    if selected_rows:
+        result = pd.DataFrame(selected_rows, index=pd.DatetimeIndex(selected_dates)).sort_index()
+    else:
+        result = pd.DataFrame(columns=list(primary.columns) or list(fallback.columns))
+    inherited_conflicts = []
+    inherited_reasons = []
+    for source_frame in (primary, fallback):
+        inherited_conflicts.extend(list(getattr(source_frame, "attrs", {}).get("market_data_conflicts", []) or []))
+        quality = getattr(source_frame, "attrs", {}).get("ohlcv_quality", {}) or {}
+        inherited_reasons.extend(list(quality.get("reason_codes", []) or []))
+    if inherited_conflicts or unresolved:
+        result.attrs["market_data_conflicts"] = inherited_conflicts or [
+            {"date": day, "reason_code": "YF_SOURCE_CLOSE_CONFLICT", "status": "UNRESOLVED"}
+            for day in unresolved
+        ]
+        result.attrs["ohlcv_quality"] = {
+            "quality_status": "INCOMPLETE",
+            "reason_codes": inherited_reasons or ["YF_SOURCE_CLOSE_CONFLICT"],
+        }
+    result.attrs.update({
+        "sp500_selection_policy": "^GSPC_PRIMARY_^SPX_FALLBACK_DAILY",
+        "sp500_source_by_date": source_by_date,
+        "sp500_fallback_dates": [day for day, source in source_by_date.items() if source == "^SPX"],
+        "sp500_unresolved_conflict_dates": unresolved,
+        "sp500_fred_control": "AVAILABLE" if not fred_close.empty else "UNAVAILABLE_OPTIONAL",
+        "sp500_fred_checks": fred_checks,
+        "sp500_fred_mismatch_dates": [day for day, status in fred_checks.items() if status == "MISMATCH"],
+        "source_provider": "Yahoo Finance (^GSPC/^SPX) with optional FRED control",
+        "source_ticker": "^GSPC/^SPX",
+    })
+    return result
+
 def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_factory=None) -> Callable:
     """Combine Yahoo index/risk observations with one Alpaca ALL-adjusted ETF panel.
 
@@ -228,16 +391,25 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
             print(f"WARNUNG-DATA-REGISTRY: Shared-Snapshot-Lookup fehlgeschlagen: {type(exc).__name__}: {exc}")
         panel_symbols = [symbol for symbol in ALPACA_ADJUSTED_PANEL_SYMBOLS if symbol in requested]
         yahoo_symbols = [symbol for symbol in requested if symbol not in panel_symbols]
-        histories = market_cache.get_yf_market_histories(yahoo_symbols) if yahoo_symbols else {}
+        yahoo_fetch_symbols = list(yahoo_symbols)
+        if "^GSPC" in yahoo_symbols and "^SPX" not in yahoo_fetch_symbols:
+            yahoo_fetch_symbols.append("^SPX")
+        histories = market_cache.get_yf_market_histories(yahoo_fetch_symbols) if yahoo_fetch_symbols else {}
+        sp500_selection = None
+        if "^GSPC" in yahoo_symbols:
+            fred_close = _fetch_fred_sp500_close()
+            sp500_selection = _resolve_sp500_daily_history(
+                histories.get("^GSPC"), histories.get("^SPX"), fred_close=fred_close
+            )
         accepted = {}
         rejected = []
         for symbol in yahoo_symbols:
-            frame = histories.get(symbol)
+            frame = sp500_selection if symbol == "^GSPC" and sp500_selection is not None else histories.get(symbol)
             if frame is None or not isinstance(frame, pd.DataFrame):
                 rejected.append((symbol, "NO_DATA"))
                 continue
             conflicts = list(frame.attrs.get("market_data_conflicts", []) or [])
-            if conflicts:
+            if conflicts and symbol != "^GSPC":
                 quality = frame.attrs.get("ohlcv_quality", {}) or {}
                 reason_codes = quality.get("reason_codes", []) if isinstance(quality, dict) else []
                 reason = (
@@ -248,7 +420,14 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
                 rejected.append((symbol, reason))
                 continue
             if frame.empty:
-                rejected.append((symbol, "NO_DATA"))
+                quality = frame.attrs.get("ohlcv_quality", {}) or {}
+                reason_codes = quality.get("reason_codes", []) if isinstance(quality, dict) else []
+                reason = (
+                    "YF_SOURCE_CLOSE_CONFLICT"
+                    if "YF_SOURCE_CLOSE_CONFLICT" in reason_codes or conflicts
+                    else "NO_DATA"
+                )
+                rejected.append((symbol, reason))
                 continue
             if "Close" not in frame.columns:
                 rejected.append((symbol, "CLOSE_MISSING"))
@@ -320,6 +499,13 @@ def build_shared_market_snapshot_fetcher(*, alpaca_client=None, alpaca_request_f
                 "feed": attrs.get("feed", "IEX" if provider == "Alpaca" else None),
                 "request_start_utc": attrs.get("request_start_utc"),
                 "request_end_utc": attrs.get("request_end_utc"),
+                "sp500_selection_policy": attrs.get("sp500_selection_policy"),
+                "sp500_source_by_date": attrs.get("sp500_source_by_date"),
+                "sp500_fallback_dates": attrs.get("sp500_fallback_dates"),
+                "sp500_unresolved_conflict_dates": attrs.get("sp500_unresolved_conflict_dates"),
+                "sp500_fred_control": attrs.get("sp500_fred_control"),
+                "sp500_fred_checks": attrs.get("sp500_fred_checks"),
+                "sp500_fred_mismatch_dates": attrs.get("sp500_fred_mismatch_dates"),
             }
             if retrieved_at:
                 feed_retrieved_at_utc.setdefault(provider, []).append(retrieved_at)

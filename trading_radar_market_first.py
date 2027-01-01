@@ -4039,26 +4039,103 @@ def normalize_event_section(report_text: str, *, forexfactory_requester=None, fo
         if marker_end < marker_start:
             return report_text, ["Markierter Ereignis-Subblock ist falsch angeordnet"]
         event_body = report_text[marker_start:marker_end]
-        # Reuse the established event normalizer on an isolated legacy-shaped
-        # event section. No text from the surrounding market-regime section is
-        # passed to the normalizer.
-        isolated = "3. Ereignisradar\n" + event_body + "\n4. Assetklassenvergleich\n"
-        normalized, findings = normalize_event_section(
-            isolated,
-            forexfactory_requester=forexfactory_requester,
-            fomc_requester=fomc_requester,
-            fed_speaker_requester=fed_speaker_requester,
-            ecb_requester=ecb_requester,
-            bls_jolts_requester=bls_jolts_requester,
-            today=today,
+        # The public five-part report can contain explanatory narrative bullets
+        # (e.g. "Markterwartung", "Wirtschaftsdaten-Veröffentlichungen") between
+        # structured event records. Only explicit event headers and their
+        # immediately attached field lines are event records. Orphaned
+        # NICHT-VERFÜGBAR placeholders beneath narrative bullets must not be
+        # promoted into fictitious undated events.
+        event_lines = event_body.splitlines(keepends=True)
+        event_start_pattern = re.compile(
+            r"(?i)^\s*(?:(?:[-*•]\s+)|(?:\d+[.)]\s*))?"
+            r"(?:Ereignis\s*\d*|Termin|Event|Ereignis[- ]Uhrzeit)\s*[:=]"
         )
-        match = re.search(
-            r"(?is)^3[ \t]*[.·][ \t]*Ereignisradar[ \t]*\r?\n(.*?)\r?\n4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*\r?\n\Z",
-            normalized,
+        event_field_pattern = re.compile(
+            r"(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?"
+            r"(?:Event-ID|Event-Name|Datum|Date|Uhrzeit/Zeitzone|Uhrzeit|Zeit|Zeitzone|"
+            r"Kennzahl|Indikator|Berichtszeitraum|Zeitraum|Vorwert|Letzter Wert|"
+            r"Konsens|Istwert|Quelle|Source|Quellenprüfung|Status)"
+            r"(?:\*\*)?\s*[:=]"
         )
-        if not match:
-            return report_text, findings + ["Isolierter Ereignis-Subblock konnte nicht zurückgeführt werden"]
-        return report_text[:marker_start] + match.group(1) + report_text[marker_end:], findings
+        records = []
+        current_start = None
+        current_lines = []
+        for index, raw_line in enumerate(event_lines):
+            line = raw_line.rstrip("\r\n")
+            if event_start_pattern.match(line):
+                if current_start is not None:
+                    records.append((current_start, index, current_lines))
+                current_start = index
+                current_lines = [raw_line]
+            elif current_start is not None and event_field_pattern.match(line):
+                current_lines.append(raw_line)
+            elif current_start is not None:
+                records.append((current_start, index, current_lines))
+                current_start = None
+                current_lines = []
+        if current_start is not None:
+            records.append((current_start, len(event_lines), current_lines))
+
+        explicit_no_events = bool(re.search(
+            r"(?im)^\s*(?:[-*•]\s*)?keine\s+(?:relevanten\s+)?"
+            r"(?:anstehenden\s+)?ereignisse\b",
+            event_body,
+        ))
+        if not records and not explicit_no_events:
+            return report_text, [
+                "Markierter Ereignis-Subblock enthält keinen strukturierten Ereignisdatensatz oder ausdrückliche Leer-Markierung"
+            ]
+        if explicit_no_events and not records:
+            # Preserve the established canonical empty-event rendering.
+            isolated = "3. Ereignisradar\n" + event_body + "\n4. Assetklassenvergleich\n"
+            normalized, findings = normalize_event_section(
+                isolated,
+                forexfactory_requester=forexfactory_requester,
+                fomc_requester=fomc_requester,
+                fed_speaker_requester=fed_speaker_requester,
+                ecb_requester=ecb_requester,
+                bls_jolts_requester=bls_jolts_requester,
+                today=today,
+            )
+            match = re.search(
+                r"(?is)^3[ \t]*[.·][ \t]*Ereignisradar[ \t]*\r?\n(.*?)\r?\n4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*\r?\n\Z",
+                normalized,
+            )
+            if not match:
+                return report_text, findings + ["Leerer Ereignis-Subblock konnte nicht zurückgeführt werden"]
+            return report_text[:marker_start] + match.group(1) + report_text[marker_end:], findings
+
+        findings = []
+        replacements = []
+        for start_index, end_index, record_lines in records:
+            isolated = (
+                "3. Ereignisradar\n"
+                + "".join(record_lines).strip("\r\n")
+                + "\n4. Assetklassenvergleich\n"
+            )
+            normalized, record_findings = normalize_event_section(
+                isolated,
+                forexfactory_requester=forexfactory_requester,
+                fomc_requester=fomc_requester,
+                fed_speaker_requester=fed_speaker_requester,
+                ecb_requester=ecb_requester,
+                bls_jolts_requester=bls_jolts_requester,
+                today=today,
+            )
+            findings.extend(record_findings)
+            match = re.search(
+                r"(?is)^3[ \t]*[.·][ \t]*Ereignisradar[ \t]*\r?\n(.*?)\r?\n4[ \t]*[.·][ \t]*Assetklassenvergleich[ \t]*\r?\n\Z",
+                normalized,
+            )
+            if not match:
+                findings.append("Isolierter strukturierter Ereignisdatensatz konnte nicht zurückgeführt werden")
+                continue
+            # This public-marker path is audit-only. The source-bound event
+            # record was already rendered by the production producer; a local
+            # or transient calendar-fetch failure must not overwrite its
+            # official preliminary source/date with a weaker fallback. Findings
+            # are returned, but the public event bytes remain unchanged.
+        return report_text, list(dict.fromkeys(findings))
 
     headings = list(re.finditer(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?3[ \t]*[.·][ \t]*Ereignisradar[ \t]*$", report_text))
     if len(headings) != 1:
