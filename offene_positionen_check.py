@@ -2033,7 +2033,8 @@ def load_initial_history(initial_csv: str = "Geschlossene Positionen_Initialbest
 
 
 def run_local(input_file: str = INPUT_FILE, output_csv: str = OUTPUT_CSV,
-              history_csv: str = "Geschlossene Positionen.csv"):
+              history_csv: str = "Geschlossene Positionen.csv",
+              include_history: bool = True):
     # input_file ist im GitHub-Workflow die vom unmittelbar vorherigen
     # positionen_tracker.py erzeugte/aktualisierte Laufzeitdatei – keine
     # historische CSV aus dem Repository.
@@ -2041,11 +2042,20 @@ def run_local(input_file: str = INPUT_FILE, output_csv: str = OUTPUT_CSV,
     if "Einstiegsdatum" not in df.columns:
         raise ValueError("Offene_Positionen.csv enthält keine Spalte 'Einstiegsdatum'.")
     open_df = select_open_positions(df)
-    current_closed_df = extract_closed_history(df)
-    initial_closed_df = load_initial_history()
-    closed_df = pd.concat([initial_closed_df, current_closed_df], ignore_index=True)
+    if include_history:
+        current_closed_df = extract_closed_history(df)
+        initial_closed_df = load_initial_history()
+        closed_df = pd.concat([initial_closed_df, current_closed_df], ignore_index=True)
+    else:
+        # The post-OHLCV technical refresh is a read-only projection of OPEN
+        # positions. It must not load or validate the unrelated closed-history
+        # recovery corpus, which may contain legacy rows without entry dates.
+        current_closed_df = pd.DataFrame(columns=HISTORY_HEADERS)
+        initial_closed_df = pd.DataFrame(columns=HISTORY_HEADERS)
+        closed_df = pd.DataFrame(columns=HISTORY_HEADERS)
+        print("HISTORIE: fuer technischen OHLCV-Refresh bewusst nicht geladen.")
 
-    if not closed_df.empty:
+    if include_history and not closed_df.empty:
         keep, seen = [], set()
         for _, row in closed_df.iterrows():
             key = _history_key(row)
@@ -5924,7 +5934,7 @@ def technical_refresh_only():
     """
     if not os.path.isfile(INPUT_FILE):
         raise SystemExit(f"Positionsdatei fehlt: {INPUT_FILE}")
-    run_local(INPUT_FILE, OUTPUT_CSV, history_csv=os.devnull)
+    run_local(INPUT_FILE, OUTPUT_CSV, history_csv=os.devnull, include_history=False)
     if not os.path.isfile(OUTPUT_CSV) or os.path.getsize(OUTPUT_CSV) <= 0:
         raise SystemExit("Technischer Positionscheck wurde nicht geschrieben.")
     print("OHLCV_FINAL_POSITION_ANALYSIS=SUCCESS")
