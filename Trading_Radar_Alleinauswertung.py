@@ -9373,6 +9373,51 @@ def _gemini_radar_response_diagnose(response, label):
     )
 
 
+def _gemini_radar_thesis_json_integrity(report_text):
+    """Strictly verify the single machine-readable thesis block in a report."""
+    value = str(report_text or "")
+    marked = list(re.finditer(
+        r"(?im)^```[ \t]*(?:TRADING_RADAR_THESEN_JSON|json)[ \t]*\r?\n(.*?)^```[ \t]*$",
+        value, re.DOTALL,
+    ))
+    if len(marked) != 1:
+        return [f"erwartet genau einen unterstützten JSON-Block, gefunden: {len(marked)}"]
+    try:
+        raw_json = re.sub(
+            r"(?i)^TRADING_RADAR_THESEN_JSON\s*\r?\n", "",
+            marked[0].group(1).strip(), count=1,
+        )
+        payload = json.loads(raw_json)
+    except (TypeError, ValueError) as exc:
+        return [f"JSON nicht parsebar: {type(exc).__name__}: {exc}"]
+    if not isinstance(payload, dict) or not isinstance(payload.get("theses"), list):
+        return ["JSON-Wurzel muss Objekt mit theses-Liste sein"]
+    try:
+        from trading_radar_neuauswertung import (
+            extract_thesis_json, validate_thesis_register, validate_thesis_ids_match_report,
+        )
+        parsed = extract_thesis_json(value)
+        if parsed != payload:
+            return ["Produktionsparser extrahiert einen abweichenden Thesenblock"]
+        findings = validate_thesis_register(parsed)
+        findings.extend(validate_thesis_ids_match_report(value, parsed))
+        return [str(item) for item in findings]
+    except Exception as exc:
+        return [f"Produktionsvalidierung fehlgeschlagen: {type(exc).__name__}: {exc}"]
+
+
+def _gemini_radar_normalize_semantic_section_headings(report_text):
+    """Normalize known semantic aliases before downstream validators inspect raw text."""
+    value = str(report_text or "")
+    aliases = ("Thesen-Kontinuität", "Thesenkontinuitaet", "Thesen Kontinuität")
+    alias_pattern = "|".join(re.escape(item) for item in aliases)
+    return re.sub(
+        r"(?im)^([ \t]*(?:#{1,6}[ \t]*)?)2[ \t]*[.·][ \t]*(?:"
+        + alias_pattern + r")[ \t]*$",
+        r"\g<1>2. Thesen-Update", value, count=1,
+    )
+
+
 def _gemini_radar_abschnitte(text, required):
     """Extrahiert kanonische Pflichtabschnitte und trennt auch falsche Kapitelüberschriften.
 
@@ -9387,6 +9432,11 @@ def _gemini_radar_abschnitte(text, required):
     text = str(text or "")
     canonical = {}
     starts = []
+    # Explicit semantic aliases seen in production. These are valid section-2
+    # headings, not evidence that the required thesis section is absent.
+    semantic_aliases = {
+        "2": ("Thesen-Kontinuität", "Thesenkontinuitaet", "Thesen Kontinuität"),
+    }
     for heading in required:
         heading_match = re.match(r"^\s*(?P<number>[1-8])\s*[.·]\s*(?P<title>.+?)\s*$", heading)
         if not heading_match:
@@ -9394,12 +9444,12 @@ def _gemini_radar_abschnitte(text, required):
         number = heading_match.group("number")
         title = heading_match.group("title")
         canonical.setdefault(number, []).append((title, heading))
+        accepted_titles = (title,) + tuple(semantic_aliases.get(number, ()))
+        title_pattern = "|".join(re.escape(item) for item in accepted_titles)
         pattern = re.compile(
             r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*)?"
             + re.escape(number)
-            + r"[ \t]*[.·][ \t]*"
-            + re.escape(title)
-            + r"(?:\*\*)?[ \t]*$"
+            + r"[ \t]*[.·][ \t]*(?:" + title_pattern + r")(?:\*\*)?[ \t]*$"
         )
         for match in pattern.finditer(text):
             starts.append((match.start(), match.end(), heading))
@@ -9422,10 +9472,9 @@ def _gemini_radar_abschnitte(text, required):
             len(title) > 80 or title.endswith((".", "!", "?", ";", ":"))
         ):
             continue
-        is_canonical = any(
-            title.casefold() == expected.casefold()
-            for expected, _heading in canonical.get(number, [])
-        )
+        accepted = [expected for expected, _heading in canonical.get(number, [])]
+        accepted.extend(semantic_aliases.get(number, ()))
+        is_canonical = any(title.casefold() == expected.casefold() for expected in accepted)
         if not is_canonical:
             starts.append((match.start(), match.end(), None))
 
@@ -9442,7 +9491,13 @@ def _gemini_radar_abschnitte(text, required):
         # For completeness detection the first canonical occurrence is enough;
         # duplicate canonical headings remain visible in the merged report and
         # are caught by the downstream report gate.
-        sections.setdefault(heading, text[start:stop].strip())
+        section_text = text[start:stop].strip()
+        if heading == "2. Thesen-Update":
+            section_text = re.sub(
+                r"(?im)^([ \t]*(?:#{1,6}[ \t]*)?)2[ \t]*[.·][ \t]*(?:Thesen-Kontinuität|Thesenkontinuitaet|Thesen Kontinuität)[ \t]*$",
+                r"\g<1>2. Thesen-Update", section_text, count=1,
+            )
+        sections.setdefault(heading, section_text)
     return sections
 
 def _gemini_radar_abschnitte_zusammenfuehren(original, ergaenzung, required, fehlend):
@@ -10410,6 +10465,7 @@ __QUELLEN__
         capture_gemini_response("primary", response, "Trading-Radar-Eigenlauf", model=modell)
         _gemini_radar_response_diagnose(response, "Trading-Radar-Eigenlauf")
         radar_text = str(getattr(response, "text", response) or "").strip()
+        radar_text = _gemini_radar_normalize_semantic_section_headings(radar_text)
         required = (
             "1. Trading-Radar",
             "2. Thesen-Update",
@@ -10461,6 +10517,7 @@ __QUELLEN__
                             + missing_heading
                         ),
                     )
+                    _radar_text_before_retry = radar_text
                     radar_text, _remaining_sections = (
                         _gemini_radar_abschnitte_zusammenfuehren(
                             radar_text, retry_text, required, missing
@@ -10471,6 +10528,23 @@ __QUELLEN__
                         heading for heading in required
                         if heading not in parsed_sections
                     ]
+                    # A section retry may never silently damage a previously
+                    # valid structured thesis payload. If one existed before
+                    # the retry, validate the merged report immediately.
+                    _merged_json_findings = _gemini_radar_thesis_json_integrity(radar_text or "")
+                    _prior_json_findings = _gemini_radar_thesis_json_integrity(
+                        locals().get("_radar_text_before_retry", "")
+                    )
+                    if _merged_json_findings:
+                        if not _prior_json_findings:
+                            radar_text = locals().get("_radar_text_before_retry", radar_text)
+                            parsed_sections = _gemini_radar_abschnitte(radar_text or "", required)
+                            missing = [heading for heading in required if heading not in parsed_sections]
+                            print("TRADING_RADAR_RETRY_JSON_INTEGRITY=FAIL | vorher gültiger JSON-Block wurde beschädigt; Original wiederhergestellt")
+                        else:
+                            print("TRADING_RADAR_RETRY_JSON_INTEGRITY=PENDING | JSON-Block wird separat nachgefordert")
+                    else:
+                        print("TRADING_RADAR_RETRY_JSON_INTEGRITY=PASS")
                     if missing_heading in missing:
                         print(
                             "TRADING_RADAR_TARGETED_RETRY_SECTION_MISSING | "
@@ -10519,6 +10593,7 @@ __QUELLEN__
                             + ":macrophase-retry"
                         ),
                     )
+                    _radar_text_before_macro_retry = radar_text
                     macro_source_context = _gemini_radar_targeted_retry_source_context(
                         eingabedateien, "MAKROPHASE"
                     )
@@ -10530,6 +10605,20 @@ __QUELLEN__
                         )
                     )
                     macro_errors = remaining_macro_errors
+                    _macro_json_findings = _gemini_radar_thesis_json_integrity(radar_text or "")
+                    _prior_macro_json_findings = _gemini_radar_thesis_json_integrity(
+                        _radar_text_before_macro_retry or ""
+                    )
+                    if _prior_macro_json_findings == [] and _macro_json_findings:
+                        radar_text = _radar_text_before_macro_retry
+                        macro_errors = list(macro_errors) + [
+                            "MAKROPHASE-Retry beschädigte den zuvor gültigen Thesen-JSON-Block; Original wiederhergestellt."
+                        ]
+                        print("TRADING_RADAR_RETRY_JSON_INTEGRITY=FAIL | Makro-Retry; Original wiederhergestellt")
+                    elif not _macro_json_findings:
+                        print("TRADING_RADAR_RETRY_JSON_INTEGRITY=PASS | Makro-Retry")
+                    else:
+                        print("TRADING_RADAR_RETRY_JSON_INTEGRITY=PENDING | Makro-Retry; JSON wird separat nachgefordert")
                     if macro_errors:
                         print(
                             "TRADING_RADAR_RETRY_MACROPHASE_INVALID | "
@@ -10667,15 +10756,14 @@ __QUELLEN__
 
 
         def _has_substantive_thesis_context(candidate_text):
-            for section_number, next_number in ((1, 2), (4, 5)):
-                section_match = re.search(
-                    rf"(?ims)^[ \t]*(?:#{{1,6}}\s*)?{section_number}\s*[.·][^\r\n]*\r?\n"
-                    rf"(.*?)(?=^[ \t]*(?:#{{1,6}}\s*)?{next_number}\s*[.·]|\Z)",
-                    candidate_text or "",
-                )
-                if not section_match or len(section_match.group(1).strip()) < 250:
-                    return False
-            return True
+            # Reuse the semantic chapter parser: numbered bullets inside a
+            # section must not masquerade as top-level chapter boundaries.
+            parsed = _gemini_radar_abschnitte(candidate_text, required)
+            return all(
+                len(str(parsed.get(heading, "")).splitlines()[1:]) > 0
+                and len(str(parsed.get(heading, "")).strip()) >= 250
+                for heading in ("1. Trading-Radar", "4. Assetklassenvergleich")
+            )
 
         if radar_text and _has_substantive_thesis_context(radar_text) and not _valid_thesis_block(radar_text):
             try:
@@ -10803,7 +10891,15 @@ __QUELLEN__
                             + "\n\n" + thesis_retry_text + "\n\n"
                             + radar_text[section3.start():]
                         )
-                        print("TRADING_RADAR_THESEN_JSON_RETRY=PASS")
+                        final_thesis_integrity_findings = _gemini_radar_thesis_json_integrity(
+                            radar_text
+                        )
+                        if final_thesis_integrity_findings:
+                            raise RuntimeError(
+                                "Thesen-JSON nach Einfügung nicht integritätsgültig: "
+                                + " | ".join(final_thesis_integrity_findings)
+                            )
+                        print("TRADING_RADAR_THESEN_JSON_RETRY=PASS | Integrität nach Retry bestätigt")
                     else:
                         print("TRADING_RADAR_THESEN_JSON_RETRY=FAIL | Abschnitt 3 fehlt")
                 else:
@@ -22767,9 +22863,22 @@ def _trading_radar_post_render_metal_snapshot_repair(report_text, register_path,
     if synchronized != original:
         from trading_radar_thesen import update_register, synchronize_report_versions
 
-        register_result = update_register(
-            synchronized, register_path, data_cutoff=data_cutoff
-        )
+        try:
+            register_result = update_register(
+                synchronized, register_path, data_cutoff=data_cutoff
+            )
+        except Exception as register_exc:
+            register_result = {
+                "updated": False,
+                "comparison_status": "ERROR",
+                "reason": f"{type(register_exc).__name__}: {register_exc}",
+                "report_corrected": True,
+            }
+            print(
+                "TRADING_RADAR_METAL_REGISTER_UPDATE=FAIL | "
+                f"{register_result['reason']}; Berichtskorrektur bleibt erhalten"
+            )
+            return synchronized, register_result
         if (
             not isinstance(register_result, dict)
             or not register_result.get("updated")
@@ -22785,10 +22894,22 @@ def _trading_radar_post_render_metal_snapshot_repair(report_text, register_path,
                 if isinstance(register_result, dict)
                 else "UNBEKANNT"
             )
-            raise RuntimeError(
-                "TRADING_RADAR_METAL_REGISTER_UPDATE_FAILED: "
-                f"status={status}; grund={reason or 'Update nicht bestätigt'}"
+            # Report correction is authoritative and independent from register
+            # persistence. Keep the corrected public text; the caller records
+            # the register failure as a finality blocker.
+            register_result = {
+                **(register_result if isinstance(register_result, dict) else {}),
+                "updated": False,
+                "comparison_status": status or "UNBEKANNT",
+                "reason": reason or "Update nicht bestätigt",
+                "report_corrected": True,
+            }
+            print(
+                "TRADING_RADAR_METAL_REGISTER_UPDATE=FAIL | "
+                f"status={status}; grund={reason or 'Update nicht bestätigt'}; "
+                "Berichtskorrektur bleibt erhalten"
             )
+            return synchronized, register_result
         synchronized = synchronize_report_versions(synchronized, register_result)
         synchronized = _trading_radar_thesenregister_nachweis_text(
             synchronized, _trading_radar_thesenregister_evidence_lines(register_result)
@@ -32158,7 +32279,16 @@ def speichere_ergebnis(text, eingabedateien=None):
                     thesis_evidence = _trading_radar_thesenregister_evidence_lines(
                         metal_register_result
                     )
-                print("TRADING_RADAR_FINAL_METAL_SNAPSHOT_SYNC=PASS | five-part production path")
+                    if not metal_register_result.get("updated"):
+                        validation_errors.append(
+                            "Metallkurse im Bericht korrigiert, aber Thesenregister-Update fehlgeschlagen: "
+                            + str(metal_register_result.get("reason") or "nicht bestätigt")
+                        )
+                print(
+                    "TRADING_RADAR_FINAL_METAL_SNAPSHOT_SYNC="
+                    + ("PASS" if not metal_register_result or metal_register_result.get("updated") else "PARTIAL")
+                    + " | five-part production path; report consistency independently verified"
+                )
             except Exception as metal_exc:
                 validation_errors.append(
                     "Finale Edelmetall-Snapshot-Synchronisierung/Thesenregister fehlgeschlagen: "
@@ -32176,6 +32306,45 @@ def speichere_ergebnis(text, eingabedateien=None):
             )
         with open(radar_output, "w", encoding="utf-8") as report_handle:
             report_handle.write(text.rstrip() + "\n")
+        # Final gates inspect the bytes actually persisted, not an earlier
+        # in-memory rendering. This catches write/encoding drift and late stale
+        # metal claims before the finality marker is trusted.
+        with open(radar_output, "rb") as persisted_handle:
+            persisted_bytes = persisted_handle.read()
+        persisted_text = persisted_bytes.decode("utf-8")
+        persisted_metal_findings = _trading_radar_validate_precious_metal_futures_consistency(
+            persisted_text
+        )
+        if persisted_metal_findings:
+            validation_errors.extend(
+                "Persistierter Bericht: " + item for item in persisted_metal_findings
+            )
+        if len(_trading_radar_public_section_matches(persisted_text)) == 5:
+            try:
+                from trading_radar_neuauswertung import validate_radar_report_strict
+                persisted_thesis_findings = validate_radar_report_strict(persisted_text)
+                validation_errors.extend(
+                    "Persistierter Bericht/Thesenintegrität: " + item
+                    for item in persisted_thesis_findings
+                )
+            except Exception as persisted_validation_exc:
+                validation_errors.append(
+                    "Persistierter Bericht konnte nicht abschließend validiert werden: "
+                    f"{type(persisted_validation_exc).__name__}: {persisted_validation_exc}"
+                )
+        if persisted_text != text.rstrip() + "\n":
+            validation_errors.append(
+                "Persistierter Bericht weicht byte-/textseitig vom geprüften Render-Ergebnis ab."
+            )
+        if validation_errors:
+            persisted_text = re.sub(
+                r"(?m)^TRADING_RADAR_FACHLICH_FINAL=FINAL\s*$",
+                "TRADING_RADAR_FACHLICH_FINAL=NICHT_FINAL",
+                persisted_text,
+            )
+            with open(radar_output, "w", encoding="utf-8") as report_handle:
+                report_handle.write(persisted_text.rstrip() + "\n")
+            text = persisted_text.rstrip() + "\n"
         status_matches = re.findall(
             r"(?m)^TRADING_RADAR_FACHLICH_FINAL=(FINAL|NICHT_FINAL)\s*$", text
         )

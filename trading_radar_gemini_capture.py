@@ -63,6 +63,34 @@ class GeminiResponseCapture:
         temp_path.write_bytes(payload)
         os.replace(temp_path, self.manifest_path)
 
+    def verify_manifest(self, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Verify path uniqueness, existence, byte counts and SHA-256 for all entries."""
+        manifest = manifest if manifest is not None else self._load_manifest()
+        entries = manifest.get("responses", []) if isinstance(manifest, dict) else []
+        seen: set[str] = set()
+        findings: list[str] = []
+        for index, entry in enumerate(entries, start=1):
+            if not isinstance(entry, dict):
+                findings.append(f"entry {index}: manifest entry is not an object")
+                continue
+            relative = str(entry.get("file") or "")
+            if not relative or relative in seen:
+                findings.append(f"entry {index}: missing or duplicate path {relative!r}")
+                continue
+            seen.add(relative)
+            path = (self.root / relative).resolve()
+            try:
+                path.relative_to(self.root.resolve())
+                raw = path.read_bytes()
+            except (OSError, ValueError) as exc:
+                findings.append(f"entry {index}: unreadable file: {type(exc).__name__}: {exc}")
+                continue
+            if len(raw) != entry.get("byte_count"):
+                findings.append(f"entry {index}: byte_count mismatch")
+            if hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
+                findings.append(f"entry {index}: sha256 mismatch")
+        return {"status": "PASS" if not findings else "FAIL", "entries": len(entries), "findings": findings}
+
     def capture(self, stage: str, text: Any, label: str, model: str | None = None) -> Path | None:
         """Capture text exactly as received; errors are warnings, never run blockers."""
         try:
@@ -71,21 +99,29 @@ class GeminiResponseCapture:
             manifest = self._load_manifest()
             responses = manifest["responses"]
 
-            if stage == "primary":
-                relative_path = Path("GEMINI_RAW_RESPONSE.md")
-            elif stage == "retry":
-                retry_number = 1 + sum(1 for item in responses if item.get("stage") == "retry")
-                relative_path = Path("GEMINI_RETRIES") / (
-                    f"{retry_number:03d}_{self._slug(label)}.md"
-                )
-            elif stage == "assembled":
-                relative_path = Path("GEMINI_ASSEMBLED_REPORT.md")
-            else:
+            if stage not in {"primary", "retry", "assembled"}:
                 raise ValueError(f"Unsupported Gemini capture stage: {stage}")
 
-            target = self.root / relative_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw_bytes)
+            # Every response is immutable. A manifest entry must never point to
+            # bytes that a later capture can replace. The exclusive create also
+            # protects against stale manifests and concurrent capture attempts.
+            sequence = 1 + len(responses)
+            stage_dir = Path("GEMINI_RETRIES") if stage == "retry" else Path(".")
+            prefix = {"primary": "GEMINI_PRIMARY", "retry": "RETRY", "assembled": "GEMINI_ASSEMBLED"}[stage]
+            while True:
+                filename = f"{prefix}_{sequence:04d}_{self._slug(label)}.md"
+                relative_path = stage_dir / filename
+                target = self.root / relative_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with target.open("xb") as handle:
+                        handle.write(raw_bytes)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    break
+                except FileExistsError:
+                    sequence += 1
+
             responses.append({
                 "stage": stage,
                 "label": str(label),
@@ -102,6 +138,12 @@ class GeminiResponseCapture:
             else:
                 manifest["capture_status"] = "IN_PROGRESS"
             manifest["updated_at_utc"] = self._utc_now()
+            manifest["schema_version"] = 2
+            integrity = self.verify_manifest(manifest)
+            manifest["integrity_status"] = integrity["status"]
+            manifest["integrity_findings"] = integrity["findings"]
+            if integrity["status"] != "PASS":
+                manifest["capture_status"] = "PARTIAL"
             self._write_manifest(manifest)
             print(
                 "TRADING_RADAR_GEMINI_CAPTURE=PASS | "
