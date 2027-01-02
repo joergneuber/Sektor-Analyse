@@ -13,7 +13,7 @@ def test_primary_response_is_saved_byte_exact_without_stripping(tmp_path):
 
     saved = capture.capture("primary", original, "Trading-Radar-Eigenlauf", model="gemini-test")
 
-    assert saved == tmp_path / "GEMINI_RAW_RESPONSE.md"
+    assert saved.name.startswith("GEMINI_PRIMARY_0001_")
     assert saved.read_bytes() == original.encode("utf-8")
     manifest = json.loads((tmp_path / "GEMINI_RESPONSE_MANIFEST.json").read_text(encoding="utf-8"))
     entry = manifest["responses"][0]
@@ -56,7 +56,8 @@ def test_sdk_response_wrapper_writes_to_runner_temp_without_changing_text(tmp_pa
         "primary", response, "Trading-Radar-Eigenlauf", model="gemini-test"
     )
 
-    assert saved == tmp_path / "trading-radar-gemini-capture" / "GEMINI_RAW_RESPONSE.md"
+    assert saved.parent == tmp_path / "trading-radar-gemini-capture"
+    assert saved.name.startswith("GEMINI_PRIMARY_0001_")
     assert saved.read_bytes() == response.text.encode("utf-8")
 
 
@@ -69,7 +70,9 @@ def test_assembled_report_and_manifest_include_all_capture_stages(tmp_path):
     manifest = json.loads((tmp_path / "GEMINI_RESPONSE_MANIFEST.json").read_text(encoding="utf-8"))
     assert [item["stage"] for item in manifest["responses"]] == ["primary", "retry", "assembled"]
     assert manifest["capture_status"] == "COMPLETE"
-    assert (tmp_path / "GEMINI_ASSEMBLED_REPORT.md").read_text(encoding="utf-8") == "assembled report"
+    assembled = next(item for item in manifest["responses"] if item["stage"] == "assembled")
+    assert (tmp_path / assembled["file"]).read_text(encoding="utf-8") == "assembled report"
+    assert capture.verify_manifest(manifest)["status"] == "PASS"
 
 
 def test_capture_failure_is_fail_soft(tmp_path, monkeypatch):
@@ -102,3 +105,29 @@ def test_python_capture_hooks_cover_primary_section_macro_and_thesis_retries_and
     assert 'capture_gemini_response("retry", response, label' in source
     assert '"retry", thesis_response, retry_label' in source
     assert 'capture_gemini_assembled_report(radar_text or ""' in source
+
+
+def test_repeated_primary_and_assembled_captures_are_immutable_and_manifest_verifiable(tmp_path):
+    capture = GeminiResponseCapture(tmp_path)
+    primary_one = capture.capture("primary", "primary-v1", "primary")
+    primary_two = capture.capture("primary", "primary-v2", "primary")
+    assembled_one = capture.capture("assembled", "assembled-v1", "assembled")
+    assembled_two = capture.capture("assembled", "assembled-v2", "assembled")
+
+    assert len({primary_one, primary_two, assembled_one, assembled_two}) == 4
+    assert primary_one.read_text(encoding="utf-8") == "primary-v1"
+    assert primary_two.read_text(encoding="utf-8") == "primary-v2"
+    assert assembled_one.read_text(encoding="utf-8") == "assembled-v1"
+    assert assembled_two.read_text(encoding="utf-8") == "assembled-v2"
+    manifest = json.loads((tmp_path / "GEMINI_RESPONSE_MANIFEST.json").read_text(encoding="utf-8"))
+    assert len({entry["file"] for entry in manifest["responses"]}) == 4
+    assert capture.verify_manifest(manifest) == {"status": "PASS", "entries": 4, "findings": []}
+
+
+def test_manifest_verifier_detects_post_capture_mutation(tmp_path):
+    capture = GeminiResponseCapture(tmp_path)
+    saved = capture.capture("primary", "original", "primary")
+    saved.write_text("tampered", encoding="utf-8")
+    result = capture.verify_manifest()
+    assert result["status"] == "FAIL"
+    assert any("byte_count mismatch" in finding or "sha256 mismatch" in finding for finding in result["findings"])

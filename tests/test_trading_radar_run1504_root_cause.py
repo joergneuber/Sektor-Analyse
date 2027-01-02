@@ -242,3 +242,103 @@ def test_s_and_p_conflict_still_rejects_a_numeric_current_replacement():
     )
     findings = report_gate._validate_five_part_live_market_delta_consistency(injected)
     assert any("S&P-500-Konflikt" in item for item in findings)
+
+
+def test_thesis_section_semantic_alias_is_recognized_and_preserved_with_json():
+    required = (
+        "1. Trading-Radar", "2. Thesen-Update", "3. Ereignisradar",
+        "4. Assetklassenvergleich", "5. Technische Kandidaten",
+        "6. Portfolio & Risiko", "7. MSCI-Vergleich", "8. Daten-/Prüfanhang",
+    )
+    raw = (
+        "1. Trading-Radar\n" + "Marktbericht. " * 30 + "\n"
+        "2. Thesen-Kontinuität\n" + "Theseninhalt. " * 30 + "\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        '{"data_cutoff":"2027-01-02T00:00:00+00:00","theses":[]}\n'
+        "```\n"
+        "3. Ereignisradar\nEreignisse.\n"
+        "4. Assetklassenvergleich\n" + "Assets. " * 30 + "\n"
+        "5. Technische Kandidaten\nKeine Kandidaten.\n"
+        "6. Portfolio & Risiko\nPortfolio.\n"
+        "7. MSCI-Vergleich\nBenchmark.\n"
+        "8. Daten-/Prüfanhang\nDaten.\n"
+    )
+    sections = production._gemini_radar_abschnitte(raw, required)
+    assert "2. Thesen-Update" in sections
+    assert "2. Thesen-Update" in sections["2. Thesen-Update"]
+    assert "TRADING_RADAR_THESEN_JSON" in sections["2. Thesen-Update"]
+    assert production._gemini_radar_abschnitte_zusammenfuehren(
+        raw, "2. Thesen-Update\nretry prose without JSON", required,
+        ["2. Thesen-Update"],
+    )[0].count("TRADING_RADAR_THESEN_JSON") == 1
+
+
+def test_metal_report_correction_survives_register_update_failure(tmp_path, monkeypatch):
+    import trading_radar_thesen
+
+    actual_report = (FIXTURES / "trading_radar_run1504_original.txt").read_text(encoding="utf-8")
+    # The fixture contains a valid canonical snapshot and stale public metal claims.
+    monkeypatch.setattr(
+        trading_radar_thesen, "update_register",
+        lambda *args, **kwargs: {
+            "updated": False, "comparison_status": "NOT_UPDATED",
+            "reason": "simulierter Registerfehler",
+        },
+    )
+    repaired, result = production._trading_radar_post_render_metal_snapshot_repair(
+        actual_report, str(tmp_path / "register.json"), "2026-12-31T00:00:00+00:00"
+    )
+    assert result is not None
+    assert result["updated"] is False
+    assert result["report_corrected"] is True
+    assert "simulierter Registerfehler" in result["reason"]
+    assert repaired != actual_report
+    assert production._trading_radar_validate_precious_metal_futures_consistency(repaired) == []
+
+
+def test_metal_report_correction_survives_register_update_exception(tmp_path, monkeypatch):
+    import trading_radar_thesen
+
+    actual_report = (FIXTURES / "trading_radar_run1504_original.txt").read_text(encoding="utf-8")
+    def raise_register_error(*args, **kwargs):
+        raise OSError("simulierter Schreibfehler")
+    monkeypatch.setattr(trading_radar_thesen, "update_register", raise_register_error)
+    repaired, result = production._trading_radar_post_render_metal_snapshot_repair(
+        actual_report, str(tmp_path / "register.json"), "2026-12-31T00:00:00+00:00"
+    )
+    assert result["updated"] is False
+    assert result["comparison_status"] == "ERROR"
+    assert result["report_corrected"] is True
+    assert "simulierter Schreibfehler" in result["reason"]
+    assert repaired != actual_report
+    assert production._trading_radar_validate_precious_metal_futures_consistency(repaired) == []
+
+
+def test_thesis_json_integrity_gate_accepts_only_one_valid_supported_fence():
+    marked = (
+        "2. Thesen-Update\nKeine neuen Thesen.\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        '{"data_cutoff":"2027-01-02T00:00:00+00:00","theses":[]}\n'
+        "```\n"
+        "3. Ereignisradar\nKeine Ereignisse.\n"
+    )
+    generic = marked.replace("TRADING_RADAR_THESEN_JSON", "json")
+    assert production._gemini_radar_thesis_json_integrity(marked) == []
+    assert production._gemini_radar_thesis_json_integrity(generic) == []
+    assert production._gemini_radar_thesis_json_integrity(marked + marked)
+    assert production._gemini_radar_thesis_json_integrity(marked.replace('"theses":[]', '"theses":{}'))
+
+
+def test_semantic_thesis_heading_is_normalized_before_raw_report_validators():
+    raw = (
+        "1. Trading-Radar\n" + "Markt. " * 50 + "\n"
+        "2. Thesen-Kontinuität\n" + "Thesen. " * 50 + "\n"
+        "```TRADING_RADAR_THESEN_JSON\n"
+        '{"data_cutoff":"2027-01-02T00:00:00+00:00","theses":[]}\n'
+        "```\n3. Ereignisradar\nKeine Ereignisse.\n"
+    )
+    normalized = production._gemini_radar_normalize_semantic_section_headings(raw)
+    assert "2. Thesen-Kontinuität" not in normalized
+    assert normalized.count("2. Thesen-Update") == 1
+    assert normalized.count("TRADING_RADAR_THESEN_JSON") == 1
+    assert production._gemini_radar_thesis_json_integrity(normalized) == []
