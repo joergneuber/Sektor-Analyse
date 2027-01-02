@@ -364,14 +364,22 @@ def test_post_render_metal_repair_updates_existing_thesis_register_atomically(tm
     assert "Silber Future (SI=F) bei 40.27 USD" in repaired
 
 
-def test_post_render_metal_repair_fails_closed_when_register_baseline_is_missing(tmp_path):
+def test_post_render_metal_repair_preserves_report_and_fails_closed_when_register_baseline_is_missing(tmp_path):
     actual_report = RUN1498_FIXTURE.read_text(encoding="utf-8")
-    try:
-        namespace["_trading_radar_post_render_metal_snapshot_repair"](
-            actual_report, str(tmp_path / "missing_register.json"),
-            "2026-12-31T13:37:28+00:00",
-        )
-    except ValueError as exc:
-        assert "metric_snapshot" in str(exc)
-    else:
-        raise AssertionError("fehlende Register-Baseline darf nicht stillschweigend PASS liefern")
+    repaired, result = namespace["_trading_radar_post_render_metal_snapshot_repair"](
+        actual_report, str(tmp_path / "missing_register.json"),
+        "2026-12-31T13:37:28+00:00",
+    )
+
+    # Report repair and register persistence are independent operations:
+    # corrected public quotes must survive, while a missing/invalid register
+    # baseline remains an explicit failure for the caller's finality gate.
+    assert repaired != actual_report
+    assert result is not None
+    assert result["updated"] is False
+    assert result["comparison_status"] == "ERROR"
+    assert result["report_corrected"] is True
+    assert "metric_snapshot" in result["reason"]
+    assert namespace["_trading_radar_validate_precious_metal_futures_consistency"](
+        repaired
+    ) == []
