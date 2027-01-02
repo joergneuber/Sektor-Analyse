@@ -114,6 +114,11 @@ from trading_radar_report_gate import (
     _is_objectively_verifiable_trigger,
     _objective_trigger_direction_matches,
 )
+from trading_radar_gemini_capture import (
+    capture_gemini_response,
+    capture_gemini_assembled_report,
+)
+
 from trading_radar_five_part import (
     build_technical_annex as _build_trading_radar_technical_annex,
     render_five_part_report as _render_trading_radar_five_part_report,
@@ -9969,6 +9974,7 @@ def _gemini_radar_run_targeted_retry(
         token_label=label,
         logical_request_id=logical_request_id,
     )
+    capture_gemini_response("retry", response, label, model=actual_model)
     _gemini_radar_response_diagnose(response, label)
     print(f"TRADING_RADAR_TARGETED_RETRY_MODEL | {label} | model={actual_model}")
     return str(getattr(response, "text", response) or "").strip()
@@ -10401,6 +10407,7 @@ __QUELLEN__
                         modell = radar_second_pass_models[0]
                         continue
                 raise
+        capture_gemini_response("primary", response, "Trading-Radar-Eigenlauf", model=modell)
         _gemini_radar_response_diagnose(response, "Trading-Radar-Eigenlauf")
         radar_text = str(getattr(response, "text", response) or "").strip()
         required = (
@@ -10742,6 +10749,9 @@ __QUELLEN__
                     "TRADING_RADAR_THESEN_JSON_RETRY_MODEL="
                     + str(thesis_retry_model)
                 )
+                capture_gemini_response(
+                    "retry", thesis_response, retry_label, model=thesis_retry_model
+                )
                 _gemini_radar_response_diagnose(thesis_response, retry_label)
                 thesis_retry_text = str(getattr(thesis_response, "text", thesis_response) or "").strip()
                 normalized_thesis_retry = _normalize_valid_thesis_block(
@@ -10803,6 +10813,8 @@ __QUELLEN__
                     "TRADING_RADAR_THESEN_JSON_RETRY=FAIL | "
                     f"{type(thesis_retry_exc).__name__}: {thesis_retry_exc}"
                 )
+
+        capture_gemini_assembled_report(radar_text or "", model=modell)
 
         if not radar_text or missing:
             _GEMINI_TRADING_RADAR_STATUS = "NICHT_FINAL"
