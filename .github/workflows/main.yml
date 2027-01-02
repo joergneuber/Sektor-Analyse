@@ -1173,6 +1173,20 @@ jobs:
           OHLCV_PRE_SCAN_POSITION_VERIFY: ${{ steps.ohlcv-pre-scan-position-verify.outcome || 'missing' }}
         run: python Trading_Radar_Alleinauswertung.py
 
+      # Gemini-Antworten separat und nur kurzzeitig sichern. Die Python-Capture-
+      # Routine schreibt ausschliesslich nach RUNNER_TEMP, also ausserhalb des
+      # Workspace und damit ausserhalb des dauerhaften Trading-Radar-Laufarchivs.
+      - name: Gemini-Rohantworten und zusammengesetzten Bericht als Kurzzeit-Artifact sichern
+        id: trading-radar-gemini-response-artifact
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: trading-radar-gemini-responses-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trading-radar-gemini-capture/
+          if-no-files-found: ignore
+          retention-days: 30
+
       # Auch bei NICHT_FINAL sichern: der erzeugte Registerstand wird zum
       # nachvollziehbaren Vorzustand des nächsten Laufs. Ein fehlender Cache
       # darf nicht als "keine Änderung" durchgewunken werden.
